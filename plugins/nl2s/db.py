@@ -60,14 +60,48 @@ def call_llm(messages, timeout=None):
     return c._call_llm(messages)
 
 
+def _read_agent_env():
+    """读 agent-plugins/.env，只补缺、不覆盖已有环境变量。
+
+    为什么要单独读：excel2mysql 的 core 只认 MYSQL_* 前缀，而 nl2s 要用的
+    只读账号是 NL2S_DB_*，两者不能混。没这个文件时返回 {}，行为与以前完全一致。
+    """
+    out = {}
+    p = os.path.join(_AGENT_ROOT, ".env")
+    try:
+        with open(p, encoding="utf-8-sig", errors="replace") as f:
+            for raw in f:
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                elif ":" in line:
+                    k, v = line.split(":", 1)
+                else:
+                    continue
+                out[k.strip()] = v.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return out
+
+
 def mysql_url(db):
-    """拼 SQLAlchemy URL。密码只进内存，绝不打印。"""
+    """拼 SQLAlchemy URL。密码只进内存，绝不打印。
+
+    账号优先级：NL2S_DB_*（只读账号） > MYSQL_*（core 配置的 root）。
+    生产必须走前者：只读要靠数据库授权保证，不能只靠 guard 自觉。
+    """
     c = core()
     cfg = getattr(c, "_CONFIG", None) or {}
+    env = _read_agent_env()
     host = os.environ.get("MYSQL_HOST") or cfg.get("MYSQL_HOST") or "127.0.0.1"
     port = os.environ.get("MYSQL_PORT") or cfg.get("MYSQL_PORT") or "3306"
-    user = os.environ.get("MYSQL_USER") or cfg.get("MYSQL_USER") or "root"
-    pwd = os.environ.get("MYSQL_PASSWORD")
+    user = (os.environ.get("NL2S_DB_USER") or env.get("NL2S_DB_USER")
+            or os.environ.get("MYSQL_USER") or cfg.get("MYSQL_USER") or "root")
+    pwd = os.environ.get("NL2S_DB_PASSWORD") or env.get("NL2S_DB_PASSWORD")
+    if pwd is None:
+        pwd = os.environ.get("MYSQL_PASSWORD")
     if pwd is None:
         pwd = cfg.get("MYSQL_PASSWORD") or ""
     from urllib.parse import quote_plus
