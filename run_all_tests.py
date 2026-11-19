@@ -128,6 +128,19 @@ def main():
     todo = [s for s in SUITES
             if s[2] in groups and (not a.only or a.only in s[0])]
 
+    # 解释器预检：项目依赖装在 Anaconda 里，WorkBuddy 自带的 python 只有一个 pip。
+    # 用错解释器时，db/llm 组会全军覆没且报「未配置 LLM_API_KEY」这种误导性错误。
+    try:
+        import sqlalchemy  # noqa: F401
+        has_sa = True
+    except ImportError:
+        has_sa = False
+    if not has_sa and groups & {"db", "llm"}:
+        print("⚠ 当前解释器没装 sqlalchemy：%s" % sys.executable)
+        print("  数据库/模型用例会全部失败。换一个装了依赖的解释器，例如：")
+        print(r"  D:\Anaconda\python.exe run_all_tests.py --all")
+        print("-" * 74)
+
     print("=" * 74)
     print("全量用例  分组=%s  套件=%d" % ("+".join(sorted(groups)), len(todo)))
     print("=" * 74)
