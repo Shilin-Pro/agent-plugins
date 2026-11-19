@@ -122,6 +122,54 @@ GRANT SELECT ON excel_import.* TO 'bi_ro'@'127.0.0.1';
 
 所以切分不只是省 token，是**修复正确性**：1753 字符能完整进 context。
 
+## 指标语义层（口径不在 prompt 里）
+
+高频问题的口径不该交给模型去理解。`data/semantics/<db>.json` 把「指标」定义成
+**唯一公式 + 固定过滤 + 允许的维度 + 取值字典**，程序拼 SQL，模型完全不参与。
+
+```jsonc
+{
+  "key": "paid_sales",
+  "name": "销售额（实付）",
+  "synonyms": ["销售额", "成交额", "营业额", "销售金额"],
+  "expr": "ROUND(COALESCE(SUM(o.paid_amount), 0), 2)",
+  "base": "04_fact_order o",
+  "filters": ["o.is_deleted = 0", "o.order_status IN {status:paid}"],
+  "dims": ["city", "province", "channel", "month", "brand", "category"]
+}
+```
+
+`status_groups` 是口径的唯一来源：`paid = completed + shipped + refunded` 只写一次。
+GMV 和实付销售额是**两个指标**，不允许写「或」——实测两者差 1170 元，混在一起
+就是那次「6 月销售额 19114 vs 15284」的根因。
+
+**支持**：8 个指标 / 8 个维度、维度序列（每个城市）、取值过滤（深圳、Apple）、
+时间（6月/上月/今年/去年/最近 N 天，**基准是数据截止日不是今天**）、前 N（LIMIT）。
+
+**不支持就明确拒绝**，不是猜一个数糊弄：
+
+| 问题 | 处理 |
+|---|---|
+| 上季度销售额 | 拒绝（季度语义未实现），不能当全时段总额 |
+| 平均销售额 | 拒绝（SUM 不能冒充 AVG） |
+| 销售额最高的城市 | 拒绝（极值语义未实现） |
+| 各品牌的退款金额 | 拒绝（退款指标没有品牌维度） |
+| 深圳的退款金额 | 拒绝（退款指标没有城市维度） |
+
+拒绝后自动回退到原来的 LLM 全链路，用户不会看到报错。
+
+**命中指标时**：`nl2s` 返回 `data.path = "metric"`、`gen_ms = 0`；
+平台层还有一层前置路由，连「该不该调 nl2s」的那次 LLM 决策都省掉。
+
+| 路径 | 耗时 | LLM 跳数 |
+|---|---|---|
+| 改之前（LLM 选表 + 生成 SQL） | ~15.7s | 2 |
+| 指标路径（首次，含 import） | 1.1s | **0** |
+| 指标路径（热） | **0.25s** | **0** |
+
+改指标：编辑 `data/semantics/<db>.json` → 跑
+`python -m plugins.nl2s.tests.selftest_metrics`（46 条，含黄金值对账）。
+
 ## 目录职责边界
 
 | | e2s | nl2s |

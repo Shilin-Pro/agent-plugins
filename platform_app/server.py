@@ -236,6 +236,77 @@ def _harvest_health_warning():
     return None
 
 
+def _try_metric(sid, text, user, t0):
+    """指标快路径：语义层命中就不进 LLM，直接出数。
+
+    为什么放在平台层而不是插件层：插件的指标路径已经能跳过 SQL 生成，
+    但 orchestrator 仍要先花 ~3.7s 让 LLM 决定「该不该调 nl2s」。
+    对指标类问题这是纯浪费——匹配规则是确定性的，根本不需要模型。
+
+    返回 None 表示不接管，继续走原链路。
+    """
+    try:
+        from plugins.nl2s import metrics as metricmod
+        from plugins.nl2s import guard as nlguard
+        from plugins.nl2s import db as nldb
+        from orchestrator import render as rendermod
+
+        hit = None
+        for db in metricmod.list_dbs():
+            m = metricmod.try_answer(text, db, max_rows=100)
+            if m and m.get("sql"):
+                if hit is not None:          # 两个库都能接，判为歧义，交回原链路
+                    return None
+                hit = (db, m)
+        if not hit:
+            return None
+        db, m = hit
+
+        sql, err = nlguard.guard_sql(m["sql"], 100)
+        if err:
+            return None
+        rows, cols, ex = nldb.execute(sql, db, 100)
+        if ex:
+            return None
+
+        data = {"rows": rows, "columns": cols, "sql": sql,
+                "table_used": [m.get("base") or ""], "row_count": len(rows),
+                "path": "metric", "metric": m["metric"], "metric_name": m["name"]}
+        env = {"ok": True, "data": data,
+               "meta": {"plugin": "nl2s", "version": "metric", "elapsed_ms": 0}}
+        answer = rendermod.build_answer(text, "nl2s", env)
+
+        # 把口径贴出来：用户看得见「这个数是怎么算的」，这是语义层的价值所在
+        cond = []
+        if m.get("filters"):
+            cond += ["%s=%s" % (f["dim"], f["value"]) for f in m["filters"]]
+        if m.get("time"):
+            cond.append(m["time"])
+        answer += ("\n\n_口径：**%s**（`%s`）%s%s_" % (
+            m["name"], m["metric"],
+            "；单位：" + m["unit"] if m.get("unit") else "",
+            "；筛选：" + "、".join(cond) if cond else ""))
+
+        elapsed = int((time.time() - t0) * 1000)
+        STORE.add_message(sid, "assistant", answer,
+                          {"plugin": "nl2s", "path": "metric",
+                           "metric": m["metric"], "sql": sql,
+                           "row_count": len(rows), "llm_hops": 0,
+                           "total_ms": elapsed})
+        STORE.add_audit(sid, "nl2s", "metric_answer",
+                        {"question": text, "db": db, "metric": m["metric"]},
+                        True, sql[:200], elapsed)
+        STORE.log_usage(user, sid, "nl2s", "metric:" + m["metric"], text, True,
+                        "", elapsed, 0, 0)
+        return {"ok": True, "answer": answer, "plugin": "nl2s",
+                "path": "metric", "metric": m["metric"],
+                "decision": {"action": "metric", "plugin": "nl2s",
+                             "params": {"db": db, "question": text}},
+                "envelope": env, "llm_hops": 0, "direct_render": True}
+    except Exception:  # noqa: BLE001  指标层任何异常都退回原链路，不影响可用性
+        return None
+
+
 def handle_chat(sid, text, user=None):
     """核心：一条用户消息 → 权限裁剪 → 调度 → 回复。"""
     t0 = time.time()
@@ -286,6 +357,12 @@ def handle_chat(sid, text, user=None):
         cached = _try_cache(sid, text, db_hint=None, user=user, t0=t0)
         if cached is not None:
             return cached
+
+    # 0.8 指标快路径：确定性命中语义层，不进 LLM（含路由跳）
+    if not is_followup and not want_analysis:
+        m = _try_metric(sid, text, user, t0)
+        if m is not None:
+            return m
 
     # 1. 主 LLM 决策（只给它有权限的插件）
     try:

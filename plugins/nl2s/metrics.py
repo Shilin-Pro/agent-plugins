@@ -1,0 +1,334 @@
+# -*- coding: utf-8 -*-
+"""指标语义层：把「口径」从 prompt 里拿出来，变成可执行、可测试的配置。
+
+为什么要有这一层
+----------------
+改之前，口径只写在 prompt 文本里（`prompt_builder` 把 glossary 的 formula 塞进
+提示词），模型看不看、怎么理解全靠它自己。实测踩过：同一句「6 月销售额」，
+按明细汇总算出 19114，按订单实付算出 15284——差 3830 正好是优惠额。
+
+现在：**指标 = 唯一公式 + 固定过滤 + 允许的维度**，程序拼 SQL，模型不参与。
+
+匹配规则（全部确定性，不调 LLM）
+------------------------------
+  1. 指标：同义词最长匹配；两个指标并列最长 -> 判为歧义，回退 LLM
+  2. 维度序列：出现「每个/各/按/分/排行…」+ 维度词 -> GROUP BY
+  3. 过滤：问题里出现某维度的具体取值（深圳/Apple/金卡）-> WHERE = '值'
+  4. 时间：「6月」「上月」「最近7天」-> 基于**数据截止日**，不是 CURDATE()
+     （业务库多是历史快照，用 CURDATE() 会返回空——这是陷阱检测里的第 8 条）
+
+安全边界
+--------
+只要用户要的维度/过滤不在该指标允许范围内（例如「各品牌的退款金额」），
+**不猜、不降级成总数**，直接返回 skip 让上层回退到 LLM。
+猜错的代价是给出一个看起来对的错数字，比慢 7 秒严重得多。
+"""
+import datetime
+import json
+import os
+import re
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_AGENT_ROOT = os.path.dirname(os.path.dirname(_HERE))       # agent-plugins/
+DEFAULT_DIR = os.environ.get("SEMANTICS_DIR") or os.path.join(
+    _AGENT_ROOT, "data", "semantics")
+
+_CACHE = {}
+_ANCHOR = {}
+
+_SERIES_MARKERS = ("每个", "各", "按", "分", "分别", "不同", "哪些", "排名", "排行",
+                   "top", "前几", "前 5", "前5")
+_CJK = re.compile(r"[\u4e00-\u9fff]+")
+
+# 语义层目前不支持的时间表达。**必须显式拒绝**，不能当没看见——
+# 否则「上季度销售额」会被当成全时段总额返回，用户看到一个像对的错数字。
+_TIME_UNSUPPORTED = ("季度", "本周", "这周", "上周", "月初", "月底", "年初", "年底",
+                     "近三个月", "近半年", "近一年", "同比", "环比", "上年同期")
+
+# 不支持的计算方式。命中了就回退 LLM，不要用「总和」冒充「平均/最高/占比」。
+_OP_UNSUPPORTED = ("平均", "占比", "比例", "同比", "环比", "增长", "下降", "最大",
+                   "最小", "最高", "最低", "最多", "最少", "中位数", "累计", "累计到")
+
+
+# ---------------------------------------------------------------- 加载
+def path_for(db, semantics_dir=None):
+    return os.path.join(semantics_dir or DEFAULT_DIR, "%s.json" % db)
+
+
+def list_dbs(semantics_dir=None):
+    """有哪些库配了语义层。平台前置路由用它决定候选库。"""
+    d = semantics_dir or DEFAULT_DIR
+    try:
+        return sorted(f[:-5] for f in os.listdir(d) if f.endswith(".json"))
+    except OSError:
+        return []
+
+
+def load(db, semantics_dir=None):
+    """读并预处理语义配置。文件不存在返回 None（不报错，走原链路）。"""
+    p = path_for(db, semantics_dir)
+    key = (os.path.abspath(p), os.path.getmtime(p) if os.path.exists(p) else 0)
+    if key in _CACHE:
+        return _CACHE[key]
+    try:
+        with open(p, encoding="utf-8") as f:
+            sem = json.load(f)
+    except (OSError, ValueError):
+        _CACHE[key] = None
+        return None
+    sem["_dims"] = {d["key"]: d for d in sem.get("dimensions") or []}
+    sem["_metrics"] = {m["key"]: m for m in sem.get("metrics") or []}
+    _CACHE[key] = sem
+    return sem
+
+
+def _resolve_filter(f, sem):
+    """把 {status:paid} 展开成 ('completed','shipped','refunded')。"""
+    def rep(m):
+        vals = (sem.get("status_groups") or {}).get(m.group(1))
+        if not vals:
+            raise KeyError("未定义的状态组：%s" % m.group(1))
+        return "(" + ", ".join("'%s'" % str(v).replace("'", "''") for v in vals) + ")"
+    return re.sub(r"\{status:([a-z_]+)\}", rep, f)
+
+
+# ---------------------------------------------------------------- 匹配
+def match_metric(question, sem):
+    """返回 (metric, 命中的同义词)。歧义或没命中返回 (None, 原因)。"""
+    q = (question or "").lower()
+    best_len, best, best_term = 0, [], ""
+    for m in sem.get("metrics") or []:
+        hit, term = 0, ""
+        for s in (m.get("synonyms") or []):
+            if s.lower() in q and len(s) > hit:
+                hit, term = len(s), s
+        if not hit:
+            continue
+        if hit > best_len:
+            best_len, best, best_term = hit, [m], term
+        elif hit == best_len:
+            best.append(m)
+    if not best:
+        return None, "没有命中任何指标"
+    if len(best) > 1:
+        return None, "指标歧义：%s" % "/".join(m["key"] for m in best)
+    return best[0], best_term
+
+
+def _dim_mentioned(question, dim):
+    return any(s in question for s in (dim.get("synonyms") or []))
+
+
+def detect_series(question, sem, metric):
+    """哪些维度需要 GROUP BY。不在指标允许范围里的维度会原样返回，由上层拒绝。"""
+    out = []
+    if not any(mk in question for mk in _SERIES_MARKERS):
+        return out
+    allowed = set(metric.get("dims") or [])
+    for d in sem.get("dimensions") or []:
+        if _dim_mentioned(question, d):
+            out.append((d, d["key"] in allowed))
+    return out
+
+
+def _value_in(question, value):
+    """取值是否出现在问题里。
+
+    中文按子串匹配；纯 ASCII（app / Apple / h5）必须按词边界匹配，
+    否则「Apple 的销售额」会被 channel='app' 抢走（实测踩过）。
+    """
+    if re.match(r"^[A-Za-z0-9_]+$", value or ""):
+        return bool(re.search(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])"
+                              % re.escape(value), question or "", re.I))
+    return value in (question or "")
+
+
+def detect_filters(question, sem, metric):
+    """问题里出现的具体取值 -> WHERE。返回 [(dim, value, allowed)]。
+
+    先按"最长值优先"排，避免「上海」被当成「上海某区」的前缀；
+    城市和省份重名时（上海/北京/天津/重庆），没有「省」字就优先按城市。
+    """
+    want_province = ("省" in question) or ("省份" in question)
+    hits = []
+    for d in sem.get("dimensions") or []:
+        for v in d.get("values") or []:
+            if v and _value_in(question, v):
+                hits.append((d, v, d["key"] in set(metric.get("dims") or [])))
+    # 同一段文字被多个维度命中（上海既是城市也是省份）：留城市，除非明说要省
+    hits.sort(key=lambda x: -len(x[1]))
+    kept = []
+    for d, v, ok in hits:
+        if any(v == v2 and d2["key"] == "city" and d["key"] == "province" and not want_province
+               for d2, v2, _ in kept):
+            continue
+        if any(d["key"] == d2["key"] and v == v2 for d2, v2, _ in kept):
+            continue
+        kept.append((d, v, ok))
+    return kept
+
+
+# ---------------------------------------------------------------- 时间
+def anchor(db):
+    """数据截止日。业务库多半是历史快照，用 CURDATE() 会查到空。"""
+    if db in _ANCHOR:
+        return _ANCHOR[db]
+    try:
+        from . import db as dbmod
+        rows, _cols, _err = dbmod.execute(
+            "SELECT MAX(order_time) AS t FROM 04_fact_order", db, 1)
+        v = (rows or [{}])[0].get("t")
+        dt = datetime.datetime.fromisoformat(str(v)) if v else datetime.datetime.now()
+    except Exception:  # noqa: BLE001  拿不到就退回今天，不阻断链路
+        dt = datetime.datetime.now()
+    _ANCHOR[db] = dt
+    return dt
+
+
+def _month_range(y, m):
+    start = datetime.date(y, m, 1)
+    end = datetime.date(y + (m == 12), (m % 12) + 1, 1)
+    return start.isoformat(), end.isoformat()
+
+
+def detect_time(question, anchor_dt=None, column="o.order_time"):
+    """返回 (SQL 片段, 人话标签) 或 (None, None)。基准是数据截止日，不是今天。"""
+    a = anchor_dt or datetime.datetime.now()
+    q = question or ""
+    m = re.search(r"(\d{4})\s*年\s*(\d{1,2})\s*月", q)
+    if m:
+        s, e = _month_range(int(m.group(1)), int(m.group(2)))
+        return ("%s >= '%s' AND %s < '%s'" % (column, s, column, e)), "%s年%s月" % (m.group(1), m.group(2))
+    if re.search(r"本月|这个月", q):
+        s, e = _month_range(a.year, a.month)
+        return ("%s >= '%s' AND %s < '%s'" % (column, s, column, e)), "本月"
+    if re.search(r"上月|上个月", q):
+        y, mo = (a.year, a.month - 1) if a.month > 1 else (a.year - 1, 12)
+        s, e = _month_range(y, mo)
+        return ("%s >= '%s' AND %s < '%s'" % (column, s, column, e)), "上月"
+    m = re.search(r"(?:最近|近)\s*(\d{1,2})\s*天", q)
+    if m:
+        n = max(1, int(m.group(1)))
+        start = (a - datetime.timedelta(days=n - 1)).date().isoformat()
+        end = (a + datetime.timedelta(days=1)).date().isoformat()
+        return ("%s >= '%s' AND %s < '%s'" % (column, start, column, end)), "最近%s天" % n
+    if re.search(r"今年", q):
+        s, e = _month_range(a.year, 1)[0], _month_range(a.year, 12)[1]
+        return ("%s >= '%s' AND %s < '%s'" % (column, s, column, e)), "今年"
+    if re.search(r"去年", q):
+        s, e = _month_range(a.year - 1, 1)[0], _month_range(a.year - 1, 12)[1]
+        return ("%s >= '%s' AND %s < '%s'" % (column, s, column, e)), "去年"
+    m = re.search(r"(\d{1,2})\s*月", q)
+    if m:
+        mo = int(m.group(1))
+        if 1 <= mo <= 12:
+            y = a.year if mo <= a.month else a.year - 1
+            s, e = _month_range(y, mo)
+            return ("%s >= '%s' AND %s < '%s'" % (column, s, column, e)), "%s月" % mo
+    return None, None
+
+
+# ---------------------------------------------------------------- 渲染
+def render(sem, metric, dims, filters, time_sql, max_rows=100, limit=None):
+    """按配置拼 SQL。值全部来自白名单，仍然做一次转义。"""
+    needed, seen = [], set()
+    for k in (metric.get("use") or []):
+        if k not in seen:
+            seen.add(k); needed.append(k)
+    for d in dims:
+        for k in (d.get("use") or []):
+            if k not in seen:
+                seen.add(k); needed.append(k)
+    # 过滤用的维度同样需要 JOIN，否则 WHERE p.brand=... 会报 1054
+    for d, _v in filters:
+        for k in (d.get("use") or []):
+            if k not in seen:
+                seen.add(k); needed.append(k)
+    joins = [sem["joins"][k] for k in sem.get("join_order") or [] if k in seen]
+
+    where = [_resolve_filter(f, sem) for f in (metric.get("filters") or [])]
+    for d, v in filters:
+        where.append("%s = '%s'" % (d["expr"], str(v).replace("'", "''")))
+    if time_sql:
+        where.append(time_sql)
+
+    base = metric.get("base") or "04_fact_order o"
+    join_sql = (" " + " ".join(joins)) if joins else ""
+    w = " AND ".join(where) if where else "1=1"
+
+    if dims:
+        cols = ", ".join("%s AS %s" % (d["expr"], d["key"]) for d in dims)
+        # GROUP BY 必须用表达式，不能带 AS 别名（MySQL 会报 1064）
+        group = ", ".join(d["expr"] for d in dims)
+        sql = ("SELECT %s, %s AS value FROM %s%s WHERE %s GROUP BY %s "
+               "ORDER BY value DESC" % (cols, metric["expr"], base, join_sql, w, group))
+        if limit:
+            sql += " LIMIT %d" % int(limit)
+    else:
+        sql = "SELECT %s AS value FROM %s%s WHERE %s" % (
+            metric["expr"], base, join_sql, w)
+    return sql
+
+
+# ---------------------------------------------------------------- 对外入口
+def _detect_limit(question, max_rows):
+    """「前 5 个 / top10」-> LIMIT。没有就返回 None。"""
+    m = re.search(r"(?:前|top)\s*(\d{1,3})", question or "", re.I)
+    if not m:
+        return None
+    return max(1, min(int(m.group(1)), int(max_rows)))
+
+
+def try_answer(question, db, max_rows=100, semantics_dir=None, anchor_dt=None):
+    """返回 {"sql", "metric", "name", ...} 或 {"skip": 原因} 或 None。
+
+    None  = 这个库没有语义层，静默走原链路
+    skip   = 有语义层但这个问题不该走指标路径（歧义/维度越界），回退 LLM
+    """
+    sem = load(db, semantics_dir)
+    if not sem:
+        return None
+
+    metric, term = match_metric(question, sem)
+    if not metric:
+        return {"skip": term}          # 没匹配到指标时，term 是原因
+
+    # 语义层听不懂的时间表达，必须明确拒绝（否则会被当成"全时段"）
+    bad_time = [w for w in _TIME_UNSUPPORTED if w in question]
+    if bad_time:
+        return {"skip": "时间表达暂不支持：%s" % "/".join(bad_time)}
+
+    # 听不懂的计算方式，同样拒绝：不能用 SUM 冒充「平均/最高/占比」
+    residue = question.replace(term, "") if term else question
+    bad_op = [w for w in _OP_UNSUPPORTED if w in residue]
+    if bad_op:
+        return {"skip": "计算方式暂不支持：%s" % "/".join(bad_op)}
+
+    series = detect_series(question, sem, metric)
+    bad_dims = [d["key"] for d, ok in series if not ok]
+    if bad_dims:
+        return {"skip": "指标 %s 不支持按 %s 拆分" % (metric["key"], "/".join(bad_dims))}
+    dims = [d for d, ok in series if ok]
+
+    filters_raw = detect_filters(question, sem, metric)
+    bad_filters = [(d["key"], v) for d, v, ok in filters_raw if not ok]
+    if bad_filters:
+        return {"skip": "指标 %s 不支持按 %s 过滤" % (
+            metric["key"], "/".join("%s=%s" % x for x in bad_filters))}
+    filters = [(d, v) for d, v, ok in filters_raw if ok]
+
+    col = metric.get("time_expr") or "o.order_time"
+    time_sql, time_label = detect_time(question, anchor_dt or anchor(db), col)
+
+    sql = render(sem, metric, dims, filters, time_sql, max_rows,
+                 limit=_detect_limit(question, max_rows))
+    return {
+        "sql": sql,
+        "metric": metric["key"],
+        "name": metric["name"],
+        "unit": metric.get("unit") or "",
+        "base": (metric.get("base") or "04_fact_order o").split()[0],
+        "dims": [d["key"] for d in dims],
+        "filters": [{"dim": d["key"], "value": v} for d, v in filters],
+        "time": time_label,
+    }

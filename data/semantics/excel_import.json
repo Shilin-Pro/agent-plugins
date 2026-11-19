@@ -1,0 +1,178 @@
+{
+  "db": "excel_import",
+  "version": 1,
+  "notes": [
+    "指标口径在这里定义，不在 prompt 里。改口径 = 改这个文件 + 跑 selftest_metrics。",
+    "status_groups 是口径的唯一来源：销售额含哪些状态，只在这里改一次。",
+    "每个指标只有一个公式。GMV 和实付销售额是两个指标，不允许写「或」。",
+    "求和类指标空集返回 0；比率类（客单价/人均）空集仍为 NULL，因为无意义。",
+    "维度 expr 一律带表别名；use 声明需要哪些 JOIN，渲染时按 join_order 顺序拼接。"
+  ],
+
+  "status_groups": {
+    "paid": ["completed", "shipped", "refunded"],
+    "completed": ["completed"],
+    "refund_done": ["completed"],
+    "cancelled": ["cancelled", "closed"],
+    "pending": ["pending_payment"]
+  },
+
+  "join_order": ["c", "oi", "p", "cat"],
+  "joins": {
+    "c": "JOIN 02_dim_customer c ON o.customer_id = c.customer_id",
+    "oi": "JOIN 05_fact_order_item oi ON o.order_id = oi.order_id",
+    "p": "JOIN 03_dim_product p ON oi.product_id = p.product_id",
+    "cat": "JOIN 01_dim_category cat ON p.category_id = cat.category_id"
+  },
+
+  "dimensions": [
+    {
+      "key": "city", "label": "城市", "synonyms": ["城市", "地区", "地市"],
+      "expr": "o.receiver_city", "use": [],
+      "values": ["深圳", "广州", "北京", "上海", "杭州", "南京", "成都", "武汉", "西安", "厦门",
+                 "青岛", "沈阳", "郑州", "长沙", "重庆", "天津", "东莞", "南昌", "合肥", "南宁"]
+    },
+    {
+      "key": "province", "label": "省份", "synonyms": ["省份", "省"],
+      "expr": "o.receiver_province", "use": [],
+      "values": ["上海", "北京", "四川", "天津", "安徽", "山东", "广东", "广西", "江苏", "江西",
+                 "河南", "浙江", "湖北", "湖南", "福建", "辽宁", "重庆", "陕西"]
+    },
+    {
+      "key": "channel", "label": "渠道", "synonyms": ["渠道", "来源"],
+      "expr": "o.channel", "use": [],
+      "values": ["app", "h5", "jd", "miniprogram", "pc", "tmall"]
+    },
+    {
+      "key": "month", "label": "月份", "synonyms": ["月份", "月"],
+      "expr": "DATE_FORMAT(o.order_time, '%Y-%m')", "use": [],
+      "values": []
+    },
+    {
+      "key": "status", "label": "订单状态", "synonyms": ["状态"],
+      "expr": "o.order_status", "use": [],
+      "values": ["completed", "shipped", "refunded", "cancelled", "closed", "pending_payment"]
+    },
+    {
+      "key": "member_level", "label": "会员等级", "synonyms": ["会员等级", "等级"],
+      "expr": "c.member_level", "use": ["c"],
+      "values": ["普通", "金卡", "钻石", "银卡"]
+    },
+    {
+      "key": "brand", "label": "品牌", "synonyms": ["品牌"],
+      "expr": "p.brand", "use": ["oi", "p"],
+      "values": ["Apple", "三只松鼠", "优衣库", "兰蔻", "华为", "安踏", "小米", "海信", "海尔",
+                 "海澜之家", "珀莱雅", "绿联", "美的", "联想", "苏泊尔", "薇诺娜", "金龙鱼", "飞鹤"]
+    },
+    {
+      "key": "category", "label": "分类", "synonyms": ["分类", "品类", "类目"],
+      "expr": "cat.category_name", "use": ["oi", "p", "cat"],
+      "values": ["休闲零食", "厨房小电", "大家电", "女装", "奶粉辅食", "家用电器", "影音娱乐",
+                 "手机数码", "手机通讯", "手机配件", "智能手机", "服饰鞋包", "母婴玩具", "电脑办公",
+                 "男装", "粮油调味", "美妆个护", "运动鞋靴", "面部护肤", "食品生鲜"]
+    }
+  ],
+
+  "metrics": [
+    {
+      "key": "paid_sales",
+      "name": "销售额（实付）",
+      "synonyms": ["销售额", "成交额", "营业额", "销售金额", "卖了多少钱", "营收"],
+      "expr": "ROUND(COALESCE(SUM(o.paid_amount), 0), 2)",
+      "unit": "元",
+      "base": "04_fact_order o",
+      "use": [],
+      "filters": ["o.is_deleted = 0", "o.order_status IN {status:paid}"],
+      "dims": ["city", "province", "channel", "month", "status", "member_level", "brand", "category"],
+      "counter_examples": [
+        {"q": "含退款冲减吗", "a": "不含。退款单独看退款金额；要净值请用销售额减退款金额"}
+      ]
+    },
+    {
+      "key": "gmv",
+      "name": "商品金额（GMV）",
+      "synonyms": ["gmv", "商品金额", "原价金额", "吊牌金额", "商品原价"],
+      "expr": "ROUND(COALESCE(SUM(oi.line_amount), 0), 2)",
+      "unit": "元",
+      "base": "04_fact_order o",
+      "use": ["oi"],
+      "filters": ["o.is_deleted = 0", "o.order_status IN {status:paid}"],
+      "dims": ["city", "province", "channel", "month", "member_level", "brand", "category"],
+      "counter_examples": [
+        {"q": "GMV 和销售额一样吗", "a": "不一样。GMV 按商品行原价合计，销售额按订单实付金额"}
+      ]
+    },
+    {
+      "key": "order_count",
+      "name": "订单数",
+      "synonyms": ["订单数", "订单量", "多少订单", "多少单", "几单", "单量", "订单总数"],
+      "expr": "COUNT(DISTINCT o.order_id)",
+      "unit": "单",
+      "base": "04_fact_order o",
+      "use": [],
+      "filters": ["o.is_deleted = 0", "o.order_status IN {status:paid}"],
+      "dims": ["city", "province", "channel", "month", "status", "member_level"]
+    },
+    {
+      "key": "customer_count",
+      "name": "客户数",
+      "synonyms": ["客户数", "客户人数", "多少客户", "几个客户", "客户总数", "买家数", "用户数"],
+      "expr": "COUNT(DISTINCT o.customer_id)",
+      "unit": "人",
+      "base": "04_fact_order o",
+      "use": [],
+      "filters": ["o.is_deleted = 0", "o.order_status IN {status:paid}"],
+      "dims": ["city", "province", "channel", "month", "member_level"]
+    },
+    {
+      "key": "aov",
+      "name": "客单价",
+      "synonyms": ["客单价", "平均订单金额", "单均金额"],
+      "expr": "ROUND(SUM(o.paid_amount) / NULLIF(COUNT(DISTINCT o.order_id), 0), 2)",
+      "unit": "元",
+      "base": "04_fact_order o",
+      "use": [],
+      "filters": ["o.is_deleted = 0", "o.order_status IN {status:paid}"],
+      "dims": ["city", "province", "channel", "month", "member_level"],
+      "counter_examples": [
+        {"q": "客单价和人均消费一样吗", "a": "不一样。客单价除以订单数，人均消费除以客户数"}
+      ]
+    },
+    {
+      "key": "arpu",
+      "name": "人均消费",
+      "synonyms": ["人均消费", "人均金额", "平均消费", "人均客单"],
+      "expr": "ROUND(SUM(o.paid_amount) / NULLIF(COUNT(DISTINCT o.customer_id), 0), 2)",
+      "unit": "元",
+      "base": "04_fact_order o",
+      "use": [],
+      "filters": ["o.is_deleted = 0", "o.order_status IN {status:paid}"],
+      "dims": ["city", "province", "channel", "month", "member_level"]
+    },
+    {
+      "key": "item_qty",
+      "name": "销量",
+      "synonyms": ["销量", "卖了多少件", "件数", "商品件数", "卖出多少件"],
+      "expr": "COALESCE(SUM(oi.quantity), 0)",
+      "unit": "件",
+      "base": "04_fact_order o",
+      "use": ["oi"],
+      "filters": ["o.is_deleted = 0", "o.order_status IN {status:paid}"],
+      "dims": ["city", "province", "channel", "month", "brand", "category"]
+    },
+    {
+      "key": "refund_amount",
+      "name": "退款金额",
+      "synonyms": ["退款金额", "退款额", "退款总额", "退了多少钱"],
+      "expr": "ROUND(COALESCE(SUM(r.refund_amount), 0), 2)",
+      "unit": "元",
+      "base": "08_fact_refund r",
+      "use": [],
+      "filters": ["r.refund_status IN {status:refund_done}"],
+      "dims": [],
+      "counter_examples": [
+        {"q": "被驳回的退款算吗", "a": "不算。只统计 refund_status=completed 的退款"}
+      ]
+    }
+  ]
+}

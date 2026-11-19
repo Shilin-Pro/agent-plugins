@@ -17,6 +17,7 @@ import time
 from . import columns as colmod
 from . import guard, prompt_builder, selector
 from . import db as dbmod
+from . import metrics as metricmod
 from .compat import guarded, MANIFEST, ERRORS
 
 PLUGIN = "nl2s"
@@ -136,6 +137,49 @@ def _run(params, ctx):
         return fail("BAD_PARAMS", "缺少 db 参数", "传入数据库名，例如 excel_import")
     if not question:
         return fail("BAD_PARAMS", "缺少 question 参数", "把用户原话原样传进来，不要改写")
+
+    # ---- 阶段 0：指标快路径（确定性，不调 LLM）
+    # 命中就按语义层的固定公式拼 SQL；没命中或维度越界就回退到 LLM 全链路。
+    # 收益：口径 100% 可控、耗时从 ~15s 降到百毫秒级；代价是要维护 semantics 配置。
+    tm = time.time()
+    try:
+        mres = metricmod.try_answer(question, db, max_rows=max_rows)
+    except Exception as e:  # noqa: BLE001  指标层异常绝不能影响主链路
+        mres = {"skip": "指标层异常：%s: %s" % (type(e).__name__, e)}
+    if mres and mres.get("sql"):
+        m_sql, m_err = guard.guard_sql(mres["sql"], max_rows)
+        if not m_err:
+            m_rows, m_cols, m_ex = _execute_safe(m_sql, db, max_rows)
+            if not m_ex:
+                metric_ms = int((time.time() - tm) * 1000)
+                trace["stages"]["metric_ms"] = metric_ms
+                trace["metric"] = mres["metric"]
+                return _ok({
+                    "rows": m_rows,
+                    "sql": m_sql,
+                    "table_used": [mres.get("base") or ""],
+                    "join_hints": [],
+                    "columns": m_cols,
+                    "row_count": len(m_rows),
+                    "repairs": 0,
+                    "prompt_chars": 0,
+                    "select_ms": metric_ms,
+                    "gen_ms": 0,
+                    "fk_added": [],
+                    "adapted_rule": None,
+                    "path": "metric",
+                    "metric": mres["metric"],
+                    "metric_name": mres["name"],
+                    "metric_unit": mres.get("unit") or "",
+                    "metric_dims": mres.get("dims") or [],
+                    "metric_filters": mres.get("filters") or [],
+                    "metric_time": mres.get("time"),
+                }, metric_ms, **trace)
+            _trace(ctx, "指标 SQL 执行失败，回退 LLM：%s" % str(m_ex)[:150])
+        else:
+            _trace(ctx, "指标 SQL 未过安全校验，回退 LLM：%s" % m_err)
+    elif mres and mres.get("skip"):
+        trace["stages"]["metric_skip"] = mres["skip"]
 
     # ---- 阶段 a：选表（纯 Python，不调 LLM）
     ta = time.time()
