@@ -230,6 +230,8 @@ def _run(params, ctx):
                     "确认问题是否在问这个库的数据；问别的事就别用 nl2s")
 
     # ---- 阶段 c：安全校验
+    # 「最高的商品」这类极值问题收紧到 1 行：模型常写 LIMIT 100，等于没回答
+    sql = guard.tighten_superlative(question, sql)
     gsql, err = guard.guard_sql(sql, max_rows)
     if err:
         trace["stages"]["guard"] = err
@@ -270,6 +272,7 @@ def _run(params, ctx):
             trace["stages"]["repair_error"] = "%s: %s" % (type(e).__name__, e)
             sql2 = ""
         if sql2 and not _is_no_sql(sql2):
+            sql2 = guard.tighten_superlative(question, sql2)
             gsql2, err2 = guard.guard_sql(sql2, max_rows)
             if not err2:
                 rows2, cols2, exec_error2 = _execute_safe(gsql2, db, max_rows)

@@ -3,6 +3,7 @@
 
     python -m plugins.nl2s.tests.selftest_guard
 """
+from .. import guard as guard_mod
 from ..guard import guard_sql
 
 CASES = [
@@ -55,8 +56,40 @@ def main():
             bad += 1
             print("FAIL %-38s -> err=%-9s 期望=%-9s | %s"
                   % (label, err, expect_err, out[:66]))
+
+    # ---------- 极值收紧：问「最高的商品」不该返回 20 行 ----------
+    sup = [
+        ("退货率最高的商品",
+         "SELECT p.product_name, ROUND(1.0*a/b,4) AS r FROM t ORDER BY r DESC LIMIT 100",
+         "LIMIT 1"),
+        ("退款金额最多的订单",
+         "SELECT order_id FROM t ORDER BY amount DESC LIMIT 100",
+         "LIMIT 1"),
+        ("销售额最低的城市",
+         "SELECT city FROM t ORDER BY amount ASC LIMIT 50",
+         "LIMIT 1"),
+        # 有「前5」是列表需求，不能收紧成 1 行
+        ("销售额最高的前5个商品",
+         "SELECT name FROM t ORDER BY amount DESC LIMIT 5",
+         "LIMIT 5"),
+        # 没有 ORDER BY 不动
+        ("销售额最高的城市",
+         "SELECT city FROM t LIMIT 100",
+         "LIMIT 100"),
+        # 末尾带分号也要能收紧（模型经常这么写）
+        ("退款金额最多的订单",
+         "SELECT order_id FROM t ORDER BY amount DESC LIMIT 100;",
+         "LIMIT 1"),
+    ]
+    for q, sql, must in sup:
+        out = guard_mod.tighten_superlative(q, sql)
+        ok = must in out
+        if not ok:
+            bad += 1
+        print("%-4s 极值收紧 %-24s -> %s" % ("OK" if ok else "FAIL", q, out[-46:]))
+
     print()
-    print("用例 %d 条，失败 %d 条" % (len(CASES), bad))
+    print("用例 %d 条，失败 %d 条" % (len(CASES) + len(sup), bad))
     return 0 if bad == 0 else 1
 
 

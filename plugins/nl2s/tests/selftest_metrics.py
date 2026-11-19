@@ -133,12 +133,32 @@ def main():
         ("上季度销售额", "季度时间不支持，不能当成全时段"),
         ("平均销售额是多少", "平均不能用 SUM 冒充"),
         ("销售额最高的城市", "最高/排名不能用 SUM 冒充"),
+        # 未配置的维度绝不能退化成「全局汇总」——那是执行成功但答非所问
+        ("各个快递公司发货了多少单", "快递公司不是维度"),
+        ("每个门店的销售额", "门店不是维度"),
     ]
     for q, why in skips:
         mres = metrics.try_answer(q, DB)
         skipped = bool(mres and mres.get("skip") and not mres.get("sql"))
         check("正确回退：%s（%s）" % (q, why), skipped,
               "实际=%s" % (mres,))
+
+    # 反过来：含「分」但不是分组的词（分析）不能误伤
+    for q in ("分析各城市的销售额", "按照城市看销售额"):
+        mres = metrics.try_answer(q, DB)
+        check("不误伤：%s 仍走指标路径" % q, bool((mres or {}).get("sql")),
+              "实际=%s" % (mres or {}).get("skip"))
+
+    # 「平均客单价」里的「平均」只是修饰语：客单价本身就是比值，应走 aov，
+    # 而且分母必须是订单数（曾因回退 LLM 被算成 ARPU，分母用了客户数）
+    mres = metrics.try_answer("平均客单价是多少", DB)
+    sql = (mres or {}).get("sql") or ""
+    check("冗余修饰：平均客单价走 aov（分母=订单数）",
+          "COUNT(DISTINCT o.order_id)" in sql, sql[-70:])
+    # 但普通求和指标问「平均」仍必须拒绝
+    mres = metrics.try_answer("平均销售额是多少", DB)
+    check("仍然拒绝：平均销售额（SUM 不能冒充平均）",
+          bool(mres and mres.get("skip")), "实际=%s" % (mres or {}))
 
     # 「前 5 个」要真的落到 LIMIT 5，不能返回全部再让用户自己看
     mres = metrics.try_answer("前5个品牌的销售额", DB)

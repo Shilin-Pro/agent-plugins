@@ -3,15 +3,53 @@
     {
       "terms": [
         "客单价",
-        "人均消费",
         "平均订单金额",
-        "平均消费"
+        "单均金额"
+      ],
+      "tables": [
+        "04_fact_order"
+      ],
+      "formula": "SUM(paid_amount)/COUNT(DISTINCT order_id)（分母是订单数，不是客户数）"
+    },
+    {
+      "terms": [
+        "人均消费",
+        "平均消费",
+        "人均金额",
+        "人均客单"
       ],
       "tables": [
         "04_fact_order",
         "02_dim_customer"
       ],
-      "formula": "SUM(paid_amount)/COUNT(DISTINCT customer_id)"
+      "formula": "SUM(paid_amount)/COUNT(DISTINCT customer_id)（分母是客户数；与客单价不同）"
+    },
+    {
+      "terms": [
+        "销售额",
+        "成交额",
+        "营业额",
+        "实付金额",
+        "实付"
+      ],
+      "tables": [
+        "04_fact_order",
+        "05_fact_order_item"
+      ],
+      "formula": "SUM(paid_amount)（禁用 line_amount，那是 GMV）；只算 is_deleted=0 且状态为已完成/已发货/已退款"
+    },
+    {
+      "terms": [
+        "gmv",
+        "GMV",
+        "商品金额",
+        "原价金额"
+      ],
+      "tables": [
+        "05_fact_order_item",
+        "04_fact_order"
+      ],
+      "formula": "SUM(line_amount)，商品行金额；**不等于销售额**，不要混用"
     },
     {
       "terms": [
@@ -57,19 +95,6 @@
         "04_fact_order"
       ],
       "formula": "退款单数/订单数"
-    },
-    {
-      "terms": [
-        "gmv",
-        "成交额",
-        "营业额",
-        "销售额"
-      ],
-      "tables": [
-        "04_fact_order",
-        "05_fact_order_item"
-      ],
-      "formula": "SUM(paid_amount) 或 SUM(line_amount)"
     }
   ]
 }

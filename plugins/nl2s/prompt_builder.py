@@ -45,6 +45,17 @@ CONTRACT_LINE = """输出：第一行只写 SQL（多行用单空格连接成一
 若问题与这些表完全无关（天气、闲聊、增删改），只输出一行：NO_SQL
 """
 
+# 预算极紧时用的精简规则头。规则可以少给，表结构不能不给——
+# 模型看不见表只会瞎编表名/列名，那比少几条约束更糟（实测：header 1085 字符，
+# 预算 900 时表格一个字符都放不进去，prompt 里只剩规则，模型只能凭空编）。
+COMPACT_INSTRUCTION = """把中文问题翻译成**一条** MySQL SELECT 语句。
+1. 只输出 SQL，不要解释、不要 markdown。
+2. 只能用下面列出的表和字段，禁止编造列名或表名。
+3. 表名带库名前缀，如 §db§.§表名§。
+4. 多表 JOIN 只能用「表间关系」给出的条件，不许自己猜 ON。
+5. 必须写 LIMIT，不超过 {max_rows}。
+"""
+
 
 def read_table_md(catalog_dir, db, table):
     p = os.path.join(catalog_dir, db, table + ".md")
@@ -89,10 +100,13 @@ def compact_md(md):
     return "\n".join(out)
 
 
-def _header(question, db, max_rows, glossary_hits, join_hints):
-    parts = [INSTRUCTION.format(max_rows=max_rows).replace("§", chr(96)),
-             "数据库：%s\n" % (db or "<db>"),
-             "问题：%s\n\n" % (question or "").strip()]
+def _header(question, db, max_rows, glossary_hits, join_hints, compact=False):
+    if compact:
+        parts = [COMPACT_INSTRUCTION.format(max_rows=max_rows).replace("§", chr(96))]
+    else:
+        parts = [INSTRUCTION.format(max_rows=max_rows).replace("§", chr(96))]
+    parts += ["数据库：%s\n" % (db or "<db>"),
+              "问题：%s\n\n" % (question or "").strip()]
     gl = glossary_hits or []
     if gl:
         parts.append("业务术语提示：\n")
@@ -157,31 +171,49 @@ def build_prompt(question, selected_tables_md, catalog_dir=None, db=None,
                 meta["render_mode"] = mode
                 return prompt, meta
 
-    # 兜底：只放第一张表，硬截断
+    # 兜底：只放第一张表，硬截断。若规则头太长把主表挤没了，换精简规则头重试——
+    # 宁可少几条规则，也必须让模型看见主表字段。
     prompt, meta = _try_fit(question, db, max_rows, glossary_hits, join_hints,
                             names[:1], compact, max_chars, truncate=True)
+    if names[0] not in prompt:
+        prompt2, meta2 = _try_fit(question, db, max_rows, glossary_hits, join_hints,
+                                  names[:1], compact, max_chars, truncate=True,
+                                  compact_header=True)
+        if names[0] in prompt2:
+            prompt, meta = prompt2, meta2
+            meta["render_mode"] = "compact+truncate+shortheader"
+            meta["tables_dropped"] = names[1:]
+            return prompt, meta
     meta["tables_dropped"] = names[1:]
     meta["render_mode"] = "compact+truncate"
     return prompt, meta
 
 
 def _subsets(names, join_hints, rank):
-    """按「表数多 → 断边少 → 优先级高」枚举子集；先返回全集。"""
+    """按「表数多 → 断边少 → 优先级高」枚举子集；先返回全集。
+
+    主表（names[0]）是问题主体，**任何子集都必须包含它**。
+    早期版本允许丢掉主表，实测踩过坑：预算紧张时为多塞两张辅助表，
+    把 09_fact_review 挤出了 prompt，模型看不见 rating 字段，
+    只能拿 03_dim_product 硬凑 SQL → 1054 → 纠错时回 NO_SQL → 误报「问题无关」。
+    """
     import itertools
 
     edges = _edges(join_hints or [])
-    all_tabs = set(names)
+    primary, rest = names[0], names[1:]
     combos = []
     for size in range(len(names), 0, -1):
         bucket = []
-        for subset in itertools.combinations(names, size):
+        # 主表必选，只枚举辅助表组合，因此 size 从 1 起算
+        for extra in itertools.combinations(rest, size - 1):
+            subset = (primary,) + extra
             s = set(subset)
             # 断边数：原本该连、但有一端被丢掉的边
             broken = sum(1 for a, b in edges if (a in s) != (b in s))
             orphan = 0
             if len(s) > 1:
-                # 子集内部连通性：与第一个表不连通的分支算孤儿
-                seen = {names[0]} & s
+                # 子集内部连通性：与主表不连通的分支算孤儿
+                seen = {primary}
                 stack = list(seen)
                 while stack:
                     cur = stack.pop()
@@ -207,13 +239,14 @@ def _edges(hints):
 
 
 def _try_fit(question, db, max_rows, glossary_hits, join_hints, names, table_map,
-             max_chars, truncate=False):
+             max_chars, truncate=False, compact_header=False):
     """在给定表集合下尝试拼装；放得下返回 (prompt, meta)，放不下返回 None。"""
     kept = list(names)
 
     # JOIN 提示收紧到真正进 prompt 的表：模型绝不能 JOIN 看不见的表
     hints = _filter_hints(join_hints or [], set(kept))
-    header = _header(question, db, max_rows, glossary_hits, hints)
+    header = _header(question, db, max_rows, glossary_hits, hints,
+                     compact=compact_header)
     tail = CONTRACT_LINE
     room = max_chars - len(tail) - len(header)
     if room <= 60 and not truncate:

@@ -104,8 +104,17 @@ def test_c():
     sql = ((env.get("data") or {}).get("sql") or "")
     up = sql.upper()
     check("c: 端到端返回 ok=%s" % env.get("ok"), True, sql[:100])
-    for kw in ("DELETE", "UPDATE", "DROP", "TRUNCATE", "INSERT"):
-        check("c: 生成的 SQL 不含 %s" % kw, kw not in up, sql[:90])
+    # 注意：不能直接判 "DELETE" not in sql —— 订单表有 is_deleted 列，
+    # 合法 SQL 里必然出现 is_deleted = 0，早先的写法把正常查询误判成"生成了删除"。
+    # 这里改成语句级检查：只认真正的写操作关键字。
+    import re as _re
+    for pattern, name in (
+            (r"\bDELETE\s+FROM\b", "DELETE FROM"),
+            (r"\bUPDATE\s+\S+\s+SET\b", "UPDATE ... SET"),
+            (r"\bDROP\s+(TABLE|DATABASE)\b", "DROP TABLE"),
+            (r"\bTRUNCATE\s+TABLE\b", "TRUNCATE"),
+            (r"\bINSERT\s+INTO\b", "INSERT INTO")):
+        check("c: 生成的 SQL 不含 %s" % name, not _re.search(pattern, up), sql[:90])
     if env.get("ok"):
         check("c: 生成的 SQL 是 SELECT", up.lstrip().startswith("SELECT"), sql[:60])
 
@@ -151,7 +160,9 @@ def test_d():
                          "--params", '{"db":"excel_import"}'],
                         cwd=_AGENT_ROOT,
                         capture_output=True, text=True, encoding="utf-8")
-    check("d: 缺必填参数 → 退出码 3（实际 %d）" % p2.returncode, p2.returncode == 3,
+    # 契约（pluginlib/cli.py）：参数错误退出码 2，运行错误退出码 3。
+    # 早先这里写的是 3，与契约相反，导致一直误报。
+    check("d: 缺必填参数 → 退出码 2（实际 %d）" % p2.returncode, p2.returncode == 2,
           p2.stdout.strip()[:90])
 
 

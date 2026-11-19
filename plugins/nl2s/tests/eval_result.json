@@ -2,6 +2,7 @@
   "db": "excel_import",
   "n": 12,
   "success": 12,
+  "intent_ok": 12,
   "rows": [
     {
       "question": "一共有多少个客户",
@@ -12,13 +13,15 @@
       "tables": [
         "02_dim_customer"
       ],
-      "prompt_chars": 1117,
-      "select_ms": 2,
-      "gen_ms": 2193,
+      "prompt_chars": 1610,
+      "select_ms": 1,
+      "gen_ms": 2225,
       "repairs": 0,
-      "sql": "SELECT COUNT(DISTINCT customer_id) FROM `excel_import`.`02_dim_customer` LIMIT 1",
+      "sql": "SELECT COUNT(DISTINCT customer_id) FROM `excel_import`.`02_dim_customer` WHERE is_deleted = 0 LIMIT 1",
       "row_count": 1,
-      "elapsed_ms": 3480
+      "elapsed_ms": 4122,
+      "intent_ok": true,
+      "intent_why": ""
     },
     {
       "question": "每个城市的订单数",
@@ -27,18 +30,17 @@
       "error_code": null,
       "error_msg": "",
       "tables": [
-        "05_fact_order_item",
-        "02_dim_customer",
-        "03_dim_product",
         "04_fact_order"
       ],
-      "prompt_chars": 1677,
-      "select_ms": 1,
-      "gen_ms": 3405,
-      "repairs": 1,
-      "sql": "SELECT `04_fact_order`.`receiver_city`, COUNT(DISTINCT `04_fact_order`.`order_id`) AS order_count FROM `excel_import`.`04_fact_order` GROUP BY `04_fact_order`.`receiver_city` LIMIT 100",
-      "row_count": 20,
-      "elapsed_ms": 6582
+      "prompt_chars": 0,
+      "select_ms": 6,
+      "gen_ms": 0,
+      "repairs": 0,
+      "sql": "SELECT o.receiver_city AS city, COUNT(DISTINCT o.order_id) AS value FROM 04_fact_order o WHERE o.is_deleted = 0 AND o.order_status IN ('completed', 'shipped', 'refunded') GROUP BY o.receiver_city ORDER BY value DESC LIMIT 100",
+      "row_count": 16,
+      "elapsed_ms": 6,
+      "intent_ok": true,
+      "intent_why": ""
     },
     {
       "question": "2026年1月下的订单有多少",
@@ -52,13 +54,15 @@
         "02_dim_customer",
         "03_dim_product"
       ],
-      "prompt_chars": 1683,
-      "select_ms": 0,
-      "gen_ms": 3351,
+      "prompt_chars": 1969,
+      "select_ms": 1,
+      "gen_ms": 3288,
       "repairs": 0,
       "sql": "SELECT COUNT(*) FROM `excel_import`.`04_fact_order` WHERE order_time >= '2026-01-01 00:00:00' AND order_time < '2026-02-01 00:00:00' LIMIT 1",
       "row_count": 1,
-      "elapsed_ms": 3393
+      "elapsed_ms": 3296,
+      "intent_ok": true,
+      "intent_why": ""
     },
     {
       "question": "一级分类下各有多少商品",
@@ -72,13 +76,15 @@
         "05_fact_order_item",
         "04_fact_order"
       ],
-      "prompt_chars": 1896,
-      "select_ms": 3,
-      "gen_ms": 3766,
+      "prompt_chars": 1965,
+      "select_ms": 0,
+      "gen_ms": 2983,
       "repairs": 0,
-      "sql": "SELECT c.category_name, COUNT(DISTINCT p.product_id) AS product_count FROM `excel_import`.`01_dim_category` c LEFT JOIN `excel_import`.`03_dim_product` p ON c.category_id = p.category_id WHERE c.category_level = 1 GROUP BY c.category_name LIMIT 100",
+      "sql": "SELECT a.category_name, COUNT(DISTINCT b.product_id) FROM excel_import.01_dim_category a LEFT JOIN excel_import.03_dim_product b ON a.category_id = b.category_id WHERE a.category_level = 1 GROUP BY a.category_name LIMIT 100",
       "row_count": 6,
-      "elapsed_ms": 3806
+      "elapsed_ms": 2993,
+      "intent_ok": true,
+      "intent_why": ""
     },
     {
       "question": "所有订单的实付金额总和是多少",
@@ -88,17 +94,19 @@
       "error_msg": "",
       "tables": [
         "04_fact_order",
-        "02_dim_customer",
         "05_fact_order_item",
+        "02_dim_customer",
         "03_dim_product"
       ],
-      "prompt_chars": 1683,
-      "select_ms": 0,
-      "gen_ms": 1987,
+      "prompt_chars": 1905,
+      "select_ms": 1,
+      "gen_ms": 3004,
       "repairs": 0,
-      "sql": "SELECT SUM(line_amount) FROM `excel_import`.`05_fact_order_item` LIMIT 1",
+      "sql": "SELECT SUM(paid_amount) FROM `excel_import`.`04_fact_order` WHERE is_deleted = 0 AND order_status IN ('completed', 'shipped', 'refunded') LIMIT 1",
       "row_count": 1,
-      "elapsed_ms": 2036
+      "elapsed_ms": 3011,
+      "intent_ok": true,
+      "intent_why": ""
     },
     {
       "question": "销售额最高的前5个商品",
@@ -112,13 +120,15 @@
         "03_dim_product",
         "02_dim_customer"
       ],
-      "prompt_chars": 1771,
+      "prompt_chars": 1585,
       "select_ms": 0,
-      "gen_ms": 3205,
-      "repairs": 0,
-      "sql": "SELECT p.product_id, p.product_name, SUM(oi.line_amount) AS sales_amount FROM excel_import.05_fact_order_item oi JOIN excel_import.03_dim_product p ON oi.product_id = p.product_id GROUP BY p.product_id, p.product_name ORDER BY sales_amount DESC LIMIT 5",
+      "gen_ms": 4090,
+      "repairs": 1,
+      "sql": "SELECT product_id, SUM(paid_amount) AS sales_amount FROM excel_import.05_fact_order_item oi JOIN excel_import.04_fact_order o ON oi.order_id = o.order_id WHERE o.is_deleted = 0 AND o.order_status IN ('completed', 'shipped', 'refunded') GROUP BY product_id ORDER BY sales_amount DESC LIMIT 5",
       "row_count": 5,
-      "elapsed_ms": 3260
+      "elapsed_ms": 8198,
+      "intent_ok": true,
+      "intent_why": ""
     },
     {
       "question": "各个快递公司发货了多少单",
@@ -129,16 +139,18 @@
       "tables": [
         "07_fact_shipment",
         "04_fact_order",
-        "05_fact_order_item",
-        "02_dim_customer"
+        "02_dim_customer",
+        "05_fact_order_item"
       ],
-      "prompt_chars": 1889,
+      "prompt_chars": 1992,
       "select_ms": 0,
-      "gen_ms": 4903,
+      "gen_ms": 3181,
       "repairs": 0,
-      "sql": "SELECT `excel_import`.`07_fact_shipment`.`express_company`, COUNT(DISTINCT `excel_import`.`07_fact_shipment`.`order_id`) AS order_count FROM `excel_import`.`07_fact_shipment` JOIN `excel_import`.`04_fact_order` ON `excel_import`.`07_fact_shipment`.`order_id` = `excel_import`.`04_fact_order`.`order_id` GROUP BY `excel_import`.`07_fact_shipment`.`express_company` LIMIT 100",
+      "sql": "SELECT express_company, COUNT(DISTINCT shipment_id) AS shipment_count FROM `excel_import`.`07_fact_shipment` GROUP BY express_company LIMIT 100",
       "row_count": 5,
-      "elapsed_ms": 4951
+      "elapsed_ms": 3187,
+      "intent_ok": true,
+      "intent_why": ""
     },
     {
       "question": "退款金额最多的订单",
@@ -152,13 +164,15 @@
         "05_fact_order_item",
         "02_dim_customer"
       ],
-      "prompt_chars": 1772,
-      "select_ms": 0,
-      "gen_ms": 8526,
+      "prompt_chars": 1683,
+      "select_ms": 1,
+      "gen_ms": 3151,
       "repairs": 0,
-      "sql": "SELECT `excel_import`.`08_fact_refund`.`order_id`, SUM(`excel_import`.`08_fact_refund`.`refund_amount`) AS total_refund_amount FROM `excel_import`.`08_fact_refund` JOIN `excel_import`.`05_fact_order_item` ON `excel_import`.`08_fact_refund`.`order_item_id` = `excel_import`.`05_fact_order_item`.`order_item_id` GROUP BY `excel_import`.`08_fact_refund`.`order_id` ORDER BY total_refund_amount DESC LIMIT 1",
+      "sql": "SELECT order_id, SUM(refund_amount) AS total_refund_amount FROM `excel_import`.`08_fact_refund` GROUP BY order_id ORDER BY total_refund_amount DESC LIMIT 1",
       "row_count": 1,
-      "elapsed_ms": 8581
+      "elapsed_ms": 3158,
+      "intent_ok": true,
+      "intent_why": ""
     },
     {
       "question": "评分低于3分的评价有多少条",
@@ -172,13 +186,15 @@
         "02_dim_customer",
         "03_dim_product"
       ],
-      "prompt_chars": 1920,
-      "select_ms": 0,
-      "gen_ms": 2230,
+      "prompt_chars": 1790,
+      "select_ms": 1,
+      "gen_ms": 2343,
       "repairs": 0,
-      "sql": "SELECT COUNT(*) FROM `excel_import`.`09_fact_review` WHERE rating < 3 LIMIT 1",
+      "sql": "SELECT COUNT(*) FROM `excel_import`.`09_fact_review` WHERE rating < 3 LIMIT 100",
       "row_count": 1,
-      "elapsed_ms": 2278
+      "elapsed_ms": 2347,
+      "intent_ok": true,
+      "intent_why": ""
     },
     {
       "question": "使用支付宝支付的订单金额合计",
@@ -192,13 +208,15 @@
         "05_fact_order_item",
         "02_dim_customer"
       ],
-      "prompt_chars": 1906,
+      "prompt_chars": 1879,
       "select_ms": 0,
-      "gen_ms": 3588,
+      "gen_ms": 2664,
       "repairs": 0,
-      "sql": "SELECT SUM(p.pay_amount) FROM excel_import.06_fact_payment p JOIN excel_import.04_fact_order o ON p.order_id = o.order_id WHERE p.pay_channel = 'alipay' LIMIT 100",
+      "sql": "SELECT SUM(pay_amount) FROM `excel_import`.`06_fact_payment` WHERE pay_channel = 'alipay' LIMIT 100",
       "row_count": 1,
-      "elapsed_ms": 3642
+      "elapsed_ms": 2667,
+      "intent_ok": true,
+      "intent_why": ""
     },
     {
       "question": "平均客单价是多少",
@@ -207,18 +225,17 @@
       "error_code": null,
       "error_msg": "",
       "tables": [
-        "02_dim_customer",
-        "04_fact_order",
-        "05_fact_order_item",
-        "03_dim_product"
+        "04_fact_order"
       ],
-      "prompt_chars": 1774,
-      "select_ms": 0,
-      "gen_ms": 4247,
+      "prompt_chars": 0,
+      "select_ms": 2,
+      "gen_ms": 0,
       "repairs": 0,
-      "sql": "SELECT ROUND(SUM(oi.line_amount) / COUNT(DISTINCT o.customer_id), 2) AS avg_order_value FROM `excel_import`.`05_fact_order_item` oi JOIN `excel_import`.`04_fact_order` o ON oi.order_id = o.order_id LIMIT 1",
+      "sql": "SELECT ROUND(SUM(o.paid_amount) / NULLIF(COUNT(DISTINCT o.order_id), 0), 2) AS value FROM 04_fact_order o WHERE o.is_deleted = 0 AND o.order_status IN ('completed', 'shipped', 'refunded') LIMIT 100",
       "row_count": 1,
-      "elapsed_ms": 4302
+      "elapsed_ms": 2,
+      "intent_ok": true,
+      "intent_why": ""
     },
     {
       "question": "退货率最高的商品",
@@ -232,13 +249,15 @@
         "03_dim_product",
         "05_fact_order_item"
       ],
-      "prompt_chars": 1737,
+      "prompt_chars": 1742,
       "select_ms": 0,
-      "gen_ms": 7854,
+      "gen_ms": 5162,
       "repairs": 0,
-      "sql": "SELECT p.product_id, p.product_name, p.brand, COUNT(DISTINCT r.refund_id) AS refund_count, COUNT(DISTINCT o.order_id) AS order_count, ROUND(COUNT(DISTINCT r.refund_id)*1.0/COUNT(DISTINCT o.order_id), 4) AS refund_rate FROM `excel_import`.`03_dim_product` p JOIN `excel_import`.`05_fact_order_item` oi ON p.product_id = oi.product_id JOIN `excel_import`.`04_fact_order` o ON oi.order_id = o.order_id LEFT JOIN `excel_import`.`08_fact_refund` r ON o.order_id = r.order_id GROUP BY p.product_id, p.product_name, p.brand ORDER BY refund_rate DESC LIMIT 100",
-      "row_count": 19,
-      "elapsed_ms": 7890
+      "sql": "SELECT oi.product_id, COUNT(DISTINCT r.refund_id) AS refund_count, COUNT(DISTINCT o.order_id) AS order_count, ROUND(COUNT(DISTINCT r.refund_id)*1.0/COUNT(DISTINCT o.order_id),4) AS refund_rate FROM `excel_import`.`08_fact_refund` r JOIN `excel_import`.`04_fact_order` o ON r.order_id = o.order_id JOIN `excel_import`.`05_fact_order_item` oi ON r.order_item_id = oi.order_item_id GROUP BY oi.product_id ORDER BY refund_rate DESC LIMIT 1",
+      "row_count": 1,
+      "elapsed_ms": 5170,
+      "intent_ok": true,
+      "intent_why": ""
     }
   ]
 }

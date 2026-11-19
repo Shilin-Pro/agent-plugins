@@ -62,6 +62,37 @@ def run_one(q, kind):
     }
 
 
+# 口径断言：SQL 能跑通 ≠ 答对。这里只校验「必须出现/必须不出现」的口径特征，
+# 不比对具体数值（数值随数据变化）。目的是抓住「用错字段/用错口径」这类静默错误：
+#   实付金额写成 line_amount（那是 GMV）、客单价分母写成客户数（那是 ARPU）、
+#   「最高的商品」写成 LIMIT 100 等于没回答。
+INTENT = {
+    "一共有多少个客户": (["customer_id"], []),
+    "每个城市的订单数": (["receiver_city", "group by"], []),
+    "2026年1月下的订单有多少": (["2026-01-01", "order_time"], []),
+    "一级分类下各有多少商品": (["category_level", "product_id"], []),
+    "所有订单的实付金额总和是多少": (["paid_amount"], ["line_amount"]),
+    "销售额最高的前5个商品": (["paid_amount", "limit 5"], ["line_amount"]),
+    "各个快递公司发货了多少单": (["express_company"], []),
+    "退款金额最多的订单": (["refund_amount", "limit 1"], []),
+    "评分低于3分的评价有多少条": (["rating"], []),
+    "使用支付宝支付的订单金额合计": (["pay_channel", "alipay"], []),
+    "平均客单价是多少": (["paid_amount", "order_id"], ["customer_id"]),
+    "退货率最高的商品": (["refund", "limit 1"], []),
+}
+
+
+def check_intent(question, sql):
+    """返回 (是否符合口径, 原因)。未配置口径的题按通过处理。"""
+    must, deny = INTENT.get(question, ([], []))
+    low = (sql or "").lower()
+    missing = [w for w in must if w.lower() not in low]
+    bad = [w for w in deny if w.lower() in low]
+    if missing or bad:
+        return False, "缺 %s / 多 %s" % (missing, bad)
+    return True, ""
+
+
 def main():
     rows = []
     for q, kind in QUESTIONS:
@@ -72,23 +103,35 @@ def main():
             r = {"question": q, "kind": kind, "ok": False, "error_code": "EXCEPTION",
                  "tables": [], "prompt_chars": 0, "select_ms": 0, "gen_ms": 0,
                  "sql": "", "row_count": 0, "repairs": 0, "elapsed_ms": 0}
+        ok_i, why_i = check_intent(q, r.get("sql") or "")
+        r["intent_ok"] = ok_i
+        r["intent_why"] = why_i
         rows.append(r)
-        flag = "OK " if r["ok"] else "XX "
+        flag = "OK " if (r["ok"] and ok_i) else ("~~ " if r["ok"] else "XX ")
         print("%s %-24s %-30s prompt=%-5s sel=%-4s gen=%-5s rows=%-4s %s"
               % (flag, q[:24], ",".join(r["tables"])[:30], r["prompt_chars"],
                  r["select_ms"], r["gen_ms"], r["row_count"],
                  r["sql"][:80] if r["ok"] else (r["error_code"] or "")))
         if not r["ok"]:
             print("     错误: %s" % r.get("error_msg", ""))
+        elif not ok_i:
+            print("     口径不符: %s" % why_i)
 
     n = len(rows)
     succ = sum(1 for r in rows if r["ok"])
+    good = sum(1 for r in rows if r["ok"] and r.get("intent_ok"))
     ps = [r["prompt_chars"] for r in rows if r["prompt_chars"]]
     ss = [r["select_ms"] for r in rows if r["select_ms"] is not None]
     gs = [r["gen_ms"] for r in rows if r["gen_ms"]]
     print()
     print("=" * 92)
     print("执行成功: %d/%d = %.1f%%" % (succ, n, succ * 100.0 / n))
+    print("口径符合: %d/%d = %.1f%%" % (good, n, good * 100.0 / n))
+    bad_intent = [r for r in rows if r["ok"] and not r.get("intent_ok")]
+    if bad_intent:
+        print("口径不符明细：")
+        for r in bad_intent:
+            print("  - %-22s %s" % (r["question"], r.get("intent_why")))
     if ps:
         print("prompt 字符: 平均 %.0f  最大 %d  超 2000 的 %d 题"
               % (sum(ps) / len(ps), max(ps), sum(1 for c in ps if c > 2000)))
@@ -102,10 +145,11 @@ def main():
 
     out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "eval_result.json")
     with open(out, "w", encoding="utf-8") as f:
-        json.dump({"db": DB, "n": n, "success": succ, "rows": rows},
+        json.dump({"db": DB, "n": n, "success": succ, "intent_ok": good, "rows": rows},
                   f, ensure_ascii=False, indent=2)
     print("结果已写入 %s" % out)
-    return 0 if succ >= 8 else 1
+    # 门槛：执行全过 + 口径全对才算通过（早先是「过 8 题就 exit 0」，太宽松）
+    return 0 if (succ == n and good == n) else 1
 
 
 if __name__ == "__main__":

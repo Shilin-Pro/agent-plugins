@@ -129,6 +129,12 @@ def _dim_mentioned(question, dim):
     return any(s in question for s in (dim.get("synonyms") or []))
 
 
+def _is_ratio_metric(metric):
+    """指标口径本身就是比值（含除法或 AVG），「平均」只是冗余修饰。"""
+    expr = (metric.get("expr") or "").upper()
+    return "/" in expr or "AVG(" in expr
+
+
 def detect_series(question, sem, metric):
     """哪些维度需要 GROUP BY。不在指标允许范围里的维度会原样返回，由上层拒绝。"""
     out = []
@@ -139,6 +145,54 @@ def detect_series(question, sem, metric):
         if _dim_mentioned(question, d):
             out.append((d, d["key"] in allowed))
     return out
+
+
+_SERIES_TAIL_CHARS = 6
+
+# 标记词后紧跟这些字时，说明它只是普通词的一部分（分析 / 按照 / 分开…），
+# 不是「分组」的意思。不加这层，「分析各城市的销售额」会被误判成未知维度。
+_MARKER_TAIL_STOP = {"分": "析别解开类组配期成", "按": "照时下"}
+
+# 从片段里切出名词：遇到这些字说明维度词已经结束（「快递公司发货」→「快递公司」）
+_NOUN_CUT = re.compile(r"[的看发卖有是来统计均平按和与及]")
+
+
+def _dim_words(sem):
+    words = []
+    for d in sem.get("dimensions") or []:
+        for w in [d.get("name") or ""] + list(d.get("synonyms") or []):
+            if w:
+                words.append(w)
+    return sorted(set(words), key=len, reverse=True)
+
+
+def detect_unknown_series(question, sem):
+    """「各/每个/按/分 X」里的 X 不属于任何已配置维度时，返回该片段。
+
+    为什么必须拦：X 不认识时 detect_series 返回空，指标仍会渲染成全局汇总，
+    SQL 能跑通但答非所问。实测「各个快递公司发货了多少单」被 order_count 命中，
+    拼出一条没有 GROUP BY 的 SQL，返回全库订单总数——执行成功，结果完全错。
+
+    实现：先把已知维度词替换成占位符，再看标记词后面紧跟的片段；
+    紧跟占位符说明这是「各品牌」这类合法问法，放过。
+    """
+    if not any(mk in question for mk in _SERIES_MARKERS):
+        return ""
+    masked = question
+    for w in _dim_words(sem):
+        masked = masked.replace(w, "\u00a7")
+    for mk in _SERIES_MARKERS:
+        stops = _MARKER_TAIL_STOP.get(mk, "")
+        for m in re.finditer(re.escape(mk), masked):
+            tail = masked[m.end():m.end() + _SERIES_TAIL_CHARS].lstrip("个")
+            if tail[:1] and tail[0] in stops:
+                continue
+            # 太短（「按一下」）或紧跟维度占位符（「各§的销量」）都不算未知名词
+            if len(tail) < 2 or "\u00a7" in tail[:2]:
+                continue
+            noun = _NOUN_CUT.split(tail.replace("\u00a7", ""))[0]
+            return noun or tail.replace("\u00a7", "")
+    return ""
 
 
 def _value_in(question, value):
@@ -353,7 +407,17 @@ def try_answer(question, db, max_rows=100, semantics_dir=None, anchor_dt=None):
 
     # 听不懂的计算方式，同样拒绝：不能用 SUM 冒充「平均/最高/占比」
     residue = question.replace(term, "") if term else question
+    # 但指标名自身可能就含「平均」（平均客单价 / 平均订单金额 / 平均消费）：
+    # 这类同义词要整体剥掉再判，否则「平均客单价是多少」会被当成「求平均值」拒掉，
+    # 白白回退到 LLM——而 LLM 常常把分母写成客户数（算成 ARPU）。
+    for s in (metric.get("synonyms") or []):
+        if s:
+            residue = residue.replace(s, "")
     bad_op = [w for w in _OP_UNSUPPORTED if w in residue]
+    # 「平均客单价」里的「平均」只是修饰语：客单价本身就是比值，口径已含平均。
+    # 只有比值类指标才放过，普通求和指标问「平均销售额」仍旧拒绝（不能用 SUM 冒充）。
+    if bad_op and set(bad_op) <= {"平均"} and _is_ratio_metric(metric):
+        bad_op = []
     if bad_op:
         return {"skip": "计算方式暂不支持：%s" % "/".join(bad_op)}
 
@@ -362,6 +426,11 @@ def try_answer(question, db, max_rows=100, semantics_dir=None, anchor_dt=None):
     if bad_dims:
         return {"skip": "指标 %s 不支持按 %s 拆分" % (metric["key"], "/".join(bad_dims))}
     dims = [d for d, ok in series if ok]
+
+    # 问了「各/每个/按 X」但 X 根本没配成维度：不能退化成全局汇总（那是答非所问）
+    unknown_dim = detect_unknown_series(question, sem)
+    if unknown_dim:
+        return {"skip": "维度「%s」未在语义层配置" % unknown_dim}
 
     filters_raw = detect_filters(question, sem, metric)
     bad_filters = [(d["key"], v) for d, v, ok in filters_raw if not ok]

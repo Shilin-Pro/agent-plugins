@@ -171,3 +171,34 @@ def guard_sql(sql, max_rows=DEFAULT_MAX_ROWS):
         core = core + " LIMIT %d" % max_rows
 
     return core, None
+
+
+# ---------------------------------------------------------------- 极值收紧
+_SUPERLATIVE = (("最高", "DESC"), ("最多", "DESC"), ("最大", "DESC"), ("最贵", "DESC"),
+                ("最强", "DESC"), ("最低", "ASC"), ("最少", "ASC"), ("最小", "ASC"),
+                ("最便宜", "ASC"))
+_TOPN_RE = re.compile(r"(前|top)\s*[0-9]+", re.I)
+_LIMIT_TAIL_RE = re.compile(r"\bLIMIT\s+([0-9]+)\s*$", re.I)
+
+
+def tighten_superlative(question, sql):
+    """问「最高的商品」只该返回 1 行，返回 20 行等于没答。
+
+    模型经常写成 ORDER BY x DESC LIMIT 100（规则里只要求"必须带 LIMIT"）。
+    这里做确定性收紧，不依赖模型听话：
+      - 问题里有「前N / topN」→ 不动（那是分页列表，不是极值）
+      - 有 ORDER BY 且带 LIMIT n（n>1）→ 改成 LIMIT 1
+    """
+    q = question or ""
+    if not sql or _TOPN_RE.search(q):
+        return sql
+    if not any(w in q for w, _d in _SUPERLATIVE):
+        return sql
+    # 模型经常在末尾带分号（`… LIMIT 100;`），不剥掉就匹配不到，白改
+    s = sql.strip().rstrip(";").strip()
+    if not re.search(r"\bORDER\s+BY\b", s, re.I):
+        return s
+    m = _LIMIT_TAIL_RE.search(s)
+    if not m or m.group(1) == "1":
+        return s
+    return s[:m.start()].rstrip() + " LIMIT 1"
