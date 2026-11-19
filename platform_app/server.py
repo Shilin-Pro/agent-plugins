@@ -16,6 +16,7 @@
 """
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -252,31 +253,18 @@ def _with_default_db(text):
     return "%s（默认库：%s）" % (t, DEFAULT_DB)
 
 
-def _try_metric(sid, text, user, t0):
-    """指标快路径：语义层命中就不进 LLM，直接出数。
+# 待澄清的候选：sid -> {q, options, ts}
+# 进程内存储，重启丢失；丢了就当成新问题重来，不会给错答案。
+CLARIFY = {}
+CLARIFY_TTL = 600
 
-    为什么放在平台层而不是插件层：插件的指标路径已经能跳过 SQL 生成，
-    但 orchestrator 仍要先花 ~3.7s 让 LLM 决定「该不该调 nl2s」。
-    对指标类问题这是纯浪费——匹配规则是确定性的，根本不需要模型。
 
-    返回 None 表示不接管，继续走原链路。
-    """
+def _answer_metric(sid, text, db, m, user, t0):
+    """执行指标 SQL 并排版。失败返回 None，让上层回退到 LLM。"""
     try:
-        from plugins.nl2s import metrics as metricmod
         from plugins.nl2s import guard as nlguard
         from plugins.nl2s import db as nldb
         from orchestrator import render as rendermod
-
-        hit = None
-        for db in metricmod.list_dbs():
-            m = metricmod.try_answer(text, db, max_rows=100)
-            if m and m.get("sql"):
-                if hit is not None:          # 两个库都能接，判为歧义，交回原链路
-                    return None
-                hit = (db, m)
-        if not hit:
-            return None
-        db, m = hit
 
         sql, err = nlguard.guard_sql(m["sql"], 100)
         if err:
@@ -305,7 +293,7 @@ def _try_metric(sid, text, user, t0):
 
         elapsed = int((time.time() - t0) * 1000)
         STORE.add_message(sid, "assistant", answer,
-                          {"plugin": "nl2s", "path": "metric",
+                          {"plugin": "nl2s", "path": "metric", "db": db,
                            "metric": m["metric"], "sql": sql,
                            "row_count": len(rows), "llm_hops": 0,
                            "total_ms": elapsed})
@@ -315,11 +303,83 @@ def _try_metric(sid, text, user, t0):
         STORE.log_usage(user, sid, "nl2s", "metric:" + m["metric"], text, True,
                         "", elapsed, 0, 0)
         return {"ok": True, "answer": answer, "plugin": "nl2s",
-                "path": "metric", "metric": m["metric"],
+                "path": "metric", "metric": m["metric"], "db": db,
                 "decision": {"action": "metric", "plugin": "nl2s",
                              "params": {"db": db, "question": text}},
                 "envelope": env, "llm_hops": 0, "direct_render": True}
     except Exception:  # noqa: BLE001  指标层任何异常都退回原链路，不影响可用性
+        return None
+
+
+def _clarify_text(options):
+    lines = ["这句话有 **%d** 种理解，请回复序号：" % len(options), ""]
+    for i, c in enumerate(options, 1):
+        r = c["result"]
+        lines.append("%d. **%s**（库 `%s`，命中「%s」）"
+                     % (i, r["name"], c["db"], r.get("matched") or "?"))
+    lines += ["", "直接回 `1` / `2` 即可；也可以换一个更具体的说法。"]
+    return "\n".join(lines)
+
+
+def _remember_clarify(sid, question, options):
+    now = time.time()
+    for k in [k for k, v in list(CLARIFY.items()) if now - v["ts"] > CLARIFY_TTL]:
+        CLARIFY.pop(k, None)
+    CLARIFY[sid] = {"q": question, "options": options, "ts": now}
+
+
+def _take_clarify(sid, text):
+    """用户回了序号就取出原问题和选项；否则当作新问题，旧候选作废。"""
+    st = CLARIFY.get(sid)
+    if not st:
+        return None
+    if time.time() - st["ts"] > CLARIFY_TTL:
+        CLARIFY.pop(sid, None)
+        return None
+    m = re.match(r"^(?:选|第)?\s*([1-9])\s*(?:个|项|号)?$", (text or "").strip())
+    if not m:
+        CLARIFY.pop(sid, None)
+        return None
+    idx = int(m.group(1)) - 1
+    if idx < 0 or idx >= len(st["options"]):
+        return None
+    CLARIFY.pop(sid, None)
+    return st["q"], st["options"][idx]
+
+
+def _try_metric(sid, text, user, t0):
+    """指标快路径：唯一答案直接出数；多个候选就摆给用户选。
+
+    为什么不让代码替用户选：不同库里的同义词可能指向不同指标
+    （「工单量」在售后库是工单，在订单库会因「单量」命中订单量）。
+    猜错的代价是一个看起来对的错数字；让用户点一下的代价是一句话。
+    """
+    try:
+        from plugins.nl2s import metrics as metricmod
+        if "nl2s" not in rbacmod.allowed_plugins((user or {}).get("role")):
+            return None
+        cands = metricmod.candidates(text)
+        if not cands:
+            return None
+
+        if len(cands) > 1:
+            _remember_clarify(sid, text, cands)
+            answer = _clarify_text(cands)
+            elapsed = int((time.time() - t0) * 1000)
+            STORE.add_message(sid, "assistant", answer,
+                              {"path": "clarify", "llm_hops": 0,
+                               "candidates": ["%s:%s" % (c["db"], c["result"]["metric"])
+                                              for c in cands]})
+            STORE.add_audit(sid, "nl2s", "clarify", {"question": text}, True,
+                            "候选 %d 个" % len(cands), elapsed)
+            return {"ok": True, "answer": answer, "needs_clarify": True,
+                    "path": "clarify", "llm_hops": 0,
+                    "options": [{"db": c["db"], "metric": c["result"]["metric"],
+                                 "name": c["result"]["name"]} for c in cands]}
+
+        c = cands[0]
+        return _answer_metric(sid, text, c["db"], c["result"], user, t0)
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -363,22 +423,32 @@ def handle_chat(sid, text, user=None):
     llm_text = ctxmod.rewrite_followup(text, history_msgs)
     is_followup = (llm_text != text)
 
-    # 0.7 查询缓存：命中则跳过 LLM 全链路（约 7s -> 数百 ms）
-    # 三种情况不进缓存：
-    #   1. 追问   —— 依赖上文，单看这句话匹配不到正确的 pattern
-    #   2. 要分析 —— 缓存只有原始数据，给不了分析
-    #   3. 多轮会话中（有历史时，缓存返回的 JSON 格式和追问体验不一致）
-    want_analysis = analysismod.needs_analysis(text)
-    if not is_followup and not want_analysis:
-        cached = _try_cache(sid, text, db_hint=None, user=user, t0=t0)
-        if cached is not None:
-            return cached
+    # 0.65 上一次是歧义澄清，用户回了序号 -> 按他选的库和指标重新回答
+    picked = _take_clarify(sid, text)
+    if picked:
+        q0, c = picked
+        r = _answer_metric(sid, q0, c["db"], c["result"], user, t0)
+        if r is not None:
+            return r
 
-    # 0.8 指标快路径：确定性命中语义层，不进 LLM（含路由跳）
+    # 0.7 指标快路径：确定性、零 LLM，必须排在缓存前面。
+    #     踩过的坑：修复跨库歧义之前，一条被 LLM 答错的「工单量」已经被采集进缓存，
+    #     缓存又排在指标前面，于是继续返回错数字（16）。语义层比历史缓存可信。
+    want_analysis = analysismod.needs_analysis(text)
     if not is_followup and not want_analysis:
         m = _try_metric(sid, text, user, t0)
         if m is not None:
             return m
+
+    # 0.8 查询缓存：命中则跳过 LLM 全链路（约 7s -> 数百 ms）
+    # 三种情况不进缓存：
+    #   1. 追问   —— 依赖上文，单看这句话匹配不到正确的 pattern
+    #   2. 要分析 —— 缓存只有原始数据，给不了分析
+    #   3. 多轮会话中（有历史时，缓存返回的 JSON 格式和追问体验不一致）
+    if not is_followup and not want_analysis:
+        cached = _try_cache(sid, text, db_hint=None, user=user, t0=t0)
+        if cached is not None:
+            return cached
 
     # 1. 主 LLM 决策（只给它有权限的插件）
     try:

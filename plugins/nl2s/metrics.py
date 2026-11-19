@@ -57,10 +57,15 @@ def path_for(db, semantics_dir=None):
 
 
 def list_dbs(semantics_dir=None):
-    """有哪些库配了语义层。平台前置路由用它决定候选库。"""
+    """有哪些库配了语义层。平台前置路由用它决定候选库。
+
+    跳过下划线开头的文件（模板/草稿），否则 `_template.json` 会被当成一个真库，
+    和真实库一起产生假歧义（实测踩过）。
+    """
     d = semantics_dir or DEFAULT_DIR
     try:
-        return sorted(f[:-5] for f in os.listdir(d) if f.endswith(".json"))
+        return sorted(f[:-5] for f in os.listdir(d)
+                      if f.endswith(".json") and not f.startswith("_"))
     except OSError:
         return []
 
@@ -79,6 +84,10 @@ def load(db, semantics_dir=None):
         return None
     sem["_dims"] = {d["key"]: d for d in sem.get("dimensions") or []}
     sem["_metrics"] = {m["key"]: m for m in sem.get("metrics") or []}
+    # 文件名和 db 字段必须一致，否则拼出来的 SQL 会打到错库
+    if str(sem.get("db") or "") != str(db):
+        _CACHE[key] = None
+        return None
     _CACHE[key] = sem
     return sem
 
@@ -299,6 +308,30 @@ def _detect_limit(question, max_rows):
     return max(1, min(int(m.group(1)), int(max_rows)))
 
 
+def rank_hits(hits):
+    """候选排序：命中的同义词越长越靠前，等长按库名稳定排序。
+
+    hits: [(db, result, matched_len), ...]
+    """
+    return sorted(hits, key=lambda h: (-h[2], h[0]))
+
+
+def candidates(question, dbs=None, max_rows=100):
+    """所有能接住这个问题的（库, 指标）。
+
+    为什么要有这个：不同库里可能有同义但不同义的指标。例如「工单量」在售后库
+    是 ticket_count，在订单库会因为包含「单量」而命中 order_count。这种时候
+    应该把候选摆给用户选，而不是代码替他决定，也不是丢给 LLM 用默认库猜。
+    """
+    hits = []
+    for db in (dbs or list_dbs()):
+        m = try_answer(question, db, max_rows=max_rows)
+        if m and m.get("sql"):
+            hits.append((db, m, len(m.get("matched") or "")))
+    return [{"db": db, "result": m, "matched_len": n}
+            for db, m, n in rank_hits(hits)]
+
+
 def try_answer(question, db, max_rows=100, semantics_dir=None, anchor_dt=None):
     """返回 {"sql", "metric", "name", ...} 或 {"skip": 原因} 或 None。
 
@@ -350,6 +383,7 @@ def try_answer(question, db, max_rows=100, semantics_dir=None, anchor_dt=None):
         "sql": sql,
         "metric": metric["key"],
         "name": metric["name"],
+        "matched": term,          # 命中的同义词，跨库选择时用它比"谁更具体"
         "unit": metric.get("unit") or "",
         "base": (metric.get("base") or ("%s %s" % (table, alias))).split()[0],
         "dims": [d["key"] for d in dims],

@@ -145,7 +145,14 @@ def main():
     sql = (mres or {}).get("sql") or ""
     check("限量：前5个品牌的销售额 -> LIMIT 5", "LIMIT 5" in sql, sql[-60:])
 
-    # ---------- 6. 生成的 SQL 必须过 guard ----------
+    # ---------- 6. 跨库候选：按命中长度排序，等长按库名稳定 ----------
+    r1 = metrics.rank_hits([("excel_import", {}, 2), ("demo_aftersale", {}, 3)])
+    check("候选排序：更具体的在前", r1[0][0] == "demo_aftersale", r1[0][0])
+    r2 = metrics.rank_hits([("b", {}, 3), ("a", {}, 3)])
+    check("候选排序：等长按库名", [x[0] for x in r2] == ["a", "b"], [x[0] for x in r2])
+    check("候选排序：空输入", metrics.rank_hits([]) == [])
+
+    # ---------- 7. 生成的 SQL 必须过 guard ----------
     for q in ("销售额是多少", "每个城市的销售额", "深圳的销售额"):
         mres = metrics.try_answer(q, DB)
         sql, err = guard.guard_sql(mres["sql"], 100)
