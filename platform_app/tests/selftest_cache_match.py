@@ -60,7 +60,12 @@ def main():
     check("空串不炸", normalize_syn("") == "", repr(normalize_syn("")))
 
     # ---- 4. 缓存层：真实 lookup 不许跨城市命中
-    tmp = tempfile.mkdtemp(prefix="selftest_cache_")
+    # 临时库放在测试目录下并显式清理。
+    # 不用 tempfile.mkdtemp() 的默认位置：本机 gettempdir() 会退化成当前工作目录，
+    # 结果在项目根留下 selftest_cache_* 目录（实测被 git 误收进去过）。
+    tmp_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_tmp")
+    os.makedirs(tmp_root, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix="cache_", dir=tmp_root)
     try:
         dbp = os.path.join(tmp, "t.db")
         st = Store(dbp)
