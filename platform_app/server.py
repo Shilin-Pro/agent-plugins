@@ -237,6 +237,21 @@ def _harvest_health_warning():
     return None
 
 
+DEFAULT_DB = os.environ.get("PLATFORM_DEFAULT_DB") or "excel_import"
+
+
+def _with_default_db(text):
+    """用户没提库名时补一句默认库。
+
+    实测：问「客户都在哪些城市」，主 LLM 会反问「请提供数据库名」而不是直接查。
+    平台只有一两个业务库，默认库应该是配置，不该让用户每次都说。
+    """
+    t = text or ""
+    if "库" in t or DEFAULT_DB in t:
+        return t
+    return "%s（默认库：%s）" % (t, DEFAULT_DB)
+
+
 def _try_metric(sid, text, user, t0):
     """指标快路径：语义层命中就不进 LLM，直接出数。
 
@@ -369,7 +384,7 @@ def handle_chat(sid, text, user=None):
     try:
         # 不要加 except TypeError 兜底：那会把 orch 内部的真实 bug 吞掉，
         # 静默降级成无权限裁剪的调用（实测踩过，表现为权限失效但无报错）。
-        res = orch.handle(llm_text, timeout_s=120, dry_run=False,
+        res = orch.handle(_with_default_db(llm_text), timeout_s=120, dry_run=False,
                           allow_retry=True, only_plugins=allowed,
                           history=ctx_history, inproc=True)
     except Exception as e:  # noqa: BLE001
@@ -385,7 +400,7 @@ def handle_chat(sid, text, user=None):
     #     这会让查询走不到插件，也就永远采集不进知识库。重试一次。
     if (not plugin) and _looks_like_data_query(text) and "nl2s" in allowed:
         try:
-            res2 = orch.handle(text, timeout_s=120, dry_run=False,
+            res2 = orch.handle(_with_default_db(text), timeout_s=120, dry_run=False,
                                allow_retry=True, only_plugins=allowed,
                                inproc=True)
             d2 = res2.get("decision") or {}
