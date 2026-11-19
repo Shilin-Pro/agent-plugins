@@ -298,6 +298,26 @@ UPDATE {db}.04_fact_order
 lint 会拦 10 类错误，实测 10/10 全拦住；插件每次加载模板也会自动再跑一遍。
 详见 [dml/README.md](plugins/dml/README.md)。
 
+## 迁移与复用
+
+**换业务只改配置，换机器只改环境变量。** 完整清单见 [docs/接入新库.md](docs/接入新库.md)。
+
+| 层 | 换业务要做什么 |
+|---|---|
+| 插件契约 / e2s / nl2s / guard / dml 机制 | 不用动 |
+| **语义配置**（指标、维度、口径） | 复制 `data/semantics/_template.json` 改 | 
+| 评测集 | 按新库重算黄金值 |
+
+三条保障：
+
+1. **配置校验** `python -m plugins.nl2s.semantics_lint` —— 拿语义配置和 catalog 对账，
+   重新导入后字段改名会被直接报错，不会等到运行时 1054。
+2. **库级隔离** —— nl2s 用的只读账号按库授权；新库不授权就查不到，这是有意的。
+3. **数据截止日来自配置** —— `source.time_column` 决定「上月」的基准，不写死订单表。
+
+已演练：`data/_drill/aftersale/`（售后工单，3 表）→ `data/semantics/demo_aftersale.json`
+（5 指标 / 6 维度），**代码改动 0 行**，工单量 12 / 平均处理时长 162.3 / 完结率 83.33%。
+
 ## 测试
 
 ```powershell

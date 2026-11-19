@@ -1,0 +1,72 @@
+{
+  "_readme": [
+    "语义层模板。复制成 data/semantics/<你的库名>.json 后按实际表结构改。",
+    "改完必须跑：python -m plugins.nl2s.semantics_lint --db <你的库名>",
+    "校验会拿这份配置和 data/catalog/<库名>/*.md 对账，字段漂移会直接报错。",
+    "schema_version=1 是本模板对应的结构版本。"
+  ],
+  "schema_version": 1,
+  "db": "your_db",
+  "source": {
+    "table": "03_fact_ticket",
+    "alias": "t",
+    "time_column": "created_at",
+    "time_label": "创建时间",
+    "_note": "库级默认事实表。别名会在指标和维度里复用。"
+  },
+  "status_groups": {
+    "closed": ["closed"],
+    "open": ["open"],
+    "_note": "状态口径的唯一来源。指标里用 {status:closed} 引用，不要重复写枚举。"
+  },
+  "join_order": ["a", "c"],
+  "joins": {
+    "a": "JOIN 01_dim_agent a ON t.agent_id = a.agent_id",
+    "c": "JOIN 02_dim_channel c ON t.channel_id = c.channel_id"
+  },
+  "dimensions": [
+    {
+      "key": "team",
+      "label": "团队",
+      "synonyms": ["团队", "小组"],
+      "expr": "a.team",
+      "use": ["a"],
+      "values": ["售后一组", "售后二组"]
+    },
+    {
+      "key": "month",
+      "label": "月份",
+      "synonyms": ["月份", "月"],
+      "expr": "DATE_FORMAT(t.created_at, '%Y-%m')",
+      "use": [],
+      "values": []
+    }
+  ],
+  "metrics": [
+    {
+      "key": "ticket_count",
+      "name": "工单量",
+      "synonyms": ["工单量", "工单数", "多少工单"],
+      "expr": "COUNT(DISTINCT t.ticket_id)",
+      "unit": "单",
+      "base": "03_fact_ticket t",
+      "use": [],
+      "filters": [],
+      "dims": ["team", "month"]
+    },
+    {
+      "key": "avg_handle",
+      "name": "平均处理时长",
+      "synonyms": ["平均处理时长", "平均处理时间"],
+      "expr": "ROUND(AVG(t.handle_minutes), 2)",
+      "unit": "分钟",
+      "base": "03_fact_ticket t",
+      "use": [],
+      "filters": ["t.status IN {status:closed}"],
+      "dims": ["team", "month"],
+      "counter_examples": [
+        {"q": "未完结的算吗", "a": "不算，只统计 closed，否则 0 分钟会拉低均值"}
+      ]
+    }
+  ]
+}

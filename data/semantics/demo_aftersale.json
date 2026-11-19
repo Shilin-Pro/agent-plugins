@@ -1,0 +1,115 @@
+{
+  "db": "demo_aftersale",
+  "version": 1,
+  "source": {
+    "table": "03_fact_ticket",
+    "alias": "t",
+    "time_column": "created_at",
+    "time_label": "创建时间",
+    "_note": "迁移演练用的第二个业务域：售后工单。与电商订单没有任何表结构关系。"
+  },
+  "status_groups": {
+    "closed": ["closed"],
+    "open": ["open"]
+  },
+  "join_order": ["a", "c"],
+  "joins": {
+    "a": "JOIN 01_dim_agent a ON t.agent_id = a.agent_id",
+    "c": "JOIN 02_dim_channel c ON t.channel_id = c.channel_id"
+  },
+  "dimensions": [
+    {
+      "key": "team", "label": "团队", "synonyms": ["团队", "小组", "组"],
+      "expr": "a.team", "use": ["a"],
+      "values": ["售后一组", "售后二组"]
+    },
+    {
+      "key": "agent", "label": "客服", "synonyms": ["客服", "坐席", "处理人"],
+      "expr": "a.agent_name", "use": ["a"],
+      "values": ["张伟", "李娜", "王强", "赵敏"]
+    },
+    {
+      "key": "channel", "label": "渠道", "synonyms": ["渠道", "来源"],
+      "expr": "c.channel_name", "use": ["c"],
+      "values": ["在线客服", "电话热线", "邮件"]
+    },
+    {
+      "key": "priority", "label": "优先级", "synonyms": ["优先级", "紧急程度"],
+      "expr": "t.priority", "use": [],
+      "values": ["high", "medium", "low"]
+    },
+    {
+      "key": "status", "label": "工单状态", "synonyms": ["状态"],
+      "expr": "t.status", "use": [],
+      "values": ["closed", "open"]
+    },
+    {
+      "key": "month", "label": "月份", "synonyms": ["月份", "月"],
+      "expr": "DATE_FORMAT(t.created_at, '%Y-%m')", "use": [],
+      "values": []
+    }
+  ],
+  "metrics": [
+    {
+      "key": "ticket_count",
+      "name": "工单量",
+      "synonyms": ["工单量", "工单数", "多少工单", "工单总数", "受理量"],
+      "expr": "COUNT(DISTINCT t.ticket_id)",
+      "unit": "单",
+      "base": "03_fact_ticket t",
+      "use": [],
+      "filters": [],
+      "dims": ["team", "agent", "channel", "priority", "status", "month"]
+    },
+    {
+      "key": "closed_count",
+      "name": "完结工单量",
+      "synonyms": ["完结工单量", "已完结工单", "关闭工单数", "完结量"],
+      "expr": "COUNT(DISTINCT CASE WHEN t.status = 'closed' THEN t.ticket_id END)",
+      "unit": "单",
+      "base": "03_fact_ticket t",
+      "use": [],
+      "filters": [],
+      "dims": ["team", "agent", "channel", "priority", "month"]
+    },
+    {
+      "key": "avg_handle",
+      "name": "平均处理时长",
+      "synonyms": ["平均处理时长", "平均处理时间", "平均时长", "处理时长"],
+      "expr": "ROUND(AVG(t.handle_minutes), 2)",
+      "unit": "分钟",
+      "base": "03_fact_ticket t",
+      "use": [],
+      "filters": ["t.status IN {status:closed}"],
+      "dims": ["team", "agent", "channel", "priority", "month"],
+      "counter_examples": [
+        {"q": "未完结的工单算吗", "a": "不算。只统计 status=closed 的工单，否则 0 分钟会拉低均值"}
+      ]
+    },
+    {
+      "key": "csat",
+      "name": "满意度均值",
+      "synonyms": ["满意度均值", "满意度", "平均满意度", "评分均值"],
+      "expr": "ROUND(AVG(t.satisfaction), 2)",
+      "unit": "分",
+      "base": "03_fact_ticket t",
+      "use": [],
+      "filters": ["t.satisfaction IS NOT NULL"],
+      "dims": ["team", "agent", "channel", "priority", "month"],
+      "counter_examples": [
+        {"q": "未评价的工单算吗", "a": "不算。只统计填了满意度的工单"}
+      ]
+    },
+    {
+      "key": "close_rate",
+      "name": "完结率",
+      "synonyms": ["完结率", "关单率", "结案率"],
+      "expr": "ROUND(AVG(CASE WHEN t.status = 'closed' THEN 1 ELSE 0 END) * 100, 2)",
+      "unit": "%",
+      "base": "03_fact_ticket t",
+      "use": [],
+      "filters": [],
+      "dims": ["team", "agent", "channel", "priority", "month"]
+    }
+  ]
+}

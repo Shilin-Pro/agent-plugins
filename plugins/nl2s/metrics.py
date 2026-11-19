@@ -170,14 +170,33 @@ def detect_filters(question, sem, metric):
 
 
 # ---------------------------------------------------------------- 时间
-def anchor(db):
+def _source(sem):
+    """库级默认数据源：事实表 + 别名 + 时间列。
+
+    为什么放到配置里：之前这里写死 `04_fact_order o` 和 `o.order_time`，
+    换个业务（比如工单表 03_fact_ticket）就必须改代码，复用性等于零。
+    现在换库只改 semantics JSON，代码不动。
+    """
+    src = (sem or {}).get("source") or {}
+    table = src.get("table") or ""
+    alias = src.get("alias") or "t"
+    col = src.get("time_column") or ""
+    return table, alias, col
+
+
+def anchor(db, sem=None):
     """数据截止日。业务库多半是历史快照，用 CURDATE() 会查到空。"""
     if db in _ANCHOR:
         return _ANCHOR[db]
+    sem = sem if sem is not None else (load(db) or {})
+    table, alias, col = _source(sem)
+    if not table or not col:
+        _ANCHOR[db] = datetime.datetime.now()
+        return _ANCHOR[db]
     try:
         from . import db as dbmod
-        rows, _cols, _err = dbmod.execute(
-            "SELECT MAX(order_time) AS t FROM 04_fact_order", db, 1)
+        sql = "SELECT MAX(%s.%s) AS t FROM %s %s" % (alias, col, table, alias)
+        rows, _cols, _err = dbmod.execute(sql, db, 1)
         v = (rows or [{}])[0].get("t")
         dt = datetime.datetime.fromisoformat(str(v)) if v else datetime.datetime.now()
     except Exception:  # noqa: BLE001  拿不到就退回今天，不阻断链路
@@ -253,7 +272,7 @@ def render(sem, metric, dims, filters, time_sql, max_rows=100, limit=None):
     if time_sql:
         where.append(time_sql)
 
-    base = metric.get("base") or "04_fact_order o"
+    base = metric.get("base") or "%s %s" % (_source(sem)[0], _source(sem)[1])
     join_sql = (" " + " ".join(joins)) if joins else ""
     w = " AND ".join(where) if where else "1=1"
 
@@ -318,8 +337,12 @@ def try_answer(question, db, max_rows=100, semantics_dir=None, anchor_dt=None):
             metric["key"], "/".join("%s=%s" % x for x in bad_filters))}
     filters = [(d, v) for d, v, ok in filters_raw if ok]
 
-    col = metric.get("time_expr") or "o.order_time"
-    time_sql, time_label = detect_time(question, anchor_dt or anchor(db), col)
+    table, alias, time_col = _source(sem)
+    col = metric.get("time_expr") or ("%s.%s" % (alias, time_col) if time_col else "")
+    time_sql, time_label = detect_time(question, anchor_dt or anchor(db, sem),
+                                       col or "t.__no_time__")
+    if time_sql and not col:      # 问了时间但没配时间列：拒绝，别当全时段
+        return {"skip": "语义层没有配置时间列（source.time_column）"}
 
     sql = render(sem, metric, dims, filters, time_sql, max_rows,
                  limit=_detect_limit(question, max_rows))
@@ -328,7 +351,7 @@ def try_answer(question, db, max_rows=100, semantics_dir=None, anchor_dt=None):
         "metric": metric["key"],
         "name": metric["name"],
         "unit": metric.get("unit") or "",
-        "base": (metric.get("base") or "04_fact_order o").split()[0],
+        "base": (metric.get("base") or ("%s %s" % (table, alias))).split()[0],
         "dims": [d["key"] for d in dims],
         "filters": [{"dim": d["key"], "value": v} for d, v in filters],
         "time": time_label,

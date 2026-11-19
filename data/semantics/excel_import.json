@@ -1,6 +1,13 @@
 {
   "db": "excel_import",
   "version": 1,
+  "source": {
+    "table": "04_fact_order",
+    "alias": "o",
+    "time_column": "order_time",
+    "time_label": "下单时间",
+    "_note": "库级默认数据源。换业务只改这里和下面的指标，不改代码。"
+  },
   "notes": [
     "指标口径在这里定义，不在 prompt 里。改口径 = 改这个文件 + 跑 selftest_metrics。",
     "status_groups 是口径的唯一来源：销售额含哪些状态，只在这里改一次。",

@@ -1,0 +1,52 @@
+{
+  "db": "demo_aftersale",
+  "tables": [
+    {
+      "name": "01_dim_agent",
+      "rows": 4,
+      "cols": 4,
+      "zh_desc": "客服/售后人员",
+      "keywords": [
+        "agent",
+        "01_dim_agent",
+        "客服ID",
+        "客服姓名",
+        "所属团队",
+        "客服等级"
+      ]
+    },
+    {
+      "name": "02_dim_channel",
+      "rows": 3,
+      "cols": 3,
+      "zh_desc": "渠道/联系方式",
+      "keywords": [
+        "channel",
+        "渠道",
+        "02_dim_channel",
+        "渠道ID",
+        "渠道名称",
+        "渠道类型"
+      ]
+    },
+    {
+      "name": "03_fact_ticket",
+      "rows": 12,
+      "cols": 9,
+      "zh_desc": "工单/客服记录",
+      "keywords": [
+        "ticket",
+        "03_fact_ticket",
+        "工单ID",
+        "客服ID",
+        "渠道ID",
+        "创建时间",
+        "关闭时间",
+        "工单状态",
+        "优先级",
+        "处理时长",
+        "分钟"
+      ]
+    }
+  ]
+}
