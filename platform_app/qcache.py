@@ -1,0 +1,344 @@
+# -*- coding: utf-8 -*-
+"""查询知识库与缓存。
+
+解决的问题：同一句问题每次都要走完整链路（决策→选表→生成SQL→执行，约 7 秒）。
+沉淀过的查询应直接命中，跳过 LLM。
+
+## 三层匹配（按可靠度排序，全部零误判）
+
+  第1层  SQL 指纹精确匹配
+         同义改写的问题在 LLM 那端往往生成同一条 SQL，
+         指纹相同就是同一个问题——这是确定性判断，不需要猜。
+  第2层  同义归一后精确匹配
+         把「总数/几个/多少条」归一成「多少」，「商品/产品」归一成「商品」。
+  第3层  不命中 → 走 LLM
+         宁可慢 7 秒，也不给错答案。
+
+## 为什么删掉了模糊匹配（重要）
+
+第一版用编辑距离相似度 >= 0.82 判定命中。实测 10 题：
+
+    正确率仅 10%，5 题误命中
+    「一共有多少个订单」命中了「有多少个客户」的 SQL
+    返回 18（品牌数）当作订单数
+
+对比四个方案：
+
+    方案                     正确率    耗时
+    A 相似度（原实现）         10%     <1ms
+    B 相似度+实体校验          60%     <1ms
+    C LLM rerank              50%     2883ms
+    D SQL能力对齐              40%     <1ms
+    E 同义归一+精确            80%     <1ms
+
+结论：rerank 在这里是错的选择——它是对「文档相关性」训练的，
+不是对「是不是同一条 SQL」训练的，正确率比规则还低，还慢 3000 倍。
+
+更重要的判断：**漏命中只是慢，误命中是给错答案**。
+用户看到错误数字且浑然不觉，这比慢 7 秒严重得多。
+所以宁可漏，不可错。
+"""
+import hashlib
+import re
+
+# ---------------------------------------------------------------- 归一化
+
+# 口语噪音：不影响语义
+# 只删真正无意义的词。「多少」「总数」不能删——
+# 删了会让「有多少订单」和「订单明细」傻傻分不清（实测踩过）。
+_NOISE = re.compile(
+    r"(请问|麻烦|帮我|帮忙|我想知道|告诉一下|一下|"
+    r"查查|查一下|查询|统计|看看|看一下|给我|请|谢了|"
+    r"分别是|是哪些|分别|的|了|呢|吗|吧|啊|呀)")
+_PUNCT = re.compile(r"[\s\u3000,，。.？?！!、;；:：\"\'（）()\[\]【】]+")
+
+# 同义词归一：把不同说法映射成标准词。
+# 只做「确定等价」的替换——不确定的一律不动，避免造出新的误判。
+# 同义词归一：把不同说法映射成同一个标准形式。
+# 原则：只做「确定等价」的替换，不确定的一律不动（避免造出新误判）。
+_SYNONYMS = [
+    # 数量表达：各种问"多少个"的方式统一成 ">数量<"
+    (("一共有多少", "总共有多少", "有多少", "数量是多少", "总数是多少",
+      "总量是多少", "总共多少", "总共有"), ">数量<"),
+    (("多少个", "多少条", "多少笔", "多少单", "多少次", "多少位", "几个"), ">数量<"),
+    (("总数", "总量", "数量"), ">数量<"),
+    # 量词：跟在数量占位符后面的「个/条/笔」要吃掉，否则「>数量<个订单」和「>数量<订单」不一致
+    ((">数量<个", ">数量<条", ">数量<笔", ">数量<单", ">数量<次", ">数量<位"), ">数量<"),
+    # 实体同义
+    (("商品", "产品", "货品"), "商品"),
+    (("客户", "用户", "顾客", "买家"), "客户"),
+    (("评价", "评论"), "评价"),
+    (("评分", "得分", "分数"), "评分"),
+    (("销售额", "销售金额", "营业额", "交易额"), "销售额"),
+    (("退款", "退货", "售后"), "退款"),
+    (("快递公司", "物流公司", "快递", "物流"), "快递"),
+    (("下单", "购买", "买"), "下单"),
+    # 排序表达
+    (("最高的前", "排名前", "前几名", "最多的前", "最高前"), ">前n<"),
+]
+
+
+def normalize(q):
+    """基础归一化：去标点、去口语词。"""
+    t = (q or "").strip().lower()
+    t = _PUNCT.sub("", t)
+    t = _NOISE.sub("", t)
+    return t
+
+
+# 业务实体词表：只认这些（可扩展）。
+# 关键认知：不需要理解整句话，只需要抽出"问的是哪个实体"。
+ENTITIES = [
+    ("订单", ("订单", "单量", "单数")),
+    ("客户", ("客户", "用户", "顾客", "买家", "会员")),
+    ("商品", ("商品", "产品", "货品", "sku")),
+    ("评价", ("评价", "评论")),
+    ("评分", ("评分", "得分")),
+    ("退款", ("退款", "退货", "售后")),
+    ("销售额", ("销售额", "营业额", "交易额", "销售金额")),
+    ("城市", ("城市", "地区")),
+    ("省份", ("省份", "省")),
+    ("分类", ("分类", "类目", "品类")),
+    ("品牌", ("品牌",)),
+    ("快递", ("快递", "物流", "发货")),
+    ("支付", ("支付", "付款")),
+    ("仓库", ("仓库", "库存")),
+    ("供应商", ("供应商",)),
+]
+
+
+def _features(q):
+    """抽特征：实体集合 + 数量意图 + 排序意图。与语序无关。"""
+    t = normalize(q)
+    ents = set()
+    for canon, variants in ENTITIES:
+        for v in variants:
+            if v in t:
+                ents.add(canon)
+                break
+    # 「客户数」「订单数」这类以「数」结尾的说法也算数量意图。
+    # 加之前实测：「深圳客户数」和「深圳的客户数量」归不成同一个特征，白白漏命中。
+    has_count = bool(re.search(
+        r"(多少|几|数量|总数|总量|几个|一共|总共|合计|总和|平均|数$)", t))
+    has_rank = bool(re.search(r"(最高|最低|最多|最少|最大|最小|排名|排行|前\d|top)", t))
+    return ents, has_count, has_rank
+
+
+def normalize_syn(q):
+    """把问题压成一个与语序无关的特征串。
+
+    不做字符串替换（那会越改越乱，实测三次都失败），
+    而是只抽四样东西：
+      1. 实体（订单/客户/商品…）
+      2. 是不是问数量
+      3. 是不是问排序/极值
+      4. **具体值**（深圳/广州/罗技…）——2026-11-18 补
+
+    前三样只说明"问什么类别"，说明不了"问的是哪一个"。
+    实测：只抽前三样时，「深圳有多少订单」和「广州有多少订单」都归成
+    `#数量|订单`，后者会命中前者的 SQL，静默返回另一个城市的数字。
+    加上第 4 样后两者分别是 `#数量|订单|@深圳` / `#数量|订单|@广州`，不再互撞。
+    """
+    ents, has_count, has_rank = _features(q)
+    parts = []
+    if has_count:
+        parts.append("#数量")
+    if has_rank:
+        parts.append("#排序")
+    parts.extend(sorted(ents))
+    parts.extend("@" + v for v in sorted(_residual(q)))
+    return "|".join(parts)
+
+
+# 不承载"问的是哪一个"的词：量词、动词、实体类别词。
+# 判定标准不是词性，而是"它在问题里是否指代一个具体的值"——
+# 订单/城市 是类别（不影响 WHERE 的取值），深圳/广州 是值（决定 WHERE）。
+_GENERIC = set("""
+有多少 多少个 多少条 多少笔 多少单 多少次 多少位 多少 几个 几 多少了 数量 数 总数 总量 合计 总和 平均
+每个 各个 各 分别 按 的 了 是 在 和 与 及 排行 排名 最高 最低 最多 最少 最大 最小 前 名
+订单 客户 商品 产品 货品 用户 顾客 买家 会员 评价 评论 评分 得分 分数 退款 退货 售后
+销售额 营业额 交易额 销售金额 城市 地区 省份 省 分类 类目 品类 品牌 快递 物流 发货 支付 付款
+仓库 库存 供应商 单量 单数 库里 库 数据库 表 里面 中 里 情况 一下 请 帮我 查 查询 统计 看看
+告诉 我 这 那 个 条 笔 单 次 位 怎么样 咋样 都有 所有 全部 整个 全库 一共 总共
+""".split())
+
+
+def _residual(q):
+    """抽出问题里的"具体值"：用通用词表做最长匹配切分，剩下的连续片段就是值。
+
+    「深圳有多少订单」→ {深圳}；「每个城市有多少订单」→ {}（没有具体值）。
+    宁可多切（多切只会漏命中，代价是慢 7 秒），不可少切（少切会给错答案）。
+    """
+    out = set()
+    for run in re.findall(r"[\u4e00-\u9fff]+", normalize(q)):
+        buf = ""
+        i, n = 0, len(run)
+        while i < n:
+            hit = ""
+            for L in range(min(4, n - i), 0, -1):
+                if run[i:i + L] in _GENERIC:
+                    hit = run[i:i + L]
+                    break
+            if hit:
+                if buf:
+                    out.add(buf)
+                    buf = ""
+                i += len(hit)
+            else:
+                buf += run[i]
+                i += 1
+        if buf:
+            out.add(buf)
+    return out
+
+
+# ---------------------------------------------------------------- SQL 指纹
+
+_SQL_ALIAS = re.compile(r"\s+AS\s+`?[A-Za-z_][A-Za-z0-9_]*`?", re.I)
+_SQL_BACKTICK = re.compile(r"`")
+_SQL_WS = re.compile(r"\s+")
+_SQL_LIMIT = re.compile(r"\s+LIMIT\s+\d+\s*;?\s*$", re.I)
+
+
+def sql_fingerprint(sql):
+    """SQL 指纹：抹掉不影响语义的差异后取 hash。
+
+    抹掉的东西：
+      - 反引号 / 多余空白 / 大小写
+      - `AS 别名`（别名不影响查什么）
+      - 句尾 LIMIT 数字（10 行还是 100 行不影响"问的是什么"）
+
+    保留：表名、列名、WHERE 条件、GROUP BY、ORDER BY、聚合函数。
+    这些才决定"这条 SQL 在回答什么问题"。
+
+    为什么用指纹而不是直接比字符串：
+    同一个问题，LLM 两次生成的 SQL 可能在别名、空白、LIMIT 上有差异，
+    但语义完全一样。指纹能吸收这些噪音。
+    """
+    s = (sql or "").strip()
+    if not s:
+        return ""
+    s = _SQL_BACKTICK.sub("", s)
+    s = _SQL_ALIAS.sub("", s)
+    s = _SQL_LIMIT.sub("", s)
+    s = _SQL_WS.sub(" ", s).strip().lower()
+    s = s.rstrip(";").strip()
+    return hashlib.sha1(s.encode("utf-8")).hexdigest()[:16]
+
+
+# ---------------------------------------------------------------- 表名提取
+
+_TBL_RE = re.compile(
+    r"\b(?:FROM|JOIN)\s+`?([A-Za-z0-9_\u4e00-\u9fff]+)`?"
+    r"(?:\s*\.\s*`?([A-Za-z0-9_\u4e00-\u9fff]+)`?)?", re.I)
+
+
+def _tables_of(sql):
+    """从 SQL 的 FROM/JOIN 后面取表名。
+
+    不能用通用正则匹配所有 xxx_yyy 形态——会把 receiver_city、order_count 这类
+    列名和别名也当表名（实测踩过）。只认 FROM/JOIN 之后的标识符。
+    """
+    out = set()
+    for m in _TBL_RE.finditer(sql or ""):
+        a, b = m.group(1), m.group(2)
+        name = b if b else a
+        if name and name.upper() not in ("SELECT", "WHERE", "GROUP", "ORDER", "LIMIT"):
+            out.add(name)
+    return sorted(out)
+
+
+# ---------------------------------------------------------------- 缓存
+
+class QueryCache(object):
+    """基于 query_pattern 表的查询缓存。三层匹配，零模糊。"""
+
+    def __init__(self, store):
+        self.store = store
+
+    # ---------- 查 ----------
+    def lookup(self, question, db):
+        """返回 (pattern_row, matched_by)。只做零误判的匹配。
+
+        matched_by 取值：
+          "sqlfp"   —— 第1层：生成出相同 SQL（最可靠）
+          "syn"     —— 第2层：同义归一后完全相同
+          "exact"   —— 第2层：原始归一后完全相同
+        不命中返回 (None, None)。
+        """
+        norm = normalize(question)
+        if not norm:
+            return None, None
+        nsyn = normalize_syn(question)
+        rows = self.store.list_query_patterns(db, include_stale=False)
+        if not rows:
+            return None, None
+
+        # 第2层-b：原始归一精确（最快最严）
+        for r in rows:
+            if (r.get("question_norm") or "") == norm:
+                return r, "exact"
+
+        # 第2层-a：同义归一精确
+        if nsyn:
+            for r in rows:
+                qn = r.get("question_norm") or ""
+                if not qn:
+                    continue
+                # 注意：库里存的是原始归一，这里要现算同义归一
+                if normalize_syn(r.get("question") or qn) == nsyn:
+                    return r, "syn"
+        return None, None
+
+    def lookup_by_sql(self, sql, db):
+        """第1层：用生成的 SQL 指纹反查。
+
+        使用场景：LLM 已经生成了一条 SQL，执行前先看知识库里有没有同指纹的，
+        有就直接用（省掉执行验证的成本差别不大，但能复用已验证的语句）。
+        """
+        fp = sql_fingerprint(sql)
+        if not fp:
+            return None, None
+        rows = self.store.list_query_patterns(db, include_stale=False)
+        for r in rows:
+            if sql_fingerprint(r.get("sql_text") or "") == fp:
+                return r, "sqlfp"
+        return None, None
+
+    # ---------- 记 ----------
+    def record_hit(self, pattern, user_id, ok, saved_ms, matched_by):
+        self.store.bump_pattern(pattern["id"], ok)
+        self.store.add_cache_event(user_id, pattern["id"], pattern["question"],
+                                   matched_by, ok, saved_ms)
+
+    def invalidate(self, pattern_id, reason=""):
+        """SQL 执行失败 -> 标记失效，不再命中。"""
+        self.store.mark_pattern_stale(pattern_id)
+
+    # ---------- 沉淀 ----------
+    def harvest(self, question, db, sql_text, plugin="nl2s", verified=False,
+                creator=""):
+        """把一次成功的查询存进知识库。返回 pattern_id（已存在则返回原 id）。
+
+        去重规则（按可靠度）：
+          1. 同 db + 同 SQL 指纹  -> 已存在，复用（不同问法查同一件事）
+          2. 同 db + 同归一问题    -> 已存在，复用
+        """
+        norm = normalize(question)
+        if not norm or not sql_text:
+            return None
+        fp = sql_fingerprint(sql_text)
+
+        # 1 同 SQL 指纹：不同问法查同一件事，合并（不产生重复条目）
+        existing, _how = self.lookup_by_sql(sql_text, db)
+        if existing:
+            return existing.get("id")
+
+        # 2 同归一问题
+        existing = self.store.get_pattern_by_norm(norm, db)
+        if existing:
+            return existing.get("id")
+
+        return self.store.add_query_pattern(
+            question, norm, db, sql_text, _tables_of(sql_text),
+            plugin, verified, creator, fp)

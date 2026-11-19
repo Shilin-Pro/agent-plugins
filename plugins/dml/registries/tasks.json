@@ -1,0 +1,83 @@
+{
+  "version": "1.1.0",
+  "description": "固化写操作模板。LLM 只能选 task + 填参数，不能生成或修改 SQL。",
+  "design": {
+    "inject_mode": "parameter_binding",
+    "note_inject": "数据只能通过 :param 绑定注入，驱动层负责转义；SQL 字符串永不拼接用户值",
+    "note_where": "WHERE 必须包含「定位条件 + 预期当前状态」，后者构成乐观锁",
+    "note_set": "SET 的字段名固定在模板里，LLM 无法新增字段"
+  },
+  "tasks": {
+    "order_ship": {
+      "zh": "订单发货",
+      "summary": "把订单状态改为 shipped，写入物流单号。要求当前状态必须是 paid。",
+      "when_to_use": "用户说「发货」「标记已发货」时。",
+      "sql": "UPDATE `{db}`.`04_fact_order` SET order_status = :to_status, remark = CONCAT(COALESCE(remark, ''), :audit_note) WHERE order_id = :order_id AND order_status = :expect_status AND is_deleted = 0",
+      "params": {
+        "order_id": {"type": "integer", "required": true, "desc": "订单 ID"},
+        "to_status": {"type": "string", "required": true, "const": "shipped", "set": true, "desc": "目标状态（模板锁定）"},
+        "expect_status": {"type": "string", "required": true, "const": "paid", "where": true, "desc": "预期当前状态（乐观锁）"},
+        "audit_note": {"type": "string", "required": false, "max_len": 60, "auto": true, "desc": "自动追加的审计备注"}
+      },
+      "guard": {
+        "require_where": true,
+        "require_state_check": true,
+        "expect_affected": [1],
+        "forbid_status_from": ["cancelled", "refunded", "closed"]
+      },
+      "audit": {"table": "_dml_audit", "op": "order_ship"}
+    },
+    "refund_finish": {
+      "zh": "退款处理完成",
+      "summary": "把退款单状态改为 completed。要求当前状态必须是 approved。",
+      "when_to_use": "用户说「退款完成」「处理退款」时。",
+      "sql": "UPDATE `{db}`.`08_fact_refund` SET refund_status = :to_status WHERE refund_id = :refund_id AND refund_status = :expect_status",
+      "params": {
+        "refund_id": {"type": "integer", "required": true, "desc": "退款记录 ID"},
+        "to_status": {"type": "string", "required": true, "const": "completed", "set": true, "desc": "目标状态（模板锁定）"},
+        "expect_status": {"type": "string", "required": true, "const": "approved", "where": true, "desc": "预期当前状态（乐观锁）"}
+      },
+      "guard": {"require_where": true, "require_state_check": true, "expect_affected": [1]},
+      "audit": {"table": "_dml_audit", "op": "refund_finish"}
+    },
+    "order_amount_adjust": {
+      "zh": "订单金额调整",
+      "summary": "调整订单优惠金额，重算应付。要求金额在当前值基础上加减，防并发覆盖。",
+      "when_to_use": "用户说「改优惠」「调整金额」「补差价」时。",
+      "sql": "UPDATE `{db}`.`04_fact_order` SET discount_amount = discount_amount + :delta_amount, payable_amount = total_amount - (discount_amount + :delta_amount) + freight_amount WHERE order_id = :order_id AND discount_amount = :expect_discount AND order_status = :expect_status",
+      "params": {
+        "order_id": {"type": "integer", "required": true, "desc": "订单 ID"},
+        "delta_amount": {"type": "number", "required": true, "min": -10000, "max": 10000, "set": true, "desc": "优惠变动额，可正可负"},
+        "expect_discount": {"type": "number", "required": true, "where": true, "desc": "预期当前优惠额（乐观锁）"},
+        "expect_status": {"type": "string", "required": true, "const": "paid", "where": true, "desc": "预期订单状态（乐观锁）"}
+      },
+      "guard": {"require_where": true, "require_state_check": true, "expect_affected": [1]},
+      "audit": {"table": "_dml_audit", "op": "order_amount_adjust"}
+    },
+    "order_remark_append": {
+      "zh": "订单追加备注",
+      "summary": "在订单备注后追加文本，不覆盖原备注。",
+      "when_to_use": "用户说「备注」「记录一下」「补充说明」时。",
+      "sql": "UPDATE `{db}`.`04_fact_order` SET remark = CONCAT(COALESCE(remark, ''), :remark) WHERE order_id = :order_id AND is_deleted = 0",
+      "params": {
+        "order_id": {"type": "integer", "required": true, "desc": "订单 ID"},
+        "remark": {"type": "string", "required": true, "max_len": 200, "set": true, "desc": "要追加的备注文本"}
+      },
+      "guard": {"require_where": true, "expect_affected": [1]},
+      "audit": {"table": "_dml_audit", "op": "order_remark_append"}
+    },
+    "customer_level_set": {
+      "zh": "设置客户会员等级",
+      "summary": "修改客户会员等级，要求等级在当前值基础上变更。",
+      "when_to_use": "用户说「升级会员」「改等级」时。",
+      "sql": "UPDATE `{db}`.`02_dim_customer` SET member_level = :to_level WHERE customer_id = :customer_id AND member_level = :expect_level AND is_deleted = 0",
+      "params": {
+        "customer_id": {"type": "integer", "required": true, "desc": "客户 ID"},
+        "to_level": {"type": "string", "required": true, "enum": ["普通", "银卡", "金卡", "钻石"], "set": true, "desc": "目标等级"},
+        "expect_level": {"type": "string", "required": true, "where": true, "desc": "预期当前等级（乐观锁）"}
+      },
+      "guard": {"require_where": true, "require_state_check": true, "expect_affected": [1]},
+      "audit": {"table": "_dml_audit", "op": "customer_level_set"}
+    }
+  }
+}

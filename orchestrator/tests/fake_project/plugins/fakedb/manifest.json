@@ -1,0 +1,20 @@
+{
+  "name": "fakedb",
+  "version": "0.1.0",
+  "summary": "假库探测插件：只接受名为 demo 的库，其余库返回参数错误。",
+  "when_to_use": "用户提到查询某个假想库的数据时。",
+  "when_not_to_use": "用户要导入表格、或只是闲聊时不要用。",
+  "params": {
+    "db": {
+      "type": "string",
+      "required": true,
+      "desc": "要查询的库名"
+    },
+    "question": {
+      "type": "string",
+      "required": true,
+      "desc": "用户原话，不要改写"
+    }
+  },
+  "returns": "rows / db"
+}

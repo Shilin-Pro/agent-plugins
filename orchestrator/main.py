@@ -1,0 +1,410 @@
+# -*- coding: utf-8 -*-
+"""端到端入口：用户指令 → 主 LLM 决策 → 分发插件 → 主 LLM 总结 → 回答。
+
+用法（cwd 用 agent-plugins/）::
+
+    python -m orchestrator.main --query "帮我看看 excel_import 库里每个城市的订单数"
+    python -m orchestrator.main --interactive
+    python -m orchestrator.main --check                 # 只看插件发现 + tools 预算
+    python -m orchestrator.main --query "..." --json    # 输出完整轨迹 JSON
+    python -m orchestrator.main --query "..." --dry-run # 不真调插件
+
+硬约束：一次规划内 LLM 调用 ≤ 2（决策 1 + 总结 1）；失败重试时用本地兜底总结，
+不再加第三次 LLM 调用，所以总跳数永远是 1 或 2。
+"""
+import argparse
+import json
+import sys
+import time
+
+try:
+    from . import dispatch, paths, registry, render, router, tokens
+except ImportError:  # 允许 python orchestrator/main.py 直接跑
+    import dispatch  # type: ignore
+    import paths  # type: ignore
+    import registry  # type: ignore
+    import render  # type: ignore
+    import router  # type: ignore
+    import tokens  # type: ignore
+
+
+MAX_LLM_HOPS = 2
+
+
+class Trace(object):
+    """时序记录器：每跳一行，最后打印成表。"""
+
+    def __init__(self):
+        self.rows = []
+        self.t0 = time.time()
+
+    def add(self, step, ms, hop=0, detail=""):
+        self.rows.append({"step": step, "hop": hop,
+                          "ms": int(ms), "detail": detail})
+        return self.rows[-1]
+
+    def total_ms(self):
+        return int((time.time() - self.t0) * 1000)
+
+    def llm_hops(self):
+        return sum(1 for r in self.rows if r["hop"] > 0)
+
+    def table(self):
+        w = max([len(r["step"]) for r in self.rows] + [4])
+        out = ["%-*s  %-4s %8s  %s" % (w, "环节", "跳", "耗时ms", "说明"),
+               "%s  %s %s  %s" % ("-" * w, "----", "--------", "-" * 30)]
+        for r in self.rows:
+            out.append("%-*s  %-4s %8d  %s" % (w, r["step"],
+                                               r["hop"] or "-", r["ms"], r["detail"]))
+        out.append("%-*s  %-4s %8d  %s" % (w, "总耗时", "-", self.total_ms(),
+                                           "LLM 跳数 = %d" % self.llm_hops()))
+        return "\n".join(out)
+
+
+def _brief_envelope(env, limit=600):
+    """信封的精简可打印版，避免把大结果集打到屏幕上。"""
+    if not isinstance(env, dict):
+        return env
+    out = {"ok": env.get("ok"), "meta": env.get("meta")}
+    if "error" in env:
+        out["error"] = env["error"]
+    d = env.get("data")
+    if isinstance(d, dict):
+        small = {}
+        for k, v in d.items():
+            if isinstance(v, list):
+                small[k] = "<%d 行> %s" % (len(v), json.dumps(v[:1], ensure_ascii=False, default=str)[:80])
+            elif isinstance(v, (int, float, str)) and len(str(v)) <= 200:
+                small[k] = v
+            else:
+                small[k] = "<%s>" % type(v).__name__
+        out["data"] = small
+    else:
+        out["data"] = d
+    s = json.dumps(out, ensure_ascii=False, default=str)
+    if len(s) > limit:
+        out["_truncated"] = True
+    return out
+
+
+def _find_record(plugins_root, name):
+    """按插件名找 PluginRecord（坏掉的目录放在 "!dir" 键下，也要能找到）。"""
+    for rec in registry.discover(plugins_root).values():
+        if rec.name == name or rec.dir_name == name:
+            return rec
+    return None
+
+
+def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
+           allow_retry=True, use_native=True, trace=None, verbose=False,
+           only_plugins=None, history=None):
+    """跑完一次调度，返回完整轨迹 dict。
+
+    only_plugins: 只允许这些插件（角色权限用）。
+    必须在**决策之前**裁剪——让主 LLM 看不到无权限的插件，
+    比事后拦截更安全：模型不会因为"看得见但不给用"而反复尝试。
+
+    history: 最近几轮的对话（[{"role","content"}]），给决策和分析用。
+    为什么要传：追问「那广州呢」脱离上文无法理解，
+    模型不知道"那"指什么，也没法从历史结果里取数。
+    """
+    tr = trace or Trace()
+    result = {"query": query, "answer": "", "llm_hops": 0,
+              "plugins_root": plugins_root or paths.PLUGINS_ROOT,
+              "dispatch": None, "decision": None, "envelope": None,
+              "retried": False, "error": None}
+
+    # ---- 0. 发现插件
+    t = time.time()
+    manifests, problems = registry.load(plugins_root)
+    if only_plugins is not None:
+        allow = set(only_plugins)
+        dropped = [k for k in manifests if k not in allow]
+        manifests = {k: v for k, v in manifests.items() if k in allow}
+        if dropped:
+            tr.add("权限裁剪", 0, 0, "隐藏无权限插件：%s" % "、".join(sorted(dropped)))
+    tr.add("registry scan", int((time.time() - t) * 1000), 0,
+           "发现 %d 个插件%s" % (len(manifests),
+                            ("，%d 个异常" % len(problems)) if problems else ""))
+    result["registry"] = {"plugins": sorted(manifests), "problems": problems}
+
+    if not manifests:
+        tr.add("决策", 0, 1, "没有可用插件，直接回答")
+        result["answer"] = "现在没有可用的插件，无法处理这个请求。"
+        result["llm_hops"] = 0
+        result["trace"] = tr
+        return result
+
+    # ---- 1. tools 定义
+    t = time.time()
+    tools, info = router.build_tools(manifests)
+    tr.add("tools build", int((time.time() - t) * 1000), 0,
+           "%d 个 tool，估算 %d token / 预算 %d（%s）"
+           % (len(tools), info["est_tokens"], info["budget"], info["tier"]))
+    result["tools_info"] = info
+
+    # ---- 2. hop1：决策
+    t = time.time()
+    d = router.decide(query, manifests, tools, prefer_native=use_native,
+                      history=history)
+    tr.add("决策 hop1", int((time.time() - t) * 1000), 1,
+           "%s → %s（模型 %dms, prompt %d 字符）"
+           % (d.hop, d.plugin or d.action, d.llm_ms, d.prompt_chars))
+    result["decision"] = d.to_dict()
+
+    # 不需要插件：直接答
+    if d.action != "call" or not d.plugin:
+        result["llm_hops"] = 1
+        answer = d.answer or d.reason or "（模型没有给出回答）"
+        if d.reason.startswith("模型选择了未知插件"):
+            answer = "模型想调用不存在的插件 %r，没有执行。请换个说法。" % d.plugin
+        result["answer"] = answer
+        tr.add("完成", 0, 0, "未调用插件，LLM 跳数 = 1")
+        result["trace"] = tr
+        return result
+
+    record = _find_record(plugins_root, d.plugin)
+    if record is None or not record.ok:
+        result["llm_hops"] = 1
+        result["error"] = "插件 %s 不可用" % d.plugin
+        result["answer"] = "插件 %s 当前不可用（%s）。" % (
+            d.plugin, (record.error if record else "未找到"))
+        tr.add("完成", 0, 0, "插件不可用，未执行")
+        result["trace"] = tr
+        return result
+
+    # ---- 3. 分发（子进程）
+    t = time.time()
+    env, dinfo = dispatch.run(record, d.params, timeout_s=timeout_s,
+                             dry_run=dry_run, plugins_root=plugins_root)
+    tr.add("分发 %s" % d.plugin, int((time.time() - t) * 1000), 0,
+           "退出码 %s，%s" % (dinfo.get("exit_code"), dinfo.get("source")))
+    result["dispatch"] = dinfo
+    # envelope 有两个版本：
+    #   envelope       = 精简版，打日志/展示用（长字段压成 "<str>"）
+    #   raw_envelope   = 原始版，供采集知识库等需要真数据的地方用
+    # 之前只留了精简版，导致采集知识库时拿到 "<str>"，静默采不到（实测踩过）。
+    result["envelope"] = _brief_envelope(env)
+    result["raw_envelope"] = env
+
+    # ---- 4. hop2：成功总结 / 失败处置
+    if env.get("ok"):
+        # 判断走哪条路：
+        #   direct  = 只要数据，直接渲染表格（0 秒、零误差）
+        #   analyze = 要解读，LLM 分析（3 秒，但看得懂）
+        #   summary = 其他情况，LLM 总结
+        direct, why = render.should_answer_directly(query, d.plugin, env)
+        want_analysis = render.wants_analysis(query)
+
+        # 要分析 -> 表格 + LLM 解读（两者都给，用户先看到数据再看解读）
+        if want_analysis and d.plugin == "nl2s" and env.get("data"):
+            t = time.time()
+            table = render.build_answer(query, d.plugin, env, with_sql=False)
+            analysis_text = ""
+            try:
+                from platform_app import analysis as analysismod
+                analysis_text, ainfo = analysismod.analyze(
+                    query, env.get("data") or {},
+                    lambda msgs, timeout=60: router.llm.text(msgs, timeout=timeout)["text"])
+                tr.add("数据分析", int((time.time() - t) * 1000), 2,
+                       "喂 %d 行，%dms" % (ainfo["rows_fed"], ainfo["elapsed_ms"]))
+                result["llm_hops"] = 2
+            except Exception as e:  # noqa: BLE001
+                tr.add("数据分析", int((time.time() - t) * 1000), 0,
+                       "失败：%s" % e)
+                result["llm_hops"] = 1
+            parts = [table, "", "---", "", "**分析**", "", analysis_text] \
+                if analysis_text else [table]
+            result["answer"] = "\n".join(parts)
+            result["analysed"] = bool(analysis_text)
+            tr.add("完成", 0, 0, "LLM 跳数 = %d" % result["llm_hops"])
+            result["trace"] = tr
+            return result
+
+        if direct:
+            t = time.time()
+            result["answer"] = render.build_answer(query, d.plugin, env)
+            tr.add("直接渲染", int((time.time() - t) * 1000), 0,
+                   "跳过 LLM（%s）" % why)
+            result["llm_hops"] = 1
+            result["direct_render"] = True
+            tr.add("完成", 0, 0, "LLM 跳数 = 1（省 1 跳）")
+            result["trace"] = tr
+            return result
+
+        t = time.time()
+        answer, sinfo = router.summarize(query, d.plugin, env, history=history)
+        tr.add("总结 hop2", int((time.time() - t) * 1000), 2,
+               "plugin.data → 回答（模型 %dms, prompt %d 字符）"
+               % (sinfo["llm_ms"], sinfo["prompt_chars"]))
+        result["llm_hops"] = 2
+        result["summary_info"] = sinfo
+        result["answer"] = answer or router.rule_summary(query, d.plugin, env)
+        tr.add("完成", 0, 0, "LLM 跳数 = 2")
+        result["trace"] = tr
+        return result
+
+    # 失败：error.code / message / hint 原样回传，模型决定 retry 或 answer
+    t = time.time()
+    f = router.handle_failure(query, d.plugin, d.params, env)
+    tr.add("失败处置 hop2", int((time.time() - t) * 1000), 2,
+           "error 原样回传后模型选择：%s（模型 %dms）" % (f["action"], f["llm_ms"]))
+    result["llm_hops"] = 2
+    result["failure_plan"] = {k: v for k, v in f.items() if k != "usage"}
+
+    if f["action"] == "retry" and allow_retry and not dry_run:
+        # 只在出错且模型明确要求换参数时重试一次；重试后的收尾不调 LLM（保总跳数=2）
+        fixed, problems2 = router._coerce_params(manifests[d.plugin], f["params"])
+        if problems2:
+            tr.add("重试前校验", 0, 0, "改后参数仍不合格：%s" % "; ".join(problems2))
+        t = time.time()
+        env2, dinfo2 = dispatch.run(record, fixed, timeout_s=timeout_s,
+                                    plugins_root=plugins_root)
+        tr.add("重试 %s" % d.plugin, int((time.time() - t) * 1000), 0,
+               "模型改参重试，退出码 %s" % dinfo2.get("exit_code"))
+        result["dispatch"] = dinfo2
+        result["envelope"] = _brief_envelope(env2)
+        result["raw_envelope"] = env2
+        result["retried"] = True
+        result["answer"] = router.rule_summary(query, d.plugin, env2)
+    else:
+        result["answer"] = (f["answer"] or "").strip() or \
+            router.rule_summary(query, d.plugin, env)
+
+    tr.add("完成", 0, 0, "LLM 跳数 = 2（重试路径用本地兜底总结，未加第三次调用）")
+    result["trace"] = tr
+    return result
+
+
+# ---------------------------------------------------------------- 展示
+
+def print_result(r, trace, verbose=True):
+    print("")
+    print("指令  : %s" % r["query"])
+    if verbose and r.get("decision"):
+        d = r["decision"]
+        print("决策  : %s | 跳=%s | 插件=%s | 参数=%s"
+              % (d["action"], d["hop"], d["plugin"] or "-",
+                 json.dumps(d["params"], ensure_ascii=False) if d["params"] else "{}"))
+        if d.get("reason"):
+            print("理由  : %s" % d["reason"])
+        if d.get("problems"):
+            print("提示  : %s" % "; ".join(d["problems"]))
+    if r.get("envelope") is not None:
+        env = r["envelope"]
+        if env.get("ok"):
+            print("插件  : ok=true  %s" % json.dumps(env.get("data"), ensure_ascii=False)[:200])
+        else:
+            print("插件  : ok=false %s" % json.dumps(env.get("error"), ensure_ascii=False))
+    if r.get("retried"):
+        print("重试  : 是（模型改参数重试一次）")
+    print("")
+    print("回答  :")
+    for line in (r.get("answer") or "").splitlines():
+        print("  " + line)
+    print("")
+    print(trace.table())
+
+
+def cmd_check(plugins_root=None, measure=False):
+    manifests, problems = registry.load(plugins_root)
+    tools, info = router.build_tools(manifests)
+    out = {"plugins_root": plugins_root or paths.PLUGINS_ROOT,
+           "plugins": {n: {"version": m.get("version"), "summary": m.get("summary")}
+                       for n, m in manifests.items()},
+           "problems": problems, "tools_info": info,
+           "decision_prompt_est_tokens": tokens.estimate_json(
+               router.decision_messages("示例指令", manifests, tools))}
+    if not manifests:
+        out["tools_budget_measured"] = {"ok": False, "error": "没有插件，无需测量"}
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0
+    out["llm"] = router.llm.config_summary()
+    if measure:
+        out["tools_budget_measured"] = tokens.measure_tools_budget(
+            router.decision_messages("示例指令", manifests, tools), tools)
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0 if manifests else 1
+
+
+# ---------------------------------------------------------------- CLI
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        description="orchestrator —— 主 LLM 调度器（manifest → 决策 → 分发 → 总结）")
+    ap.add_argument("--query", "-q", help="单次指令")
+    ap.add_argument("--interactive", "-i", action="store_true", help="交互模式")
+    ap.add_argument("--json", action="store_true", help="输出完整轨迹 JSON")
+    ap.add_argument("--dry-run", action="store_true", help="不真调插件")
+    ap.add_argument("--no-retry", action="store_true", help="失败后不重试")
+    ap.add_argument("--no-native-tools", action="store_true",
+                    help="强制走 JSON 降级决策")
+    ap.add_argument("--timeout", type=int, default=120, help="单次插件超时秒数")
+    ap.add_argument("--plugins-root", default=None, help="插件根目录（测试用）")
+    ap.add_argument("--check", action="store_true", help="只检查插件发现与 tools 预算")
+    ap.add_argument("--measure-budget", action="store_true",
+                    help="配合 --check：实测 tools 字段 token 数")
+    ap.add_argument("--quiet", "-v0", action="store_true", help="只打印回答")
+    args = ap.parse_args(argv)
+
+    def emit(text):
+        sys.stdout.write(text + ("\n" if not text.endswith("\n") else ""))
+        sys.stdout.flush()
+
+    if args.check:
+        return cmd_check(args.plugins_root, measure=args.measure_budget)
+
+    def run_once(q):
+        r = handle(q, plugins_root=args.plugins_root, timeout_s=args.timeout,
+                   dry_run=args.dry_run, allow_retry=not args.no_retry,
+                   use_native=not args.no_native_tools)
+        tr = r["trace"]
+        r_out = {k: v for k, v in r.items() if k != "trace"}
+        r_out["timings"] = tr.rows
+        r_out["total_ms"] = tr.total_ms()
+        if args.json:
+            emit(json.dumps(r_out, ensure_ascii=False, indent=2, default=str))
+        elif args.quiet:
+            emit(r.get("answer") or "")
+        else:
+            print_result(r, tr)
+        return r
+
+    if args.query:
+        run_once(args.query)
+        return 0
+
+    if args.interactive or (not args.query and sys.stdin.isatty()):
+        print("orchestrator 交互模式（:quit 退出，:status 看预算）")
+        while True:
+            try:
+                q = input("\n你> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print("")
+                break
+            if not q:
+                continue
+            if q in (":quit", ":q", "exit", "quit"):
+                break
+            if q == ":status":
+                cmd_check(args.plugins_root)
+                continue
+            run_once(q)
+        return 0
+
+    # 从 stdin 读一条指令
+    data = sys.stdin.read().strip()
+    if data:
+        run_once(data)
+        return 0
+    ap.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+    sys.exit(main())

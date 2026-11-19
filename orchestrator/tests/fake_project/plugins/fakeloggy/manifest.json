@@ -1,0 +1,15 @@
+{
+  "name": "fakeloggy",
+  "version": "0.1.0",
+  "summary": "假插件：先在 stdout 打一行日志再打信封，验证解析器的容错。",
+  "when_to_use": "仅测试用。",
+  "when_not_to_use": "任何真实场景都不要用。",
+  "params": {
+    "k": {
+      "type": "string",
+      "required": false,
+      "desc": "随便"
+    }
+  },
+  "returns": "ok"
+}

@@ -1,0 +1,47 @@
+{
+  "name": "e2s",
+  "version": "1.0.0",
+  "summary": "把 Excel/CSV 导入 MySQL 建表灌数，并生成给 nl2s 用的 catalog。",
+  "when_to_use": "用户给了表格文件要入库、要建表、要看表结构时用这个。",
+  "when_not_to_use": "用户问数据、要指标、要 SQL 时用 nl2s，不要用这个。",
+  "params": {
+    "path": {
+      "type": "string",
+      "required": true,
+      "desc": "Excel/CSV 文件、目录或通配符路径"
+    },
+    "db": {
+      "type": "string",
+      "required": true,
+      "desc": "目标数据库名，不存在会自动建"
+    },
+    "table": {
+      "type": "string",
+      "required": false,
+      "desc": "表名；单文件时指定，目录批量时作前缀",
+      "default": ""
+    },
+    "mode": {
+      "type": "string",
+      "required": false,
+      "desc": "inspect 只探测不写库 / import 建表灌数（默认）",
+      "default": "import"
+    }
+  },
+  "returns": "db、tables[{name,rows,cols}]、catalog_path；mode=inspect 时只返回 tables 结构不写库",
+  "examples": [
+    {
+      "params": {
+        "path": "E:/data/orders.xlsx",
+        "db": "sales"
+      }
+    },
+    {
+      "params": {
+        "path": "E:/data/csv_dir",
+        "db": "sales",
+        "mode": "inspect"
+      }
+    }
+  ]
+}

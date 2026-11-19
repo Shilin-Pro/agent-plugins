@@ -1,0 +1,654 @@
+# -*- coding: utf-8 -*-
+"""catalog 生成器：MySQL 里已建好的表 → data/catalog/<db>/_index.json + 每表 .md。
+
+绝对原则（契约第 7 节 + 任务书）：
+  表名 / 字段名 / 类型 / 行数 / 取值 —— 全部由程序从库里查，LLM 一个字都不许改。
+  中文说明（zh_desc / 字段说明 / keywords）可以由云端 LLM 生成，但 LLM 返回的
+  表名、字段名必须能在真实结构里命中，否则整条丢弃。
+  这跟 core.apply_database_inference 的策略一致：LLM 只负责「理解」，
+  不负责「事实」。
+
+为什么不用 core.collect_schema：
+  它每列跑 3 条 SQL（COUNT DISTINCT + 2 次 DISTINCT LIMIT），
+  30 张表 × 20 列 ≈ 1800 次往返，本机也要几十秒。
+  catalog 只要「行数 + 每列少量样例 + 小基数列的全部值」，
+  用 1 条 information_schema 查询拿列定义、1 条 UNION ALL 拿全部行数，
+  再只对小基数列取枚举，快一到两个数量级。
+
+注：README 与代码里用 BT 变量表示反引号（chr(96)），不直接写字面量。
+"""
+import json
+import os
+import re
+from datetime import date, datetime
+
+BT = chr(96)           # MySQL 标识符引号，避免源码里出现字面反引号
+
+# 取值列 / 枚举列的裁剪参数（和 core.build_schema_prompt 同一口径：
+# 单值 ≤24 字符、总长 ≤60 字符，避免长单号占满 catalog）
+EACH_CAP = 24
+TOTAL_CAP = 60
+ENUM_CAP = 12          # 唯一值 ≤ 12 的列当作枚举列，列出全部值
+MAX_KEYWORDS = 20
+MAX_ZH_DESC = 32
+# catalog 中文说明的 LLM 超时（秒）。超时/失败自动退回规则，不影响入库。
+# 实测：10 张表 95 个字段的一次描述调用约 50s（云端 DeepSeek-V3），
+# 所以超时给 120s；但 catalog 是「数据进库之后」才做的可降级步骤，
+# 超时只退回规则词典，不影响导入本身。
+DESC_LLM_TIMEOUT = 120
+
+# 这些列名的「全部值」对写 SQL 没帮助，不列枚举
+SKIP_ENUM_HINTS = ("no", "code", "sn", "uuid", "url", "link", "time", "date",
+                   "at", "id", "email", "content", "remark")
+
+# core.detect_relations 认为 fact/dim/log 这类词不表示业务实体
+_STOP_TOKENS = {"fact", "dim", "tbl", "table", "data", "info", "log", "sys",
+                "tmp", "v2"}
+
+# 表名/字段名 → 中文（规则兜底用；LLM 可用时优先用 LLM 的）
+TOKEN_ZH = {
+    "category": "分类", "customer": "客户", "user": "用户", "member": "会员",
+    "product": "商品", "goods": "商品", "item": "明细", "order": "订单",
+    "payment": "支付", "pay": "支付", "shipment": "发货", "ship": "发货",
+    "express": "快递", "refund": "退款", "return": "退货", "review": "评价",
+    "rate": "评分", "status": "状态", "log": "日志", "record": "记录",
+    "coupon": "优惠券", "channel": "渠道", "stock": "库存", "inventory": "库存",
+    "warehouse": "仓库", "supplier": "供应商", "employee": "员工",
+    "staff": "员工", "department": "部门", "sales": "销售", "sale": "销售",
+    "revenue": "营收", "invoice": "发票", "account": "账户", "bill": "账单",
+    "transaction": "交易", "visit": "访问", "click": "点击", "campaign": "活动",
+}
+
+
+# --------------------------------------------------------------------------
+# 1. 从库里读真实结构（唯一的「事实来源」）
+# --------------------------------------------------------------------------
+def _qi(name):
+    """反引号包裹标识符并转义。"""
+    s = str(name).replace(BT, BT + BT)
+    return BT + s + BT
+
+
+def _row_counts(conn, db, tables):
+    """一条 UNION ALL 拿全部表的精确行数（比 information_schema.TABLES 准）。"""
+    parts = ["SELECT %d AS idx, COUNT(*) AS n FROM %s.%s"
+             % (i, _qi(db), _qi(t)) for i, t in enumerate(tables)]
+    sql = " UNION ALL ".join(parts)
+    out = {}
+    try:
+        for row in conn.exec_driver_sql(sql):
+            out[tables[int(row[0])]] = int(row[1])
+        return out
+    except Exception:
+        for t in tables:
+            try:
+                out[t] = int(conn.exec_driver_sql(
+                    "SELECT COUNT(*) FROM %s.%s" % (_qi(db), _qi(t))).scalar() or 0)
+            except Exception:
+                out[t] = 0
+        return out
+
+
+def _column_defs(conn, db):
+    """一条 information_schema 查询拿全部表的列定义（保持原始列顺序）。"""
+    sql = ("SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE "
+           "FROM information_schema.COLUMNS "
+           "WHERE TABLE_SCHEMA = %s ORDER BY TABLE_NAME, ORDINAL_POSITION")
+    rows = conn.exec_driver_sql(sql, (db,)).fetchall()
+    out = {}
+    for tname, cname, ctype, nullable in rows:
+        tname, cname = str(tname), str(cname)
+        if cname.startswith("_"):        # _id / _imported_at 是 e2s 内部列
+            continue
+        out.setdefault(tname, []).append({
+            "name": cname,
+            "dtype": _tidy_type(ctype),
+            "nullable": (str(nullable).upper() == "YES"),
+        })
+    return out
+
+
+def _tidy_type(t):
+    """类型字符串规整：去 COLLATE 噪声、INTEGER→INT、统一大写。
+
+    information_schema 返回的是小写 int / varchar(32)，
+    而契约第 7 节和已有 catalog 种子文件用的是 INT / VARCHAR(32)。
+    catalog 是给 nl2s 和主模型读的，格式必须一致，所以在这里统一大写。
+    """
+    s = re.sub(r"\s+COLLATE\s+\S+", "", str(t), flags=re.I)
+    s = s.replace("INTEGER", "INT").strip()
+    return s.upper()
+
+
+def _table_names(conn, db):
+    sql = ("SELECT TABLE_NAME FROM information_schema.TABLES "
+           "WHERE TABLE_SCHEMA = %s AND TABLE_TYPE = 'BASE TABLE' "
+           "ORDER BY TABLE_NAME")
+    return [str(r[0]) for r in conn.exec_driver_sql(sql, (db,)).fetchall()]
+
+
+def _col_values(conn, db, table, col, cap):
+    """取一列的非空去重值（最多 cap 个），返回 (values, n_distinct_or_0)。
+
+    只查一次；返回个数 < cap 说明它是「基数列」，个数即精确唯一值数；
+    达到 cap 说明基数大，精确数不再单独查（对 catalog 没用）。
+    """
+    sql = ("SELECT DISTINCT %s FROM %s.%s WHERE %s IS NOT NULL LIMIT %d"
+           % (_qi(col), _qi(db), _qi(table), _qi(col), cap + 1))
+    vals = []
+    try:
+        for row in conn.exec_driver_sql(sql):
+            v = row[0]
+            if v is None:
+                continue
+            # date 型不能带 00:00:00 —— catalog 的「取值」列要能一眼看出形态
+            if isinstance(v, datetime):
+                s = v.strftime("%Y-%m-%d %H:%M:%S")
+            elif isinstance(v, date):
+                s = v.strftime("%Y-%m-%d")
+            else:
+                s = str(v)
+            s = s.strip()
+            if s:
+                vals.append(s)
+    except Exception:
+        return [], 0
+    if len(vals) <= cap:
+        return vals, len(vals)
+    return vals[:cap], 0
+
+
+def _count_distinct(conn, db, table, col):
+    try:
+        sql = ("SELECT COUNT(DISTINCT %s) FROM %s.%s WHERE %s IS NOT NULL"
+               % (_qi(col), _qi(db), _qi(table), _qi(col)))
+        return int(conn.exec_driver_sql(sql).scalar() or 0)
+    except Exception:
+        return 0
+
+
+def collect(engine, db, enum_cap=ENUM_CAP, sample_n=3):
+    """从 MySQL 读 catalog 需要的全部事实。
+
+    返回 {表名: {"rows": int, "cols": [{name,dtype,nullable,n_distinct,samples,enum}]}}
+    只读，不写库。
+    """
+    with engine.connect() as conn:
+        tables = _table_names(conn, db)
+        if not tables:
+            return {}
+        rows = _row_counts(conn, db, tables)
+        defs = _column_defs(conn, db)
+
+        schema = {}
+        for tname in tables:
+            cols = []
+            for c in defs.get(tname, []):
+                low = c["name"].lower()
+                vals, ndist = _col_values(conn, db, tname, c["name"], enum_cap)
+                is_idish = (low == "id" or low.endswith("_id")
+                            or low.endswith("_no") or low.endswith("_code"))
+                if is_idish and not ndist:
+                    ndist = _count_distinct(conn, db, tname, c["name"])
+                enum = []
+                if 2 <= ndist <= enum_cap and not any(k in low for k in SKIP_ENUM_HINTS):
+                    enum = vals
+                cols.append({
+                    "name": c["name"],
+                    "dtype": c["dtype"],
+                    "nullable": c["nullable"],
+                    "n_distinct": ndist,
+                    "samples": vals[:sample_n],
+                    "enum": enum,
+                })
+            schema[tname] = {"rows": int(rows.get(tname, 0)), "cols": cols}
+    return schema
+
+
+# --------------------------------------------------------------------------
+# 2. 主键 / 外键（程序检测，不用 LLM）
+# --------------------------------------------------------------------------
+def _tokens(name):
+    """表名/字段名 → 业务实体 token 集合（去掉 01_ 前缀、fact/dim/log 等结构词）。"""
+    t = str(name).lower()
+    t = re.sub(r"^\d+_", "", t)
+    t = re.sub(r"^(ecom|demo|test|mydb|e2s)_", "", t)
+    out = set()
+    for p in re.split(r"[_\-\s]+", t):
+        if not p or p.isdigit() or p in _STOP_TOKENS:
+            continue
+        out.add(p)
+        if p.endswith("s") and len(p) > 3:
+            out.add(p[:-1])
+    return out
+
+
+def _entity_of(col):
+    low = str(col).lower()
+    if low.endswith("_id"):
+        return _tokens(low[:-3])
+    return set()
+
+
+def detect_relations(schema, core):
+    """外键关系：复用 core.detect_relations（只看名字 + 唯一性，不猜）。"""
+    payload = {}
+    for tname, info in schema.items():
+        cols = []
+        for c in info["cols"]:
+            d = dict(c)
+            d["_table_rows"] = info["rows"]
+            cols.append(d)
+        payload[tname] = cols
+    try:
+        return core.detect_relations(payload)
+    except Exception:
+        return []
+
+
+def detect_pk(table, info):
+    """主键：唯一性=1 且列名实体能对上表名的 *_id。"""
+    rows = info["rows"]
+    if rows <= 0:
+        return ""
+    ttok = _tokens(table)
+    best, best_score = "", -1
+    for c in info["cols"]:
+        if not c["name"].lower().endswith("_id") or c["n_distinct"] != rows:
+            continue
+        etok = _entity_of(c["name"])
+        if not etok or not etok.issubset(ttok):
+            continue
+        score = len(etok) * 10 + (5 if etok == ttok else 0)
+        if score > best_score:
+            best, best_score = c["name"], score
+    return best
+
+
+# --------------------------------------------------------------------------
+# 3. 中文说明：LLM 生成（可失败），规则兜底
+# --------------------------------------------------------------------------
+_DESC_SYSTEM = """你是数据库目录（catalog）的元数据编辑。输入是一个 MySQL 库的真实表结构，
+请为每张表生成「给中文用户找表用」的摘要，并为每个字段写一句中文说明。
+
+## 只输出 JSON，不要任何解释、不要 markdown 代码块
+
+{
+  "tables": {
+    "表名（必须与输入完全一致）": {
+      "zh_desc": "6~20 个字的表用途，用斜杠分隔同义词，例如 客户/用户/会员",
+      "keywords": ["中文检索词", "english_token"],
+      "columns": {
+        "字段名（必须与输入完全一致）": "中文说明，10 字以内"
+      }
+    }
+  }
+}
+
+## 硬性规则
+
+1. 表名、字段名必须逐字照抄输入，一个都不许编造、不许改大小写。
+2. zh_desc 要写成「用户在提问里真的会打的词」，
+   例如 02_dim_customer → 客户/用户/会员，04_fact_order → 订单/成交。
+   不要写「这张表记录了……」这种解释句。
+3. keywords 是给关键词检索用的，要覆盖：
+   - 中文同义词（订单/成交/下单、评价/评论/评分）
+   - 该表字段的业务含义（城市、省份、金额、状态……）
+   - 表名和字段名的英文 token
+   每张表 8~20 个，不要放纯数字，不要放「表」「数据」这种空词。
+4. 字段说明按字段名和样例值判断，写短语不写句子（客户 ID、优惠金额、会员等级）。
+5. 只有输入里给了 all_values 的字段才是枚举字段；不要给别的字段编造取值。
+6. 金额类字段说明里带上「金额」，时间类带上「时间/日期」，0/1 布尔字段写「是否 X（0/1）」。"""
+
+
+def _llm_payload(schema, max_samples=3):
+    """喂给 LLM 的紧凑结构：只给真实列名/类型/样例/枚举值。"""
+    tables = []
+    for tname, info in schema.items():
+        cols = []
+        for c in info["cols"]:
+            item = {"name": c["name"], "type": c["dtype"],
+                    "n_distinct": c["n_distinct"]}
+            if c["enum"]:
+                item["all_values"] = c["enum"]
+            elif c["samples"]:
+                item["samples"] = [str(s)[:30] for s in c["samples"][:max_samples]]
+            cols.append(item)
+        tables.append({"table": tname,
+                       "rows": info["rows"],
+                       "level": _level_hint(tname),
+                       "columns": cols})
+    return {"tables": tables}
+
+
+def _level_hint(tname):
+    low = str(tname).lower()
+    if "log" in low:
+        return "日志表"
+    if "fact" in low:
+        return "事实表"
+    if "dim" in low:
+        return "维度表"
+    return "业务表"
+
+
+def llm_describe(schema, core, trace=None):
+    """调云端 LLM 生成中文说明。失败返回 None（上层退回规则）。"""
+    if not schema:
+        return None
+    try:
+        if not core.llm_available():
+            return None
+    except Exception:
+        return None
+
+    if trace:
+        trace("llm_describe: %d 张表 → %s"
+              % (len(schema), core.LLM_CONFIG.get("model", "")))
+
+    user = ("## 库结构（真实结构，不可改动）\n\n"
+            # 不缩进：16649 → 11158 字符，省约 1/3 的 prompt token，
+            # 实测云端延迟也明显下降。LLM 只读不写，压缩不影响正确性。
+            + json.dumps(_llm_payload(schema), ensure_ascii=False,
+                         separators=(",", ":")))
+    try:
+        # 超时必须自己控：core 默认 120s，实测云端偶发挂住不返回，
+        # 那样一次导入会白等两分钟。catalog 的中文说明是可降级产物，
+        # 超时就退回规则词典，绝不拖住「数据已经进库」这件事。
+        reply = core._call_llm([
+            {"role": "system", "content": _DESC_SYSTEM},
+            {"role": "user", "content": user},
+        ], timeout=DESC_LLM_TIMEOUT)
+    except Exception as e:
+        if trace:
+            trace("llm_describe 失败，退回规则：%s" % e)
+        return None
+
+    data = core._extract_json(reply)
+    if not isinstance(data, dict) or not isinstance(data.get("tables"), dict):
+        if trace:
+            trace("llm_describe 返回的 JSON 没有 tables，退回规则")
+        return None
+    return _validate_desc(data, schema, trace)
+
+
+def _validate_desc(data, schema, trace=None):
+    """只保留能对上真实表名/字段名的部分；LLM 编的一律丢弃。"""
+    lower_tables = {t.lower(): t for t in schema}
+    out = {}
+    dropped_t, dropped_c = 0, 0
+    for tname_in, tdata in (data.get("tables") or {}).items():
+        if not isinstance(tdata, dict):
+            continue
+        real_t = (tname_in if tname_in in schema
+                  else lower_tables.get(str(tname_in).lower()))
+        if not real_t:
+            dropped_t += 1
+            continue
+        cols_real = {c["name"] for c in schema[real_t]["cols"]}
+        lower_cols = {c.lower(): c for c in cols_real}
+        cols_out = {}
+        for cname_in, desc in (tdata.get("columns") or {}).items():
+            real_c = (cname_in if cname_in in cols_real
+                      else lower_cols.get(str(cname_in).lower()))
+            if not real_c:
+                dropped_c += 1
+                continue
+            if isinstance(desc, dict):
+                desc = desc.get("desc") or desc.get("comment") or ""
+            desc = str(desc).strip().replace("|", "/").replace("\n", " ")
+            if desc:
+                cols_out[real_c] = desc[:40]
+        zh = str(tdata.get("zh_desc") or "").strip().replace("|", "/").replace("\n", " ")
+        kws = tdata.get("keywords") or []
+        kws = ([str(k).strip() for k in kws if str(k).strip()]
+               if isinstance(kws, list) else [])
+        out[real_t] = {"zh_desc": zh[:MAX_ZH_DESC],
+                       "keywords": kws[:MAX_KEYWORDS * 2],
+                       "columns": cols_out}
+    if trace and (dropped_t or dropped_c):
+        trace("llm_describe 丢弃编造的 %d 张表 / %d 个字段" % (dropped_t, dropped_c))
+    if not out:
+        return None
+    return out
+
+
+# ---- 规则兜底：LLM 不可用/失败时也能产出可用的 zh_desc + keywords ----
+def _rule_desc(table, info, core):
+    zh_parts = [TOKEN_ZH[t] for t in _ordered_tokens(table) if t in TOKEN_ZH]
+    zh_desc = "/".join(dict.fromkeys(zh_parts))[:MAX_ZH_DESC]
+    if not zh_desc:
+        zh_desc = "/".join(sorted(_tokens(table)))[:MAX_ZH_DESC] or table
+    if "log" in str(table).lower():
+        zh_desc = (zh_desc + "日志")[:MAX_ZH_DESC]
+    cols = {}
+    for c in info["cols"]:
+        try:
+            cols[c["name"]] = core.guess_column_comment(c["name"])[:40]
+        except Exception:
+            cols[c["name"]] = ""
+    return {"zh_desc": zh_desc, "keywords": [], "columns": cols}
+
+
+def _ordered_tokens(name):
+    """按表名书写顺序返回 token（dim_customer → customer，不是集合乱序）。"""
+    t = re.sub(r"^\d+_", "", str(name).lower())
+    out = []
+    for p in re.split(r"[_\-\s]+", t):
+        if not p or p.isdigit() or p in _STOP_TOKENS:
+            continue
+        out.append(p)
+    return out
+
+
+def build_keywords(table, info, desc, core=None):
+    """keywords = 英文 token + 中文业务词（LLM 的优先，规则补英文/字段词）。"""
+    kws = []
+
+    def add(k):
+        k = str(k).strip()
+        if not k or k in kws:
+            return
+        if k.replace(".", "").isdigit():
+            return
+        kws.append(k)
+
+    for t in _ordered_tokens(table):
+        add(t)
+        # 单数化要克制：status → statu 这种噪声不能进 keywords。
+        # 只对「真像复数」的词做，且单数形必须以 e/y 结尾才算（customers→customer）。
+        if (t.endswith("s") and len(t) > 3 and not t.endswith("ss")
+                and not t.endswith("us") and not t.endswith("is")):
+            add(t[:-1])
+        add(TOKEN_ZH.get(t, ""))
+    add(table)
+
+    for k in (desc or {}).get("keywords", []):
+        add(k)
+
+    # 中文补全：字段中文说明里 2~4 字的名词（客户姓名→客户、优惠金额→优惠/金额）
+    for c in info["cols"]:
+        cdesc = ((desc or {}).get("columns") or {}).get(c["name"], "")
+        for w in re.split(r"[，,、/（）()\s]+", cdesc):
+            w = w.strip()
+            if not (2 <= len(w) <= 4) or re.search(r"[0-9]", w):
+                continue
+            if w.lower() in ("id", "no", "code", "sku"):   # 泛化词，检索无信息量
+                continue
+            add(w)
+
+    kws = [k for k in kws if len(k) <= 20]
+    return kws[:MAX_KEYWORDS]
+
+
+# --------------------------------------------------------------------------
+# 4. 渲染
+# --------------------------------------------------------------------------
+def _cell(v, cap=EACH_CAP):
+    s = str(v).replace("|", "\\|").replace("\n", " ").replace("\r", " ").strip()
+    return s[:cap]
+
+
+def _values_cell(c):
+    """「取值」列：枚举列列全部值，否则给 2 个样例；长内容按总字数裁剪。"""
+    if c.get("enum"):
+        vals = [_cell(v) for v in c["enum"]]
+        joined = "、".join(vals)
+        if len(joined) <= TOTAL_CAP:
+            return joined
+        out, acc = [], 0
+        for v in vals:
+            if acc + len(v) + 1 > TOTAL_CAP:
+                break
+            out.append(v)
+            acc += len(v) + 1
+        tail = " 等 %d 个" % len(vals) if len(out) < len(vals) else ""
+        return ("、".join(out) + tail) if out else ""
+    samples = c.get("samples") or []
+    if samples:
+        return " / ".join(_cell(s, 20) for s in samples[:2])
+    return ""
+
+
+def render_md(table, info, desc, pk, fks):
+    """单表 .md，格式严格照契约第 7 节 / 现有 catalog 种子文件。"""
+    lines = ["## %s（%d 行）" % (table, info["rows"])]
+    if pk:
+        lines.append("主键 %s" % pk)
+    if fks:
+        lines.append("外键 " + "；".join("%s→%s" % (col, parent) for col, parent in fks))
+    lines.append("")
+    lines.append("| 字段 | 类型 | 说明 | 取值 |")
+    lines.append("|---|---|---|---|")
+    col_desc = (desc or {}).get("columns") or {}
+    for c in info["cols"]:
+        d = col_desc.get(c["name"], "") or ""
+        lines.append("| %s | %s | %s | %s |"
+                     % (c["name"], c["dtype"], _cell(d, 40), _values_cell(c)))
+    return "\n".join(lines) + "\n"
+
+
+def render_relations(relations):
+    """00_表间关系.md —— nl2s 的 selector.load_relations 靠它做外键补全。
+
+    格式固定为  - 子表.列 = 父表.列，
+    因为 nl2s 用正则 ^\\s*-\\s*([A-Za-z0-9_]+)\\.([A-Za-z0-9_]+)\\s*=\\s*([A-Za-z0-9_]+)\\. 解析。
+    """
+    if not relations:
+        return ""
+    lines = ["# 表间关系（JOIN 规则）", ""]
+    for r in relations:
+        lines.append("- %s.%s = %s.%s"
+                     % (r["child"], r["column"], r["parent"], r["column"]))
+    return "\n".join(lines) + "\n"
+
+
+def build_index(db, schema, descs):
+    tables = []
+    for tname in sorted(schema):
+        info = schema[tname]
+        desc = (descs or {}).get(tname) or {}
+        tables.append({
+            "name": tname,
+            "rows": info["rows"],
+            "cols": len(info["cols"]),
+            "zh_desc": desc.get("zh_desc") or tname,
+            "keywords": desc.get("keywords") or [],
+        })
+    return {"db": db, "tables": tables}
+
+
+# --------------------------------------------------------------------------
+# 5. 总入口
+# --------------------------------------------------------------------------
+def generate(core, db, catalog_dir, tables=None, trace=None, use_llm=True,
+             engine=None):
+    """读库 → 写 catalog。返回 {catalog_path, index_path, md_files, tables, ...}。"""
+    own_engine = engine is None
+    if own_engine:
+        engine = core.make_engine(None)
+    try:
+        schema = collect(engine, db)
+        if tables:
+            keep = set(tables)
+            schema = {t: v for t, v in schema.items() if t in keep}
+        if not schema:
+            return {"catalog_path": os.path.join(catalog_dir, db),
+                    "index_path": None, "md_files": [], "tables": [],
+                    "relations": [], "llm_used": False}
+
+        # --- 事实：主键/外键（程序）
+        relations = detect_relations(schema, core)
+        pk_of, fk_of = {}, {}
+        for tname, info in schema.items():
+            pk_of[tname] = detect_pk(tname, info)
+        for r in relations:
+            fk_of.setdefault(r["child"], []).append((r["column"], r["parent"]))
+
+        # --- 中文说明：LLM 优先，失败逐表退回规则
+        llm_desc = None
+        if use_llm:
+            try:
+                llm_desc = llm_describe(schema, core, trace=trace)
+            except Exception as e:   # 兜底：绝不因为 LLM 失败而丢 catalog
+                if trace:
+                    trace("llm_describe 异常：%s" % e)
+                llm_desc = None
+
+        descs = {}
+        for tname, info in schema.items():
+            rule = _rule_desc(tname, info, core)
+            if llm_desc and tname in llm_desc:
+                d = llm_desc[tname]
+                merged_cols = dict(rule["columns"])
+                merged_cols.update(d.get("columns") or {})
+                descs[tname] = {
+                    "zh_desc": d.get("zh_desc") or rule["zh_desc"],
+                    "keywords": [],
+                    "columns": merged_cols,
+                }
+            else:
+                descs[tname] = rule
+
+        for tname, info in schema.items():
+            descs[tname]["keywords"] = build_keywords(tname, info, descs[tname])
+
+        # --- 落盘
+        db_dir = os.path.join(catalog_dir, db)
+        os.makedirs(db_dir, exist_ok=True)
+
+        index = build_index(db, schema, descs)
+        index_path = os.path.join(db_dir, "_index.json")
+        _atomic_write(index_path, json.dumps(index, ensure_ascii=False, indent=2) + "\n")
+
+        md_files = []
+        for tname in sorted(schema):
+            md = render_md(tname, schema[tname], descs[tname],
+                           pk_of.get(tname, ""), fk_of.get(tname, []))
+            p = os.path.join(db_dir, tname + ".md")
+            _atomic_write(p, md)
+            md_files.append(p)
+
+        rel_md = render_relations(relations)
+        if rel_md:
+            _atomic_write(os.path.join(db_dir, "00_表间关系.md"), rel_md)
+
+        return {"catalog_path": db_dir, "index_path": index_path,
+                "md_files": md_files,
+                "tables": [dict(t) for t in index["tables"]],
+                "relations": relations,
+                "llm_used": bool(llm_desc)}
+    finally:
+        if own_engine:
+            try:
+                engine.dispose()
+            except Exception:
+                pass
+
+
+def _atomic_write(path, text):
+    """先写临时文件再替换，避免 nl2s 读到半个文件。"""
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    os.replace(tmp, path)

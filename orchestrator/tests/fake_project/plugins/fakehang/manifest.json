@@ -1,0 +1,15 @@
+{
+  "name": "fakehang",
+  "version": "0.1.0",
+  "summary": "假挂死插件：sleep 很久，用来验证分发层超时后返回 TIMEOUT。",
+  "when_to_use": "仅测试用，用户永远不该触发。",
+  "when_not_to_use": "任何真实场景都不要用。",
+  "params": {
+    "seconds": {
+      "type": "integer",
+      "required": false,
+      "desc": "睡眠秒数"
+    }
+  },
+  "returns": "永不返回"
+}

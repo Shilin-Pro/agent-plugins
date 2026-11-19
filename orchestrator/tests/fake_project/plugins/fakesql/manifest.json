@@ -1,0 +1,25 @@
+{
+  "name": "fakesql",
+  "version": "0.1.0",
+  "summary": "假数据查询插件：根据维度返回伪造的汇总行，不连任何数据库。",
+  "when_to_use": "用户要做统计、要指标、要看某个假想库的汇总时。",
+  "when_not_to_use": "用户要导入表格、或只是闲聊时不要用。",
+  "params": {
+    "db": {
+      "type": "string",
+      "required": true,
+      "desc": "假想数据库名"
+    },
+    "question": {
+      "type": "string",
+      "required": true,
+      "desc": "用户原话，不要改写"
+    },
+    "max_rows": {
+      "type": "integer",
+      "required": false,
+      "desc": "返回行数上限，默认 100"
+    }
+  },
+  "returns": "rows: list[dict]，每行含 dim 与 cnt"
+}

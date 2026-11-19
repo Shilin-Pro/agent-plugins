@@ -1,0 +1,75 @@
+{
+  "glossary": [
+    {
+      "terms": [
+        "客单价",
+        "人均消费",
+        "平均订单金额",
+        "平均消费"
+      ],
+      "tables": [
+        "04_fact_order",
+        "02_dim_customer"
+      ],
+      "formula": "SUM(paid_amount)/COUNT(DISTINCT customer_id)"
+    },
+    {
+      "terms": [
+        "复购率",
+        "回购"
+      ],
+      "tables": [
+        "04_fact_order",
+        "02_dim_customer"
+      ],
+      "formula": "复购客户数/总客户数"
+    },
+    {
+      "terms": [
+        "动销",
+        "滞销",
+        "周转"
+      ],
+      "tables": [
+        "03_dim_product",
+        "05_fact_order_item"
+      ],
+      "formula": "按商品聚合销量"
+    },
+    {
+      "terms": [
+        "转化率",
+        "下单率"
+      ],
+      "tables": [
+        "04_fact_order",
+        "02_dim_customer"
+      ],
+      "formula": "下单客户/总客户"
+    },
+    {
+      "terms": [
+        "退货率",
+        "退款率"
+      ],
+      "tables": [
+        "08_fact_refund",
+        "04_fact_order"
+      ],
+      "formula": "退款单数/订单数"
+    },
+    {
+      "terms": [
+        "gmv",
+        "成交额",
+        "营业额",
+        "销售额"
+      ],
+      "tables": [
+        "04_fact_order",
+        "05_fact_order_item"
+      ],
+      "formula": "SUM(paid_amount) 或 SUM(line_amount)"
+    }
+  ]
+}

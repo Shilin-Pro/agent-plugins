@@ -1,0 +1,15 @@
+{
+  "name": "fakecrash",
+  "version": "0.1.0",
+  "summary": "假崩溃插件：cli 一启动就抛异常，用来验证主进程不会被带崩。",
+  "when_to_use": "仅测试用，用户永远不该触发。",
+  "when_not_to_use": "任何真实场景都不要用。",
+  "params": {
+    "anything": {
+      "type": "string",
+      "required": false,
+      "desc": "随便传"
+    }
+  },
+  "returns": "永不返回"
+}

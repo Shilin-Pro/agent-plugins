@@ -1,0 +1,220 @@
+# agent-plugins —— e2s / nl2s / dml 独立插件 + 主 LLM 调度器
+
+> 一句话：三个能力插件各自能独立跑，主 LLM 只读它们的 manifest 做调度。
+> 读走 nl2s（自由 SQL，只读），写走 dml（固化模板，参数绑定）。
+
+## 架构
+
+```
+                 +-------------------+
+   用户指令 ---> |  orchestrator     |  主 LLM：看 manifest 决策
+                 |  (harness)        |  子进程调插件，拿回信封
+                 +---------+---------+
+                           |
+              +------------+------------+
+              v                         v
+      +---------------+   +---------------+   +---------------+
+      |  e2s 插件     |   |  nl2s 插件    |   |  dml 插件     |
+      |  Excel -> 表  |   |  问题 -> SQL  |   |  固化写操作    |
+      +-------+-------+   +-------+-------+   +-------+-------+
+              |                   ^                   |
+              |  写 catalog       |  读 catalog       |  只看模板
+              +-------------------+                   |
+                                    tasks.json <------+
+```
+
+**核心约束**：能力层（插件）只依赖 `manifest.json` + 信封协议，不依赖 orchestrator。
+换 harness 不用改插件。
+
+## 目录
+
+```
+agent-plugins/
+├── contract/plugin_protocol.md   插件契约（唯一标准）
+├── pluginlib/                    契约实现：envelope / validate / cli
+├── plugins/
+│   ├── e2s/                      Excel/CSV → MySQL + catalog
+│   ├── nl2s/                     中文问题 → SQL → 结果行（只读）
+│   └── dml/                      固化写操作模板（不允许自由 SQL）
+├── orchestrator/                 主 LLM 调度器
+├── data/catalog/<db>/            插件间的数据交换格式
+└── docs/order-incremental-design.md
+```
+
+## 快速开始
+
+```powershell
+$env:PYTHONIOENCODING="utf-8"
+$PY = "E:\dify实战\excel2mysql\.venv\Scripts\python.exe"
+cd E:\dify实战\agent-plugins
+
+# 1. 看插件发现 + tools 预算（不调 LLM）
+& $PY -m orchestrator.main --check
+
+# 2. 端到端
+& $PY -m orchestrator.main --query "excel_import 库里每个城市的订单数"
+
+# 3. 插件单独跑（不经过 orchestrator）
+& $PY -m plugins.nl2s.cli describe
+'{"db":"excel_import","question":"每个城市的订单数"}' | & $PY -m plugins.nl2s.cli run --stdin
+```
+
+## 实测结果
+
+### 端到端（真实 LLM + 真实 MySQL）
+
+| 指令 | 决策 | 跳数 | 总耗时 |
+|---|---|---|---|
+| 每个城市的订单数 | → nl2s | 2 | 15.7s |
+| 销售额最高的前5个商品 | → nl2s | 2 | 17.3s |
+| 订单 SO202601050001 什么状态 | → nl2s | 2 | 14.7s |
+| 看看 case1.xlsx 的结构 | → e2s（参数错→自动重试成功）| 2 | 8.9s |
+| 你好，你能做什么 | 不调插件 | 1 | 5.4s |
+
+### 各层指标
+
+| 指标 | 实测 | 预算 |
+|---|---|---|
+| tools token（2 插件）| **158** | 300 |
+| 决策 prompt | 461~637 字符 | — |
+| 选表耗时 | 平均 0.5ms，最慢 5.6ms | 200ms |
+| 选表 Top3 命中 | **14/14 = 100%** | — |
+| SQL 生成 prompt | 平均 1735 字符 | 2000 |
+| guard 用例 | 29/29 | — |
+| 稳定性（3 题 × 3 次）| **9/9** | — |
+
+### prompt 瘦身效果（相对原始 schema prompt）
+
+| 环节 | 字符数 | 相对原始 |
+|---|---|---|
+| 原始 schema prompt | 8843 | 100% |
+| 清洗后 | 6538 | 74% |
+| 切分后（平均）| **1753** | **20%** |
+
+## 为什么要有 catalog 和切分
+
+实测：本地 qwen3.5:4b 在 `num_ctx=4096` 时，8843 字符的 schema **只进去 2050 token**（截断 65%）。
+模型看不到后半段字段，于是编造列名（实测输出了不存在的 `c.city_name`，真实列名是 `city`）。
+
+所以切分不只是省 token，是**修复正确性**：1753 字符能完整进 context。
+
+## 目录职责边界
+
+| | e2s | nl2s |
+|---|---|---|
+| 读 Excel/CSV | ✅ | ❌ |
+| 建表 / 灌数 | ✅ | ❌ |
+| 生成 catalog | ✅ | 只读 |
+| 自然语言 → SQL | ❌ | ✅ |
+| 执行 SELECT | ❌ | ✅ |
+
+`nl2s` 不解析 Excel，`e2s` 不生成 SQL，两边不复制对方逻辑。
+
+## 收尾时修掉的问题
+
+| # | 问题 | 性质 |
+|---|---|---|
+| 1 | `pluginlib.make_cli` 把 `BAD_PARAMS` 判成 exit 3 | 契约不符 |
+| 2 | `nl2s/columns.py` 三段式标识符导致列名核对静默失效 | **静默错误** |
+| 3 | `router.py` 决策 prompt 没说明 db 是库名 | 误判不调插件 |
+| 4 | `test_router.py` 用 `TIERS` 断言档名（应为 `TIER_NAMES`）| 测试 bug |
+
+第 2 条最危险：模型生成 `db`.`table`.`col` 三段式时，
+正则把库名当表名、表名当列名，检查器返回「无问题」，错误 SQL 直接打到 MySQL 才报 1054。
+已修复为三段式归约 + 循环到稳定 + 统一反引号形式，回归 7/7 通过。
+
+## 与 ERP 的关系
+
+订单状态追踪用的是 **nl2s 读查询**，不是新插件：
+
+```
+员工问「SO...001 到哪了」 → nl2s 查 04_fact_order + 10_fact_order_status_log → 回答
+```
+
+**不要**让 LLM 驱动状态变更（那是 ERP 的职责）。详见 `docs/order-incremental-design.md`。
+
+如果要做主动推送，监控进程本身**不需要 LLM**，它只是定时增量查询。
+## dml 插件：怎么写库
+
+**写操作不接受自由 SQL。** LLM 只能选模板名 + 填参数。
+
+```sql
+UPDATE {db}.04_fact_order
+   SET order_status = :to_status,                      ← 新值（模板 const 锁定）
+       remark = CONCAT(COALESCE(remark,''), :audit_note) ← 自动审计备注
+ WHERE order_id = :order_id                            ← 主键定位
+   AND order_status = :expect_status                    ← 乐观锁
+   AND is_deleted = 0                                   ← 业务过滤
+```
+
+### 数据怎么注入表里
+
+只通过 `:param` 绑定注入，SQL 字符串永不拼接用户值。
+
+| 段 | 谁决定 | LLM 能否改 |
+|---|---|---|
+| `{db}` | 调用方传，白名单校验 | 只能填库名 |
+| SET 字段名 | 模板固化 | ❌ |
+| `const` 值 | 模板锁定 | ❌ |
+| WHERE 条件 | 模板固化 | ❌ |
+| 自由值（remark/delta）| LLM 填，类型+长度+范围校验 | ✅ 只能填值 |
+
+实测注入防护：
+
+```
+输入 '; DROP TABLE 04_fact_order; --
+→ 作为 remark 参数 → 预演影响 1 行
+→ 04_fact_order 行数 20，表完好
+```
+
+### WHERE 完整 = 乐观锁
+
+实测两人同时发货：
+
+```
+用户A: 成功 affected=1
+用户B: 拦截 AFFECTED_MISMATCH，实际 0 行，已回滚
+最终: [(1, 'shipped', 'A发货')]   ← 没被覆盖
+```
+
+若 WHERE 只写 `WHERE id=1`，B 会**静默覆盖** A，不报任何错。
+
+### 三层保护
+
+1. **默认 `dry_run=true`** —— 首次只返回「会影响几行」
+2. **影响行数校验** —— affected 必须等于 expect_affected，否则回滚
+3. **审计表** —— 成功失败都留痕
+
+### 现有模板（5 个）
+
+| 模板 | SET | WHERE（含乐观锁）|
+|---|---|---|
+| `order_ship` | 状态=shipped + 审计备注 | order_id + **当前必须 paid** |
+| `refund_finish` | 退款状态=completed | refund_id + **当前必须 approved** |
+| `order_amount_adjust` | 优惠额增减 + 重算应付 | order_id + **优惠额=预期** + **状态=paid** |
+| `order_remark_append` | 备注追加（不覆盖）| order_id + 未删除 |
+| `customer_level_set` | 会员等级 | customer_id + **等级=预期** |
+
+### 后期补模板
+
+改 `plugins/dml/registries/tasks.json` → 跑 `python -m plugins.dml.lint` → 先预演再真写。
+
+lint 会拦 10 类错误，实测 10/10 全拦住；插件每次加载模板也会自动再跑一遍。
+详见 [dml/README.md](plugins/dml/README.md)。
+
+## 测试
+
+```powershell
+$PY = "E:\dify实战\excel2mysql\.venv\Scripts\python.exe"
+cd E:\dify实战\agent-plugins
+
+& $PY -m plugins.dml.tests.test_dml          # 17 项：模板校验/参数/预演/写入/乐观锁
+& $PY -m plugins.dml.lint                    # 模板静态校验
+& $PY -m plugins.nl2s.tests.selftest_guard   # 29 项：SQL 安全白名单
+& $PY -m plugins.nl2s.tests.selftest_selector # 14 题选表
+& $PY -m orchestrator.tests.test_router      # 24 项
+& $PY -m orchestrator.tests.test_dispatch    # 9 项
+& $PY -m orchestrator.tests.test_registry    # 5 项
+```
+
+全部实测通过（7 个套件，失败 0）。

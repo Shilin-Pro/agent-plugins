@@ -1,0 +1,210 @@
+# 数据库表结构（库名：excel_import，MySQL 8.0）
+
+## 🔒 权威来源声明（最高优先级，任何冲突以此为准）
+
+1. **表名和字段名，只能使用下面「表结构」里真实存在的。**
+2. **枚举/状态值，只能使用下面「可选值」里列出的英文原值。**
+3. 下面的「业务规则」是人工整理的**业务意图说明**，
+   如果其中出现的字段名、表名、枚举值与表结构不一致，
+   **以表结构为准** —— 业务规则只表达「该怎么算」，
+   不决定「叫什么名字」。
+4. 拿到业务规则先做一次映射：
+   规则写 `orders.status` → 先查表结构里订单表有没有 `status`，
+   没有就用实际的 `order_status`；规则写 `'已完成'` → 先查可选值，
+   没有就用实际的 `'completed'`。
+
+**违反上述规则的 SQL 一律视为错误，即使它能执行。**
+
+以下是当前数据库中所有表的定义。生成 SQL 时只能使用这里列出的表名和字段名。
+
+## 表间关系（JOIN 用）
+
+- `03_dim_product.category_id` → `01_dim_category.category_id`
+- `04_fact_order.customer_id` → `02_dim_customer.customer_id`
+- `09_fact_review.customer_id` → `02_dim_customer.customer_id`
+- `t1_header_noise.customer_id` → `02_dim_customer.customer_id`
+- `05_fact_order_item.product_id` → `03_dim_product.product_id`
+- `09_fact_review.product_id` → `03_dim_product.product_id`
+- `05_fact_order_item.order_id` → `04_fact_order.order_id`
+- `06_fact_payment.order_id` → `04_fact_order.order_id`
+- `07_fact_shipment.order_id` → `04_fact_order.order_id`
+- `08_fact_refund.order_id` → `04_fact_order.order_id`
+- `09_fact_review.order_id` → `04_fact_order.order_id`
+- `10_fact_order_status_log.order_id` → `04_fact_order.order_id`
+- `08_fact_refund.order_item_id` → `05_fact_order_item.order_item_id`
+
+多表查询时按上面的关系写 JOIN 条件。
+
+## 表：01_dim_category（约 20 行）
+
+| 字段 | 类型 | 可空 | 说明 | 样例值 |
+|---|---|---|---|---|
+| `category_id` | INT | 否 | 分类 ID | 1 / 2 |
+| `category_name` | VARCHAR(32) | 否 | 分类名称 | 手机数码 / 家用电器 |
+| `parent_id` | INT | 是 | 上级 ID（自关联到本表） | 1 / 2 |
+| `category_level` | INT | 否 | 分类层级（1=一级，2=二级） | 1 / 2 |
+| `is_active` | INT | 否 | 是否启用（0/1） | 1 |
+
+## 表：02_dim_customer（约 20 行）
+
+| 字段 | 类型 | 可空 | 说明 | 样例值 |
+|---|---|---|---|---|
+| `customer_id` | INT | 否 | 客户 ID | 1001 / 1002 |
+| `customer_no` | VARCHAR(64) | 否 | 客户编号 | C202600001 / C202600002 |
+| `customer_name` | VARCHAR(32) | 否 | 客户姓名 | 张伟 / 李娜 |
+| `gender` | VARCHAR(32) | 否 | 性别 | [可选值：女、男] |
+| `mobile` | VARCHAR(32) | 否 | 手机号 | 13800138001 / 13800138002 |
+| `email` | VARCHAR(128) | 否 | 邮箱 | zhangwei@example.com / lina@example.com |
+| `province` | VARCHAR(32) | 否 | 省份 | 广东 / 北京 |
+| `city` | VARCHAR(32) | 否 | 城市 | 深圳 / 广州 |
+| `register_time` | DATETIME | 否 | 注册时间 | 2026-01-02 / 2026-01-03 |
+| `member_level` | VARCHAR(32) | 否 | 会员等级 | [可选值：普通、金卡、钻石、银卡] |
+| `birthday` | DATE | 否 | 生日 | 1990-03-12 / 1995-07-08 |
+| `is_deleted` | INT | 否 | 是否删除（0/1） | 0 |
+
+## 表：03_dim_product（约 20 行）
+
+| 字段 | 类型 | 可空 | 说明 | 样例值 |
+|---|---|---|---|---|
+| `product_id` | INT | 否 | 商品 ID | 2001 / 2002 |
+| `sku_code` | VARCHAR(64) | 否 | 编码 | SKU-IP15-128 / SKU-M60P-256 |
+| `product_name` | VARCHAR(32) | 否 | 商品名称 | iPhone 15 128G 蓝色 / Mate 60 Pro 256G 雅川青 |
+| `category_id` | INT | 否 | 分类 ID | 100 / 101 |
+| `brand` | VARCHAR(32) | 否 | 品牌 | Apple / 华为 |
+| `list_price` | DECIMAL(18, 2) | 否 | 标价（原价） | 5999.00 / 6499.00 |
+| `sale_price` | DECIMAL(18, 2) | 否 | 售价（实际成交价） | 5699.00 / 6299.00 |
+| `cost_price` | DECIMAL(18, 2) | 否 | 成本价 | 4800.00 / 5200.00 |
+| `stock_qty` | INT | 否 | 库存数量 | 320 / 150 |
+| `status` | VARCHAR(32) | 否 | 状态 | on_sale / off_shelf |
+| `created_at` | DATETIME | 否 | 创建时间 | 2025-09-15 / 2025-09-20 |
+
+## 表：04_fact_order（约 20 行）
+
+| 字段 | 类型 | 可空 | 说明 | 样例值 |
+|---|---|---|---|---|
+| `order_id` | INT | 否 | 订单 ID | 3001 / 3002 |
+| `order_no` | VARCHAR(64) | 否 | 订单编号 | SO202601050001 / SO202601070002 |
+| `customer_id` | INT | 否 | 客户 ID | 1001 / 1002 |
+| `order_time` | DATETIME | 否 | 下单时间 | 2026-01-05 / 2026-01-07 |
+| `order_status` | VARCHAR(32) | 否 | 状态 | completed / cancelled |
+| `channel` | VARCHAR(32) | 否 | 渠道 | [可选值：app、h5、jd、miniprogram、pc、tmall] |
+| `total_amount` | DECIMAL(18, 2) | 否 | 订单总金额（优惠前） | 5699.00 / 387.90 |
+| `discount_amount` | DECIMAL(18, 2) | 否 | 优惠金额 | [可选值：0.00、20.00、100.00、200.00、300.00、500.00] |
+| `freight_amount` | DECIMAL(18, 2) | 否 | 运费 | [可选值：0.00、6.00、8.00、10.00、12.00] |
+| `payable_amount` | DECIMAL(18, 2) | 否 | 应付金额 | 5699.00 / 397.90 |
+| `paid_amount` | DECIMAL(18, 2) | 否 | 已付金额 | 5699.00 / 397.90 |
+| `coupon_code` | VARCHAR(64) | 是 | 优惠券码 | CPN2026NEW200 / CPN2026NY300 |
+| `receiver_province` | VARCHAR(32) | 否 | 省份 | 广东 / 北京 |
+| `receiver_city` | VARCHAR(32) | 否 | 收货城市 | 深圳 / 广州 |
+| `remark` | VARCHAR(32) | 是 | 备注 | [可选值：不想要了、尺码不合适,申请换货、工作日送货、情人节礼物,需礼品包装、拍错了颜色、收到有破损、等待付款 等 9 个] |
+| `is_deleted` | INT | 否 | 是否删除（0/1） | 0 |
+
+## 表：05_fact_order_item（约 24 行）
+
+| 字段 | 类型 | 可空 | 说明 | 样例值 |
+|---|---|---|---|---|
+| `order_item_id` | INT | 否 | 订单明细 ID | 5001 / 5002 |
+| `order_id` | INT | 否 | 订单 ID | 3001 / 3002 |
+| `product_id` | INT | 否 | 商品 ID | 2001 / 2019 |
+| `sku_code` | VARCHAR(64) | 否 | 编码 | SKU-IP15-128 / SKU-MILK-900 |
+| `quantity` | INT | 否 | 数量 | [可选值：1、2] |
+| `unit_price` | DECIMAL(18, 2) | 否 | 单价 | 5699.00 / 298.00 |
+| `discount_amount` | DECIMAL(18, 2) | 否 | 优惠金额 | 0.00 |
+| `line_amount` | DECIMAL(18, 2) | 否 | 行小计金额 | 5699.00 / 298.00 |
+| `refund_qty` | INT | 否 | 退款数量 | [可选值：0、1] |
+
+## 表：06_fact_payment（约 19 行）
+
+| 字段 | 类型 | 可空 | 说明 | 样例值 |
+|---|---|---|---|---|
+| `payment_id` | INT | 否 | 支付记录 ID | 6001 / 6002 |
+| `order_id` | INT | 否 | 订单 ID | 3001 / 3002 |
+| `pay_no` | VARCHAR(64) | 否 | 支付单号 | PAY202601050001 / PAY202601070002 |
+| `pay_channel` | VARCHAR(32) | 否 | 渠道 | [可选值：alipay、balance、credit_card、unionpay、wechat] |
+| `pay_amount` | DECIMAL(18, 2) | 否 | 支付金额 | 5699.00 / 397.90 |
+| `pay_time` | DATETIME | 否 | 支付时间 | 2026-01-05 / 2026-01-07 |
+| `pay_status` | VARCHAR(32) | 否 |  | success / failed |
+| `trade_no` | VARCHAR(64) | 否 | 支付平台交易号 | 20260105220012345678 / 42000012342026010712 |
+| `installments` | INT | 否 | 分期期数 | [可选值：1、3] |
+
+## 表：07_fact_shipment（约 15 行）
+
+| 字段 | 类型 | 可空 | 说明 | 样例值 |
+|---|---|---|---|---|
+| `shipment_id` | INT | 否 | 发货记录 ID | 7001 / 7002 |
+| `order_id` | INT | 否 | 订单 ID | 3001 / 3002 |
+| `express_company` | VARCHAR(32) | 否 | 快递公司 | [可选值：中通、京东物流、圆通、邮政、顺丰] |
+| `tracking_no` | VARCHAR(64) | 否 | 物流单号 | SF1234567890123 / ZTO2026010700123 |
+| `ship_time` | DATETIME | 否 | 发货时间 | 2026-01-06 / 2026-01-08 |
+| `receive_time` | DATETIME | 否 | 收货时间 | 2026-01-08 / 2026-01-10 |
+| `ship_status` | VARCHAR(32) | 否 |  | delivered / shipped |
+| `warehouse` | VARCHAR(32) | 否 | 仓库 | [可选值：天津仓、武汉仓、深圳仓] |
+
+## 表：08_fact_refund（约 6 行）
+
+| 字段 | 类型 | 可空 | 说明 | 样例值 |
+|---|---|---|---|---|
+| `refund_id` | INT | 否 | 退款记录 ID | 8001 / 8002 |
+| `order_id` | INT | 否 | 订单 ID | 3009 / 3015 |
+| `order_item_id` | INT | 否 | 订单明细 ID | 5010 / 5018 |
+| `refund_no` | VARCHAR(64) | 否 | 业务编号 | REF202602250001 / REF202604060002 |
+| `refund_type` | VARCHAR(32) | 否 | 退款类型 | [可选值：exchange、refund_only、return_refund] |
+| `refund_reason` | VARCHAR(32) | 否 | 退款原因 | [可选值：不想要了、口味不喜欢、商品与描述不符、商品破损、尺码不合适、重复下单] |
+| `refund_amount` | DECIMAL(18, 2) | 否 | 退款金额 | [可选值：0.00、89.90、219.00、397.90、500.00、799.00] |
+| `apply_time` | DATETIME | 否 | 申请时间 | 2026-02-25 / 2026-04-06 |
+| `finish_time` | DATETIME | 否 | 完成时间 | 2026-02-27 / 2026-04-09 |
+| `refund_status` | VARCHAR(32) | 否 |  | completed / rejected |
+
+## 表：09_fact_review（约 16 行）
+
+| 字段 | 类型 | 可空 | 说明 | 样例值 |
+|---|---|---|---|---|
+| `review_id` | INT | 否 | 评价 ID | 9001 / 9002 |
+| `order_id` | INT | 否 | 订单 ID | 3001 / 3002 |
+| `product_id` | INT | 否 | 商品 ID | 2001 / 2019 |
+| `customer_id` | INT | 否 | 客户 ID | 1001 / 1002 |
+| `rating` | INT | 否 | 评分 | 5 / 4 |
+| `content` | TEXT | 否 | 内容/评价文本 | 手机很流畅,拍照效果超出预期,物流也快 / 奶粉是正品,宝宝爱喝,就是包装有点压扁 |
+| `review_time` | DATETIME | 否 | 评价时间 | 2026-01-12 / 2026-01-15 |
+| `has_image` | INT | 否 | 是否有图（0/1） | [可选值：0、1] |
+| `sentiment` | VARCHAR(32) | 否 | 情感倾向 | positive / neutral |
+
+## 表：10_fact_order_status_log（约 43 行）
+
+| 字段 | 类型 | 可空 | 说明 | 样例值 |
+|---|---|---|---|---|
+| `log_id` | INT | 否 | 日志 ID | 10001 / 10002 |
+| `order_id` | INT | 否 | 订单 ID | 3001 / 3002 |
+| `from_status` | VARCHAR(32) | 是 | 原状态 | created / pending_payment |
+| `to_status` | VARCHAR(32) | 否 | 新状态 | created / pending_payment |
+| `change_time` | DATETIME | 否 | 状态变更时间 | 2026-01-05 / 2026-01-05 |
+| `operator` | VARCHAR(32) | 否 | 操作人 | 买家 / 系统 |
+
+## 表：t1_header_noise（约 6 行）
+
+| 字段 | 类型 | 可空 | 说明 | 样例值 |
+|---|---|---|---|---|
+| `order_no` | VARCHAR(64) | 否 | 订单编号 | SO202601050001 / SO202601070002 |
+| `customer_id` | INT | 否 | 客户 ID | 1001 / 1002 |
+| `order_time` | DATETIME | 否 | 下单时间 | 2026-01-05 / 2026-01-07 |
+| `pay_amount` | DECIMAL(18, 2) | 否 | 支付金额 | [可选值：0.00、166.00、397.90、3799.00、5099.00、5699.00] |
+| `order_status` | VARCHAR(32) | 否 | 状态 | 已完成 / 已取消 |
+
+## 生成 SQL 的注意事项
+
+1. 只允许单条 SELECT，禁止 INSERT/UPDATE/DELETE/DROP/ALTER
+2. 不要用 `SELECT *`，明确列出需要的字段
+3. 字符串匹配默认用 `LIKE '%关键词%'`，因为用户不一定记得完整值
+4. 中文列名建议用反引号包裹：`` `列名` ``
+5. 时间过滤用范围查询，不要用 YEAR()/MONTH() 函数
+6. **LIMIT 的用法（容易加错）**：
+   - 问「**各个** X 是多少，哪个最高」→ **不加 LIMIT**，用 `ORDER BY ... DESC` 让最高的排第一
+     （用户要看全部，加 LIMIT 1 会丢掉其他行）
+   - 只问「**哪个最高/最低**」→ 加 `LIMIT 1`
+   - 明细列表类查询 → 加 `LIMIT 100`
+   - 判断依据：问题里有没有「各个」「每个」「分别」这种词，有就不加 LIMIT
+7. 多表查询必须写 JOIN 条件，参考上面的「表间关系」
+
+---
+
+**现在输出你的答案。只输出 SQL 本身，不要任何解释、不要代码块标记、不要多个方案。**

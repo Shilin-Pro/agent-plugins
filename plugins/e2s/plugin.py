@@ -1,0 +1,489 @@
+# -*- coding: utf-8 -*-
+"""e2s 插件主体：Excel/CSV → MySQL 表 → 写 catalog。
+
+职责边界（契约第 6 节，硬约束）：
+  ✅ 读 Excel/CSV、清洗、推断类型、建表、灌数、生成 catalog 元数据
+  ❌ 不碰自然语言、不生成 SQL、不执行 SELECT（一句 SELECT 都没有 —— 只有
+     COUNT(*) 和 DISTINCT 取样，那是为了写 catalog 元数据，不是查询接口）
+
+绝不抛异常：run() 用 pluginlib.validate.guarded 包过，任何异常都变成
+{"ok": false, "error": {...}} 信封（契约第 4 节规则 1）。
+"""
+from . import _paths  # noqa: F401  必须最先 import，它负责修 sys.path
+
+import glob
+import json
+import os
+import time
+
+from pluginlib.validate import guarded, load_manifest
+
+from . import catalog as cat
+
+PLUGIN_DIR = _paths.PLUGIN_DIR
+MANIFEST = load_manifest(PLUGIN_DIR)
+
+# 契约外，但 e2s 需要：可接受的扩展名
+ALLOWED_EXTS = (".xlsx", ".xlsm", ".xls", ".csv", ".txt")
+# 和 core.resolve_files 保持一致：跳过本工具自己生成的 schema 文本
+EXCLUDE_NAMES = {"schema_prompt.txt"}
+
+
+class E2SError(Exception):
+    """带错误码的插件异常，run() 统一转信封。"""
+
+    def __init__(self, code, message, hint=""):
+        super(E2SError, self).__init__(message)
+        self.code = code
+        self.message = message
+        self.hint = hint
+
+
+def _trace(ctx):
+    fn = (ctx or {}).get("trace")
+    return fn if callable(fn) else (lambda msg: None)
+
+
+def _meta(elapsed_ms, **extra):
+    m = {"elapsed_ms": int(elapsed_ms), "plugin": MANIFEST["name"],
+         "version": MANIFEST["version"]}
+    m.update(extra)
+    return m
+
+
+def _ok(data, elapsed_ms, **extra):
+    return {"ok": True, "data": data, "meta": _meta(elapsed_ms, **extra)}
+
+
+def _fail(code, message, hint, elapsed_ms, **extra):
+    from pluginlib.envelope import ERRORS
+    if code not in ERRORS:
+        code = "INTERNAL"
+    return {"ok": False,
+            "error": {"code": code, "message": str(message),
+                      "hint": hint or ERRORS[code]},
+            "meta": _meta(elapsed_ms, **extra)}
+
+
+# --------------------------------------------------------------------------
+# 路径解析
+# --------------------------------------------------------------------------
+def resolve_inputs(path):
+    """把 path 展开成 [(绝对路径, 显示名)]。
+
+    path 可以是：
+      单个文件            data.xlsx
+      目录                递归找目录下所有支持的表格文件
+      通配符              data/*.csv
+      上面几种用 ; 或换行分隔
+    找不到任何文件抛 FILE_NOT_FOUND；找到但不是支持格式抛 UNSUPPORTED_FORMAT。
+    """
+    raw = str(path or "").strip()
+    if not raw:
+        raise E2SError("BAD_PARAMS", "path 不能为空", "传文件路径或目录路径")
+
+    pats = [p.strip().strip('"') for p in raw.replace("\n", ";").split(";")]
+    pats = [p for p in pats if p]
+    if not pats:
+        raise E2SError("BAD_PARAMS", "path 不能为空", "传文件路径或目录路径")
+
+    found, seen, missing, unsupported = [], set(), [], []
+
+    def add(p):
+        ap = os.path.abspath(p)
+        if ap in seen:
+            return
+        seen.add(ap)
+        found.append((ap, os.path.basename(ap)))
+
+    for pat in pats:
+        if os.path.isdir(pat):
+            for root, _dirs, files in os.walk(pat):
+                for fn in sorted(files):
+                    if fn in EXCLUDE_NAMES:
+                        continue
+                    ext = os.path.splitext(fn)[1].lower()
+                    if ext in ALLOWED_EXTS:
+                        add(os.path.join(root, fn))
+                    elif ext:
+                        unsupported.append(fn)
+            continue
+
+        if any(ch in pat for ch in "*?["):
+            hits = [p for p in glob.glob(pat, recursive=True) if os.path.isfile(p)]
+            hits.sort()
+            for p in hits:
+                ext = os.path.splitext(p)[1].lower()
+                if ext in ALLOWED_EXTS and os.path.basename(p) not in EXCLUDE_NAMES:
+                    add(p)
+                elif ext:
+                    unsupported.append(os.path.basename(p))
+            continue
+
+        if os.path.isfile(pat):
+            ext = os.path.splitext(pat)[1].lower()
+            if ext in ALLOWED_EXTS:
+                add(pat)
+            else:
+                unsupported.append(os.path.basename(pat))
+            continue
+
+        missing.append(pat)
+
+    if not found:
+        if unsupported:
+            raise E2SError(
+                "UNSUPPORTED_FORMAT",
+                "不支持的文件格式：%s（只支持 %s）"
+                % ("、".join(unsupported[:5]), " / ".join(ALLOWED_EXTS)),
+                "把文件另存为 .xlsx 或 .csv 再试")
+        raise E2SError(
+            "FILE_NOT_FOUND",
+            "找不到文件或目录：%s" % "；".join(missing[:5]),
+            "检查路径拼写；路径要用绝对路径，含空格时整条引起来")
+    return found, unsupported, missing
+
+
+def parse_all(core, files, trace):
+    """解析所有文件 → [{file, sheets:[{table_hint, df, sheet, notes}]}]。
+
+    解析失败的文件不抛出，记进 failed，最后随结果返回。
+    """
+    parsed, failed = [], []
+    for fpath, fname in files:
+        try:
+            infos = core.read_excel_robust(fpath, None)
+        except SystemExit:
+            # core 用 die() 报错，die 会 sys.exit —— 必须在这里拦住，
+            # 否则一个坏文件会把整个进程带走，违反「绝不抛异常」。
+            failed.append({"file": fname, "error": "解析失败（core.die）"})
+            trace("解析失败（core.die）: %s" % fname)
+            continue
+        except Exception as e:                      # noqa: BLE001
+            failed.append({"file": fname, "error": "%s: %s" % (type(e).__name__, e)})
+            trace("解析异常 %s: %s" % (fname, e))
+            continue
+
+        usable = [i for i in infos if i.df is not None and len(i.df)]
+        if not usable:
+            failed.append({"file": fname, "error": "没有可用数据行"})
+            continue
+        parsed.append({"file": fname, "path": fpath, "sheets": usable})
+    return parsed, failed
+
+
+def table_name_for(stem, idx, par, table_param, n_files, n_usable,
+                   n_sheets_in_file=1):
+    """表名规则：
+
+      显式 table 参数：
+        - 整批只有 1 张表 → 直接用 table
+        - 否则 → table_<序号>
+      没给 table：
+        - 文件名（去扩展名）规范化后直接用；
+        - 只有「同一个文件里有多个 sheet」才追加 sheet 名后缀，
+          否则文件名 xxx.csv 会被拼成 xxx_csv（csv 是格式名，不是业务名）。
+    """
+    core = par["core"]
+    if table_param:
+        if n_usable == 1:
+            return table_param
+        return "%s_%d" % (table_param, idx + 1)
+
+    base = core.normalize_col_name(stem, idx)
+    if base.startswith("n_") and stem and stem[0].isdigit():
+        base = base[2:]
+    if n_sheets_in_file > 1:
+        return ("%s_%s" % (base, core.normalize_col_name(par["sheet_name"], idx)))[:64]
+    return base[:60]
+
+
+# --------------------------------------------------------------------------
+# 主流程
+# --------------------------------------------------------------------------
+def _run(params, ctx):
+    """契约入口逻辑：把 E2SError 先转成信封，再交给 guarded 兜底别的异常。
+
+    顺序很重要：guarded 只认识「普通异常 → INTERNAL」，
+    而 FILE_NOT_FOUND / UNSUPPORTED_FORMAT / PARSE_FAILED 这些是有语义的
+    错误码（契约第 4 节错误码总表），必须在这里就转掉，不能让它掉进 INTERNAL。
+    """
+    t0 = time.time()
+    try:
+        return _run_impl(params, ctx, t0)
+    except E2SError as e:
+        trace = _trace(ctx)
+        trace("[%s] %s" % (e.code, e.message))
+        return _fail(e.code, e.message, e.hint, (time.time() - t0) * 1000)
+
+
+def _run_impl(params, ctx, t0):
+    trace = _trace(ctx)
+    mode = str(params.get("mode") or "import").strip().lower()
+    if mode not in ("inspect", "import"):
+        raise E2SError("BAD_PARAMS", "mode 只能是 inspect 或 import（收到 %r）" % mode,
+                       "传 mode=inspect 或 mode=import")
+
+    db = str(params.get("db") or "").strip()
+    if not db:
+        raise E2SError("BAD_PARAMS", "db 不能为空", "传目标数据库名，例如 db=demo")
+    if not all(ch.isalnum() or ch in "_$" for ch in db):
+        raise E2SError("BAD_PARAMS", "db 名只能是字母数字下划线（收到 %r）" % db,
+                       "换一个合法的库名，例如 sales_2026")
+
+    table_param = str(params.get("table") or "").strip()
+    if table_param and not all(ch.isalnum() or ch in "_$" for ch in table_param):
+        raise E2SError("BAD_PARAMS", "table 名只能是字母数字下划线（收到 %r）" % table_param,
+                       "换一个合法的表名，例如 orders")
+
+    catalog_dir = (ctx or {}).get("catalog_dir") or _paths.DEFAULT_CATALOG_DIR
+    dry_run = bool((ctx or {}).get("dry_run"))
+
+    # ---- 1. 定位文件 ----
+    files, unsupported, missing = resolve_inputs(params.get("path"))
+    trace("找到 %d 个文件：%s" % (len(files), ", ".join(f[1] for f in files[:8])))
+
+    try:
+        core = _paths.load_core()
+    except ImportError as e:
+        raise E2SError("INTERNAL", str(e), "设置环境变量 E2S_CORE_DIR 指向 excel2mysql.py 目录")
+
+    # ---- 2. 解析 ----
+    parsed, failed = parse_all(core, files, trace)
+    if not parsed:
+        raise E2SError(
+            "PARSE_FAILED",
+            "所有文件都解析不出表头/没有有效行：%s"
+            % ("；".join("%s(%s)" % (f["file"], f["error"]) for f in failed[:5]) or "未知"),
+            "确认第一行附近有表头，且不是空表或纯图片")
+
+    # ---- 3. 展开成「待导入的 sheet 列表」----
+    jobs = []
+    for p in parsed:
+        for info in p["sheets"]:
+            jobs.append({"core": core, "file": p["file"], "path": p["path"],
+                         "df": info.df, "sheet_name": info.name,
+                         "notes": list(info.notes)})
+
+    n_usable = len(jobs)
+    sheets_per_file = {}
+    for job in jobs:
+        sheets_per_file[job["file"]] = sheets_per_file.get(job["file"], 0) + 1
+    for idx, job in enumerate(jobs):
+        stem = os.path.splitext(job["file"])[0]
+        job["table"] = table_name_for(stem, idx, job, table_param,
+                                      len(files), n_usable,
+                                      sheets_per_file.get(job["file"], 1))
+
+    # ---- 4. 类型推断（单个文件 + 单 sheet 时可以用单表 LLM；批量走整库推断）----
+    use_llm = "auto"
+    if dry_run or mode == "inspect":
+        # 只探测时不该花 LLM 的钱，也不该改全局缓存
+        use_llm = "never"
+
+    if use_llm != "never":
+        try:
+            core.clear_llm_cache()
+        except Exception:
+            pass
+
+    _infer_profiles(core, jobs, use_llm, trace)
+
+    # ---- 5. inspect：只返回结构，不写库 ----
+    if mode == "inspect":
+        out_tables = []
+        for job in jobs:
+            out_tables.append({
+                "name": job["table"],
+                "rows": int(len(job["df"])),
+                "cols": int(job["df"].shape[1]),
+                "file": job["file"],
+                "sheet": job["sheet_name"],
+                "columns": [{"name": p.name, "type": p.dtype,
+                             "nullable": bool(p.nullable), "semantic": p.semantic}
+                            for p in job["profiles"]],
+                "notes": job["notes"],
+            })
+        data = {"db": db, "mode": "inspect", "tables": out_tables,
+                "files": [f[1] for f in files],
+                "failed_files": failed,
+                "wrote_db": False}
+        if unsupported:
+            data["skipped_unsupported"] = unsupported
+        return _ok(data, (time.time() - t0) * 1000, notes="inspect 模式未写库")
+
+    # ---- 6. 建库 ----
+    try:
+        engine = core.make_engine(None)
+        core.ensure_database(engine, db)
+    except Exception as e:                          # noqa: BLE001
+        raise E2SError("DB_UNAVAILABLE",
+                       "连不上 MySQL 或建库失败：%s" % e,
+                       "检查 MySQL 是否启动、账号密码是否正确")
+
+    # ---- 7. 建表 + 灌数 ----
+    created, db_failed = [], []
+    try:
+        for job in jobs:
+            tname = job["table"]
+            try:
+                job["ddl"] = core.drop_and_create(engine, db, tname, job["profiles"])
+                coerced = core.coerce_for_mysql(job["df"], job["profiles"])
+                n = core.insert_data(engine, db, tname, coerced)
+                created.append({"name": tname, "rows": int(n),
+                                "cols": int(job["df"].shape[1]),
+                                "file": job["file"], "sheet": job["sheet_name"]})
+                trace("导入 %s：%d 行 x %d 列" % (tname, n, job["df"].shape[1]))
+            except SystemExit:
+                db_failed.append({"table": tname, "file": job["file"],
+                                  "error": "写入失败（core.die）"})
+            except Exception as e:                  # noqa: BLE001
+                db_failed.append({"table": tname, "file": job["file"],
+                                  "error": "%s: %s" % (type(e).__name__, e)})
+                trace("导入 %s 失败：%s" % (tname, e))
+
+        # ---- 8. 写 catalog（契约第 7 节）----
+        cat_root = os.path.abspath(catalog_dir)
+        if dry_run:
+            cat_info = {"catalog_path": os.path.join(cat_root, db),
+                        "index_path": None, "md_files": [], "tables": [],
+                        "skipped": "dry_run"}
+        else:
+            try:
+                cat_info = cat.generate(core, db, cat_root,
+                                        tables=[c["name"] for c in created] or None,
+                                        trace=trace, use_llm=(use_llm != "never"),
+                                        engine=engine)
+            except Exception as e:                  # noqa: BLE001
+                # catalog 失败不该让「数据已经进库」这件事变成 ok:false，
+                # 但必须把错误带回去，让调用方知道 nl2s 用不了这个库。
+                cat_info = {"catalog_path": os.path.join(cat_root, db),
+                            "index_path": None, "md_files": [], "tables": [],
+                            "error": "%s: %s" % (type(e).__name__, e)}
+                trace("catalog 生成失败：%s" % e)
+    finally:
+        try:
+            engine.dispose()
+        except Exception:
+            pass
+
+    # ---- 9. 汇总 ----
+    total_rows = sum(c["rows"] for c in created)
+    data = {
+        "db": db,
+        "tables": created,
+        "catalog_path": cat_info.get("catalog_path"),
+        "catalog_index": cat_info.get("index_path"),
+        "catalog_md_count": len(cat_info.get("md_files") or []),
+        "total_rows": total_rows,
+        "source_files": [f[1] for f in files],
+        "failed_files": failed + db_failed,
+        "mode": "import",
+        "wrote_db": True,
+    }
+    if unsupported:
+        data["skipped_unsupported"] = unsupported
+    if missing:
+        data["skipped_missing"] = missing
+    if cat_info.get("error"):
+        data["catalog_error"] = cat_info["error"]
+
+    elapsed = (time.time() - t0) * 1000
+    if not created:
+        return _fail("PARSE_FAILED",
+                     "没有建出任何表：%s"
+                     % ("；".join("%s(%s)" % (f.get("table") or f.get("file"),
+                                             f.get("error")) for f in db_failed[:5])
+                        or "未知"),
+                     "看 failed_files 里的具体错误；确认文件不是空表", elapsed,
+                     db=db)
+    return _ok(data, elapsed)
+
+
+def _infer_profiles(core, jobs, use_llm, trace):
+    """推断字段类型。
+
+    批量时走 core 的「整库 LLM 推断」——一次性把所有表的真实表名给 LLM，
+    它才能把外键猜对（逐表推断会造出不存在的表名，实测踩过）。
+    单个文件单 sheet 时用 profile_table 的单表模式即可。
+    """
+    if use_llm == "never":
+        for job in jobs:
+            job["profiles"] = [core.profile_column(c, job["df"][c])
+                               for c in job["df"].columns]
+        return
+
+    # 先规则推断
+    for job in jobs:
+        job["profiles"] = [core.profile_column(c, job["df"][c])
+                           for c in job["df"].columns]
+
+    need_llm = (use_llm == "always") or any(
+        core.needs_llm_assist(job["profiles"]) for job in jobs)
+    if not need_llm:
+        trace("规则推断已足够，跳过 LLM")
+        return
+    try:
+        if not core.llm_available():
+            trace("未配置 LLM_API_KEY，使用纯规则推断")
+            return
+    except Exception:
+        return
+
+    tables_input = []
+    for job in jobs:
+        df = job["df"]
+        sample_rows = []
+        try:
+            for _, row in df.head(5).iterrows():
+                rec = {}
+                for col in df.columns:
+                    v = row[col]
+                    if core.is_blank(v):
+                        rec[str(col)] = None
+                    else:
+                        rec[str(col)] = str(v)[:60]
+                sample_rows.append(rec)
+        except Exception:
+            pass
+        tables_input.append({
+            "table_name": job["table"],
+            "row_count": len(df),
+            "columns": [core._build_llm_column_payload(p, df) for p in job["profiles"]],
+            "sample_rows": core.mask_pii(sample_rows),
+        })
+
+    t0 = time.time()
+    try:
+        inference = core.llm_infer_database(tables_input)
+    except Exception as e:                          # noqa: BLE001
+        trace("整库 LLM 推断失败，退回规则：%s" % e)
+        return
+    if not inference:
+        trace("整库 LLM 推断无结果，退回规则")
+        return
+
+    all_profiles = {job["table"]: job["profiles"] for job in jobs}
+    try:
+        all_profiles = core.apply_database_inference(all_profiles, inference)
+    except Exception as e:                          # noqa: BLE001
+        trace("应用 LLM 推断失败，退回规则：%s" % e)
+        return
+    for job in jobs:
+        job["profiles"] = all_profiles[job["table"]]
+    trace("整库 LLM 推断完成（%.1fs）" % (time.time() - t0))
+
+
+# 契约入口：guarded 保证绝不抛异常
+run = guarded(MANIFEST, _run)
+
+
+def describe():
+    """给 orchestrator 用：返回 manifest。"""
+    return MANIFEST
+
+
+def _json_default(o):
+    if hasattr(o, "isoformat"):
+        return o.isoformat()
+    return str(o)

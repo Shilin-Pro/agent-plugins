@@ -1,0 +1,208 @@
+{
+  "db": "e2s_demo",
+  "tables": [
+    {
+      "name": "01_dim_category",
+      "rows": 20,
+      "cols": 5,
+      "zh_desc": "商品分类/品类",
+      "keywords": [
+        "category",
+        "分类",
+        "01_dim_category",
+        "分类ID",
+        "分类名称",
+        "分类层级",
+        "是否启用"
+      ]
+    },
+    {
+      "name": "02_dim_customer",
+      "rows": 20,
+      "cols": 12,
+      "zh_desc": "客户/用户/会员",
+      "keywords": [
+        "customer",
+        "客户",
+        "02_dim_customer",
+        "客户ID",
+        "客户编号",
+        "客户姓名",
+        "性别",
+        "手机号",
+        "邮箱",
+        "省份",
+        "城市",
+        "注册时间",
+        "会员等级",
+        "生日",
+        "是否删除"
+      ]
+    },
+    {
+      "name": "03_dim_product",
+      "rows": 20,
+      "cols": 11,
+      "zh_desc": "商品/产品",
+      "keywords": [
+        "product",
+        "商品",
+        "03_dim_product",
+        "商品ID",
+        "商品名称",
+        "分类ID",
+        "品牌",
+        "标价金额",
+        "售价金额",
+        "成本金额",
+        "库存数量",
+        "状态",
+        "创建时间"
+      ]
+    },
+    {
+      "name": "04_fact_order",
+      "rows": 20,
+      "cols": 16,
+      "zh_desc": "订单/成交",
+      "keywords": [
+        "order",
+        "订单",
+        "04_fact_order",
+        "订单ID",
+        "订单编号",
+        "客户ID",
+        "下单时间",
+        "订单状态",
+        "渠道",
+        "总金额",
+        "优惠金额",
+        "运费金额",
+        "应付金额",
+        "实付金额",
+        "优惠券码",
+        "收货省份",
+        "收货城市",
+        "备注",
+        "是否删除"
+      ]
+    },
+    {
+      "name": "05_fact_order_item",
+      "rows": 24,
+      "cols": 9,
+      "zh_desc": "订单明细/商品明细",
+      "keywords": [
+        "order",
+        "订单",
+        "item",
+        "明细",
+        "05_fact_order_item",
+        "订单ID",
+        "商品ID",
+        "数量",
+        "单价金额",
+        "优惠金额",
+        "行金额",
+        "退款数量"
+      ]
+    },
+    {
+      "name": "06_fact_payment",
+      "rows": 19,
+      "cols": 9,
+      "zh_desc": "支付/付款",
+      "keywords": [
+        "payment",
+        "支付",
+        "06_fact_payment",
+        "支付ID",
+        "订单ID",
+        "支付编号",
+        "支付渠道",
+        "支付金额",
+        "支付时间",
+        "支付状态",
+        "交易号",
+        "分期数"
+      ]
+    },
+    {
+      "name": "07_fact_shipment",
+      "rows": 15,
+      "cols": 8,
+      "zh_desc": "物流/发货",
+      "keywords": [
+        "shipment",
+        "发货",
+        "07_fact_shipment",
+        "物流ID",
+        "订单ID",
+        "快递公司",
+        "运单号",
+        "发货时间",
+        "收货时间",
+        "物流状态",
+        "仓库"
+      ]
+    },
+    {
+      "name": "08_fact_refund",
+      "rows": 6,
+      "cols": 10,
+      "zh_desc": "退款/退货",
+      "keywords": [
+        "refund",
+        "退款",
+        "08_fact_refund",
+        "退款ID",
+        "订单ID",
+        "退款编号",
+        "退款类型",
+        "退款原因",
+        "退款金额",
+        "申请时间",
+        "完成时间",
+        "退款状态"
+      ]
+    },
+    {
+      "name": "09_fact_review",
+      "rows": 16,
+      "cols": 9,
+      "zh_desc": "评价/评论",
+      "keywords": [
+        "review",
+        "评价",
+        "09_fact_review",
+        "评价ID",
+        "订单ID",
+        "商品ID",
+        "客户ID",
+        "评分",
+        "内容",
+        "评价时间",
+        "是否有图",
+        "情感倾向"
+      ]
+    },
+    {
+      "name": "10_fact_order_status_log",
+      "rows": 43,
+      "cols": 6,
+      "zh_desc": "订单状态日志",
+      "keywords": [
+        "order",
+        "订单",
+        "status",
+        "状态",
+        "日志ID",
+        "订单ID",
+        "原状态",
+        "新状态",
+        "变更时间",
+        "操作人"
+      ]
+    }
+  ]
+}

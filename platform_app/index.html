@@ -1,0 +1,386 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent 调度平台</title><style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:#0f1117;color:#e6e8eb;height:100vh;display:flex;font-size:14px}
+.sidebar{width:230px;background:#171a21;border-right:1px solid #2a2f3a;display:flex;flex-direction:column;flex-shrink:0}
+.brand{padding:16px;font-weight:600;font-size:14px;border-bottom:1px solid #2a2f3a}
+.brand small{display:block;color:#6b7280;font-weight:400;font-size:11px;margin-top:3px}
+.userbox{padding:12px 16px;border-bottom:1px solid #2a2f3a}
+.userbox label{font-size:11px;color:#8b93a0;display:block;margin-bottom:6px}
+select{width:100%;background:#1b1f28;color:#e6e8eb;border:1px solid #2a2f3a;border-radius:6px;padding:7px;font-size:13px;font-family:inherit}
+.perm{margin-top:8px;font-size:11px;color:#6b7280;line-height:1.6}.perm b{color:#4f8cff}
+.nav{padding:10px 0}
+.nav a{display:block;padding:9px 16px;color:#c9d1d9;text-decoration:none;font-size:13px;cursor:pointer;border-left:3px solid transparent}
+.nav a:hover{background:#1e222b}.nav a.active{background:#1e222b;border-left-color:#4f8cff;color:#fff}.nav a.hide{display:none}
+#sessionlist{flex:1;overflow-y:auto;border-top:1px solid #2a2f3a}
+.sess{padding:9px 16px;cursor:pointer;border-left:3px solid transparent;font-size:12px}
+.sess:hover{background:#1e222b}.sess.active{background:#1e222b;border-left-color:#4f8cff}
+.sess .t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.main{flex:1;display:flex;flex-direction:column;min-width:0}
+.top{height:46px;border-bottom:1px solid #2a2f3a;display:flex;align-items:center;padding:0 18px;gap:12px;font-size:12px;color:#8b93a0;flex-shrink:0}
+.top b{color:#e6e8eb}
+.view{flex:1;overflow-y:auto;display:none}.view.on{display:flex;flex-direction:column}
+#chat{flex:1;overflow-y:auto;padding:20px 24px;display:flex;flex-direction:column;gap:14px}
+.msg{max-width:860px;line-height:1.65}
+.msg.user{align-self:flex-end;background:#2b5cff;padding:10px 14px;border-radius:12px 12px 2px 12px}
+.msg.assistant{align-self:flex-start;background:#1b1f28;padding:12px 16px;border-radius:12px 12px 12px 2px;border:1px solid #2a2f3a}
+.msg pre{background:#0d1017;padding:10px;border-radius:6px;overflow-x:auto;margin:8px 0;font-size:12px}
+.msg code{background:#0d1017;padding:1px 5px;border-radius:3px;font-size:12.5px}
+.meta{font-size:11px;color:#6b7280;margin-top:8px;display:flex;gap:10px;flex-wrap:wrap}
+.tag{background:#252b36;padding:1px 7px;border-radius:10px}
+.confirm{border:1px solid #b8860b;background:#2a2412;padding:12px;border-radius:8px;margin-top:10px}
+.confirm .warn{color:#f0b429;font-weight:600;margin-bottom:8px}
+.btn{padding:6px 14px;border-radius:6px;border:none;cursor:pointer;font-size:13px;font-family:inherit}
+.btn.ok{background:#2ea043;color:#fff;margin-right:8px}.btn.no{background:#3a3f4b;color:#e6e8eb}
+.btn.blue{background:#2b5cff;color:#fff}.btn:hover{opacity:.88}
+.composer{border-top:1px solid #2a2f3a;padding:12px 24px;display:flex;gap:10px;flex-shrink:0}
+#input{flex:1;background:#1b1f28;border:1px solid #2a2f3a;border-radius:8px;padding:10px 14px;color:#e6e8eb;font-size:14px;font-family:inherit;resize:none;height:44px}
+#input:focus{outline:none;border-color:#4f8cff}#send{padding:0 22px;border-radius:8px;height:44px}
+.empty{color:#6b7280;text-align:center;margin-top:60px;font-size:13px}
+.dash{padding:20px 24px;overflow-y:auto}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:20px}
+.card{background:#1b1f28;border:1px solid #2a2f3a;border-radius:10px;padding:14px}
+.card .k{font-size:11px;color:#8b93a0}.card .v{font-size:24px;font-weight:600;margin-top:6px}
+.card .s{font-size:11px;color:#6b7280;margin-top:4px}
+.panel{background:#1b1f28;border:1px solid #2a2f3a;border-radius:10px;padding:16px;margin-bottom:16px}
+.panel h3{font-size:13px;margin-bottom:12px;color:#c9d1d9;font-weight:600}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th{text-align:left;padding:8px 10px;color:#8b93a0;font-weight:500;border-bottom:1px solid #2a2f3a;font-size:11px}
+td{padding:8px 10px;border-bottom:1px solid #1e222b}tr:hover td{background:#1e222b}
+.bar{height:6px;background:#2a2f3a;border-radius:3px;overflow:hidden;margin-top:5px}
+.bar i{display:block;height:100%;background:#4f8cff}
+.pill{font-size:10px;padding:1px 7px;border-radius:8px;background:#252b36}
+.pill.ok{background:#12351f;color:#3fb950}.pill.bad{background:#3d1618;color:#f85149}
+</style></head><body>
+<div class="sidebar">
+<div class="brand">Agent 调度平台<small>主 LLM 调度 e2s / nl2s / dml</small></div>
+<div class="userbox"><label>当前身份</label><select id="userSel" onchange="switchUser()"></select>
+<div class="perm" id="permBox"></div></div>
+<div class="nav">
+<a id="nav-chat" class="active" onclick="show('chat')">对话</a>
+<a id="nav-dashboard" class="hide" onclick="show('dashboard')">数据看板</a>
+<a id="nav-audit" class="hide" onclick="show('audit')">写操作审计</a>
+<a id="nav-saved" class="hide" onclick="show('saved')">沉淀查询</a>
+<a id="nav-kb" class="hide" onclick="show('kb')">知识库缓存</a>
+<a id="nav-monitor" class="hide" onclick="show('monitor')">采集监控</a>
+</div>
+<div style="padding:8px 12px"><button class="btn blue" style="width:100%" onclick="newSession()">+ 新会话</button></div>
+<div id="sessionlist"></div></div>
+<div class="main"><div class="top"><b id="title">对话</b><span id="pluginInfo"></span></div>
+<div class="view on" id="view-chat"><div id="chat"><div class="empty">输入需求，主 LLM 会自动调度有权限的插件</div></div>
+<div class="composer"><textarea id="input" placeholder="例如：excel_import 库里每个城市有多少订单"></textarea>
+<button class="btn blue" id="send" onclick="send()">发送</button></div></div>
+<div class="view" id="view-dashboard"><div class="dash" id="dashBody">加载中…</div></div>
+<div class="view" id="view-audit"><div class="dash" id="auditBody">加载中…</div></div>
+<div class="view" id="view-saved"><div class="dash" id="savedBody">加载中…</div></div>
+<div class="view" id="view-kb"><div class="dash" id="kbBody">加载中…</div></div>
+<div class="view" id="view-monitor"><div class="dash" id="monitorBody">加载中…</div></div>
+</div>
+<script>
+let SID = localStorage.getItem("sid") || null;
+let UID = localStorage.getItem("uid") || "u_boss";
+let PERM = null; let BUSY = false;
+async function api(p,o){const r=await fetch(p,Object.assign({headers:{"Content-Type":"application/json"}},o||{}));return await r.json();}
+function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]));}
+function fmt(s){
+  let t=esc(s);
+  t=t.replace(/```([\s\S]*?)```/g,function(m,c){return "<pre>"+c+"</pre>";});
+  t=t.replace(/`([^`\n]+)`/g,"<code>$1</code>");
+  t=t.replace(/\*\*([^*]+)\*\*/g,"<b>$1</b>");
+  return t.replace(/\n/g,"<br>");
+}
+async function initUsers(){
+  const d=await api("/api/users");
+  const sel=document.getElementById("userSel");
+  sel.innerHTML=(d.users||[]).map(function(u){
+    return '<option value="'+u.id+'"'+(u.id===UID?" selected":"")+'>'+esc(u.name)+" · "+esc(u.dept)+"</option>";
+  }).join("");
+  await refreshPerm();
+}
+async function refreshPerm(){
+  const d=await api("/api/role?user="+encodeURIComponent(UID));
+  PERM=d.perm||{};
+  document.getElementById("permBox").innerHTML="角色：<b>"+esc(PERM.label)+"</b><br>插件："+((PERM.plugins||[]).join(" / "));
+  ["chat","dashboard","audit","saved","kb","monitor"].forEach(function(p){
+    const el=document.getElementById("nav-"+p);
+    if(el) el.classList.toggle("hide",(PERM.pages||[]).indexOf(p)<0);
+  });
+}
+function switchUser(){
+  UID=document.getElementById("userSel").value;
+  localStorage.setItem("uid",UID);
+  refreshPerm().then(function(){renderMessages([]);});
+  loadSessions();
+}
+async function loadHealth(){
+  const h=await api("/api/health");
+  document.getElementById("pluginInfo").textContent="全部插件: "+(h.plugins||[]).join(" / ");
+}
+async function loadSessions(){
+  const d=await api("/api/sessions");
+  const box=document.getElementById("sessionlist");
+  box.innerHTML=(d.sessions||[]).slice(0,30).map(function(s){
+    return '<div class="sess '+(s.id===SID?"active":"")+'" onclick="openSession(&quot;'+s.id+'&quot;)"><div class="t">'+esc(s.title||"新会话")+"</div></div>";
+  }).join("");
+}
+async function newSession(){
+  const d=await api("/api/sessions",{method:"POST",body:"{}"});
+  SID=d.session_id; localStorage.setItem("sid",SID);
+  await loadSessions(); renderMessages([]); show("chat");
+}
+async function openSession(id){
+  SID=id; localStorage.setItem("sid",id);
+  await loadSessions();
+  const d=await api("/api/sessions/"+id);
+  renderMessages(d.messages||[]); show("chat");
+}
+function renderMessages(msgs){
+  const box=document.getElementById("chat");
+  if(!msgs.length){box.innerHTML='<div class="empty">输入需求，主 LLM 会自动调度有权限的插件</div>';return;}
+  box.innerHTML=msgs.map(function(m){
+    const meta=m.meta||{};
+    let extra="";
+    if(meta.needs_confirm&&meta.pending_id){
+      const pv=meta.preview||{};
+      let lines="";
+      if(pv.would_affect!==undefined){lines='<div style="margin-top:8px">影响行数：<b>'+pv.would_affect+"</b>　表：<code>"+esc(pv.table||"")+"</code></div>";}
+      extra='<div class="confirm"><div class="warn">⚠ 写操作待确认</div>'+
+        "<div>插件：<code>"+esc(meta.plugin)+"</code>　参数：<code>"+esc(JSON.stringify(meta.params||{}))+"</code></div>"+lines+
+        '<div style="margin-top:10px"><button class="btn ok" onclick="confirmOp(&quot;'+meta.pending_id+'&quot;)">确认执行</button>'+
+        '<button class="btn no" onclick="cancelOp(&quot;'+meta.pending_id+'&quot;)">取消</button></div></div>';
+    }
+    if(meta.denied){extra='<div class="confirm" style="border-color:#f85149;background:#2d1416"><div class="warn" style="color:#f85149">⛔ 权限不足</div></div>';}
+    let ml="";
+    if(meta.plugin||meta.llm_hops){
+      ml='<div class="meta">'+(meta.plugin?'<span class="tag">'+esc(meta.plugin)+"</span>":"")+
+        (meta.llm_hops?'<span class="tag">'+meta.llm_hops+" 跳</span>":"")+
+        (meta.total_ms?'<span class="tag">'+meta.total_ms+"ms</span>":"")+
+        (meta.confirmed?'<span class="tag">已确认</span>":"")+"</div>";
+    }
+    return '<div class="msg '+(m.role==="user"?"user":"assistant")+'">'+fmt(m.content)+extra+ml+"</div>";
+  }).join("");
+  box.scrollTop=box.scrollHeight;
+}
+async function send(){
+  if(BUSY)return;
+  const inp=document.getElementById("input");
+  const text=inp.value.trim(); if(!text)return;
+  BUSY=true; inp.value="";
+  addLocal("user",text); addLocal("assistant","调度中…");
+  try{
+    const d=await api("/api/chat",{method:"POST",body:JSON.stringify({session_id:SID,text:text,user_id:UID})});
+    if(d.session_id){SID=d.session_id;localStorage.setItem("sid",SID);}
+    await loadSessions();
+    if(SID){const dd=await api("/api/sessions/"+SID);renderMessages(dd.messages||[]);}
+  }catch(e){addLocal("assistant","请求失败: "+e);}
+  BUSY=false;
+}
+function addLocal(role,text){
+  const box=document.getElementById("chat");
+  const e=box.querySelector(".empty"); if(e)e.remove();
+  const d=document.createElement("div"); d.className="msg "+role; d.innerHTML=fmt(text);
+  box.appendChild(d); box.scrollTop=box.scrollHeight;
+}
+async function confirmOp(pid){
+  await api("/api/confirm/"+pid,{method:"POST",body:"{}"});
+  if(SID){const dd=await api("/api/sessions/"+SID);renderMessages(dd.messages||[]);}
+}
+async function cancelOp(pid){
+  await api("/api/cancel/"+pid,{method:"POST",body:"{}"});
+  if(SID){const dd=await api("/api/sessions/"+SID);renderMessages(dd.messages||[]);}
+}
+function show(name){
+  ["chat","dashboard","audit","saved"].forEach(function(p){
+    document.getElementById("view-"+p).classList.toggle("on",p===name);
+    const n=document.getElementById("nav-"+p); if(n)n.classList.toggle("active",p===name);
+  });
+  const T={chat:"对话",dashboard:"数据看板",audit:"写操作审计",saved:"沉淀查询",kb:"知识库缓存",monitor:"采集监控"};
+  document.getElementById("title").textContent=T[name];
+  if(name==="dashboard")loadDashboard();
+  if(name==="audit")loadAudit();
+  if(name==="saved")loadSaved();
+  if(name==="kb")loadKB();
+  if(name==="monitor")loadMonitor();
+}
+async function loadDashboard(){
+  const s=await api("/api/stats/summary?days=30");
+  const qs=await api("/api/stats/questions?days=30");
+  const fs=await api("/api/stats/failures?days=30");
+  const ins=await api("/api/stats/intents?days=30");
+  let h="";
+  h+='<div class="cards">'+
+    '<div class="card"><div class="k">总调用</div><div class="v">'+(s.total||0)+'</div><div class="s">近 '+s.days+' 天</div></div>'+
+    '<div class="card"><div class="k">成功率</div><div class="v">'+(s.success_rate||0)+'%</div><div class="s">'+(s.ok||0)+' 成功</div></div>'+
+    '<div class="card"><div class="k">平均耗时</div><div class="v">'+((s.avg_ms||0)/1000).toFixed(1)+'s</div><div class="s">主 LLM 平均 '+(s.avg_hops||0)+' 跳</div></div>'+
+    '<div class="card"><div class="k">平均 prompt</div><div class="v">'+(s.avg_prompt||0)+'</div><div class="s">字符</div></div>'+
+  '</div>';
+  h+='<div class="panel"><h3>插件使用分布</h3><table><tr><th>插件</th><th>次数</th><th>成功</th><th>平均耗时</th></tr>';
+  (s.by_plugin||[]).forEach(function(p){
+    h+="<tr><td><code>"+esc(p.plugin)+"</code></td><td>"+p.n+"</td><td>"+(p.ok||0)+"</td><td>"+((p.avg_ms||0)/1000).toFixed(1)+"s</td></tr>";
+  });
+  h+="</table></div>";
+  h+='<div class="panel"><h3>各部门使用情况</h3><table><tr><th>部门</th><th>次数</th><th>成功</th></tr>';
+  (s.by_dept||[]).forEach(function(d){h+="<tr><td>"+esc(d.dept)+"</td><td>"+d.n+"</td><td>"+(d.ok||0)+"</td></tr>";});
+  h+="</table></div>";
+  h+='<div class="panel"><h3>高频问题 → 建议沉淀为固化查询</h3>';
+  if((qs.items||[]).length){
+    h+='<table><tr><th>问题</th><th>次数</th><th>成功</th><th>平均耗时</th><th></th></tr>';
+    (qs.items||[]).forEach(function(q){
+      const canSave=(q.n>=2);
+      const btn=canSave?'<button class="btn blue" onclick="saveQuery(this)" data-q="'+encodeURIComponent(q.question)+'">沉淀</button>':"—";
+      h+="<tr><td>"+esc(q.question).slice(0,60)+"</td><td>"+q.n+"</td><td>"+(q.ok||0)+"</td><td>"+((q.avg_ms||0)/1000).toFixed(1)+"s</td><td>"+btn+"</td></tr>";
+    });
+    h+="</table>";
+  } else { h+='<div class="empty" style="margin:10px 0">还没有足够数据（多问几个问题再看）</div>'; }
+  h+="</div>";
+  h+='<div class="panel"><h3>失败原因 → 直接指向该改哪里</h3>';
+  if((fs.items||[]).length){
+    h+='<table><tr><th>错误码</th><th>插件</th><th>次数</th><th>含义</th></tr>';
+    const mean={SQL_FAILED:"SQL 执行报错",NO_SCHEMA_FOUND:"检索不到相关表",
+      BAD_PARAMS:"参数不合法",AFFECTED_MISMATCH:"乐观锁拦截（被并发改过）",
+      PERMISSION_DENIED:"权限不足",TASK_FORBIDDEN:"角色不能做该写操作",
+      FILE_NOT_FOUND:"文件不存在",UNSUPPORTED_FORMAT:"格式不支持",
+      SQL_UNSAFE:"SQL 未通过安全校验",TIMEOUT:"超时"};
+    (fs.items||[]).forEach(function(f){
+      h+="<tr><td><span class=\"pill bad\">"+esc(f.error_code||"?")+"</span></td><td>"+esc(f.plugin)+"</td><td>"+f.n+"</td><td>"+esc(mean[f.error_code]||"")+"</td></tr>";
+    });
+    h+="</table>";
+  } else { h+='<div class="empty" style="margin:10px 0">近 30 天没有失败记录</div>'; }
+  h+="</div>";
+  h+='<div class="panel"><h3>意图热点</h3><table><tr><th>类型</th><th>次数</th><th>占比</th></tr>';
+  var tot=0; (ins.items||[]).forEach(function(i){tot+=i.n;}); if(!tot)tot=1;
+  (ins.items||[]).forEach(function(i){
+    h+="<tr><td>"+esc(i.intent)+"</td><td>"+i.n+'</td><td><div class="bar"><i style="width:'+Math.round(i.n*100/tot)+'%"></i></div></td></tr>';
+  });
+  h+="</table></div>";
+  document.getElementById("dashBody").innerHTML=h;
+}
+async function saveQuery(btn){
+  const question=decodeURIComponent(btn.getAttribute("data-q"));
+  const title=prompt("给这条查询起个名字：",question.slice(0,20));
+  if(!title)return;
+  await api("/api/saved",{method:"POST",body:JSON.stringify({title:title,question:question,db:"excel_import",user_id:UID})});
+  alert("已沉淀。后续可把它做成固化模板（dml），查询更快更稳。");
+  loadDashboard();
+}
+async function loadAudit(){
+  const d=await api("/api/audit/writes");
+  let h='<div class="panel"><h3>写操作审计（近 60 天，倒序）</h3>';
+  if((d.items||[]).length){
+    h+='<table><tr><th>时间</th><th>动作</th><th>插件</th><th>结果</th><th>详情</th></tr>';
+    (d.items||[]).forEach(function(a){
+      const t=new Date(a.created_at*1000).toLocaleString("zh-CN");
+      const pill=a.ok?'<span class="pill ok">成功</span>':'<span class="pill bad">失败</span>';
+      h+="<tr><td>"+t+"</td><td>"+esc(a.action)+"</td><td><code>"+esc(a.plugin)+"</code></td><td>"+pill+'</td><td style="max-width:420px;word-break:break-all;font-size:11px">'+esc((a.detail||"").slice(0,180))+"</td></tr>";
+    });
+    h+="</table>";
+  } else { h+='<div class="empty" style="margin:10px 0">暂无写操作记录</div>'; }
+  h+="</div>";
+  document.getElementById("auditBody").innerHTML=h;
+}
+async function loadSaved(){
+  const d=await api("/api/saved");
+  let h='<div class="panel"><h3>已沉淀查询</h3>';
+  if((d.items||[]).length){
+    h+='<table><tr><th>标题</th><th>原问题</th><th>创建时间</th><th></th></tr>';
+    (d.items||[]).forEach(function(q){
+      h+="<tr><td>"+esc(q.title)+"</td><td>"+esc((q.question||"").slice(0,50))+"</td><td>"+new Date(q.created_at*1000).toLocaleString("zh-CN")+'</td><td><button class="btn no" onclick="delSaved('+q.id+')">删除</button></td></tr>';
+    });
+    h+="</table>";
+  } else { h+='<div class="empty" style="margin:10px 0">还没有沉淀的查询。去数据看板找高频问题</div>'; }
+  h+="</div>";
+  document.getElementById("savedBody").innerHTML=h;
+}
+async function delSaved(id){await fetch("/api/saved/"+id,{method:"DELETE"});loadSaved();}
+document.getElementById("input").addEventListener("keydown",function(e){
+  if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send();}
+});
+async function loadKB(){
+  const st=await api("/api/kb/stats?days=30");
+  const ps=await api("/api/kb/patterns");
+  const cd=await api("/api/kb/candidates?days=30");
+  let h="";
+  h+='<div class="cards">'+
+    '<div class="card"><div class="k">缓存命中</div><div class="v">'+(st.hits||0)+'</div><div class="s">近 '+st.days+' 天</div></div>'+
+    '<div class="card"><div class="k">累计省时</div><div class="v">'+((st.saved_ms||0)/1000).toFixed(0)+'s</div><div class="s">省下等 LLM 的时间</div></div>'+
+    '<div class="card"><div class="k">知识库条目</div><div class="v">'+(st.patterns||0)+'</div><div class="s">失效 '+(st.stale||0)+' 条</div></div>'+
+    '<div class="card"><div class="k">命中成功</div><div class="v">'+(st.ok_hits||0)+'</div><div class="s">执行成功的次数</div></div>'+
+  '</div>';
+  h+='<div class="panel"><h3>高频候选 → 一键沉淀</h3><div style="font-size:11px;color:#8b7280;margin-bottom:10px">规则：只读问题、出现 ≥2 次、且当前缓存命中不了</div>';
+  if((cd.items||[]).length){
+    h+='<table><tr><th>问题</th><th>次数</th><th>平均耗时</th><th>建议</th><th></th></tr>';
+    (cd.items||[]).forEach(function(c){
+      h+="<tr><td>"+esc(c.question).slice(0,52)+"</td><td>"+c.count+"</td><td>"+((c.avg_ms||0)/1000).toFixed(1)+"s</td><td style=\"font-size:11px;color:#8b93a0\">"+esc(c.suggest)+"</td>"+
+        '<td><button class="btn blue" onclick="promote(this)" data-q="'+encodeURIComponent(c.question)+'">沉淀</button></td></tr>';
+    });
+    h+="</table>";
+  } else { h+='<div class="empty" style="margin:10px 0">暂无候选（多问几次再看）</div>'; }
+  h+="</div>";
+  h+='<div class="panel"><h3>知识库（沉淀的查询模式）</h3>';
+  if((ps.items||[]).length){
+    h+='<table><tr><th>问题</th><th>命中</th><th>成功</th><th>失效</th><th>状态</th><th>表</th><th></th></tr>';
+    (ps.items||[]).forEach(function(p){
+      const stt=p.stale?'<span class="pill bad">已失效</span>':(p.verified?'<span class="pill ok">已确认</span>':'<span class="pill">自动采集</span>');
+      h+="<tr><td>"+esc(p.question).slice(0,44)+"</td><td>"+p.hit_count+"</td><td>"+p.success_count+"</td><td>"+p.fail_count+"</td><td>"+stt+"</td><td style=\"font-size:11px\">"+esc(p.tables||"")+"</td>"+
+        '<td><button class="btn no" onclick="delPattern('+p.id+')">删</button></td></tr>';
+    });
+    h+="</table>";
+  } else { h+='<div class="empty" style="margin:10px 0">知识库为空。执行几次查询会自动采集</div>'; }
+  h+="</div>";
+  document.getElementById("kbBody").innerHTML=h;
+}
+async function promote(btn){
+  const q=decodeURIComponent(btn.getAttribute("data-q"));
+  const r=await api("/api/kb/promote",{method:"POST",body:JSON.stringify({question:q,db:"excel_import",user_id:UID})});
+  if(r.ok){alert("已沉淀到知识库。下次同样问题会直接命中，约省 7 秒。");loadKB();}
+  else{alert("沉淀失败："+(r.error||"未知"));}
+}
+async function delPattern(id){
+  await fetch("/api/kb/patterns/"+id,{method:"DELETE"});
+  loadKB();
+}
+async function loadMonitor(){
+  const h=await api("/api/kb/harvest?days=7");
+  let hh="";
+  const healthy=h.healthy;
+  hh+='<div class="cards">'+
+    '<div class="card"><div class="k">采集成功率</div><div class="v" style="color:'+(healthy?"#3fb950":"#f85149")+'">'+h.success_rate+'%</div>'+
+      '<div class="s">'+(healthy?"正常":"⚠ 有失败")+'</div></div>'+
+    '<div class="card"><div class="k">成功</div><div class="v">'+h.ok+'</div><div class="s">应采集 '+h.should_harvest+' 次</div></div>'+
+    '<div class="card"><div class="k">失败</div><div class="v" style="color:'+(h.fail>0?"#f85149":"inherit")+'">'+h.fail+'</div><div class="s">需要排查</div></div>'+
+    '<div class="card"><div class="k">跳过</div><div class="v">'+h.skip+'</div><div class="s">正常，不算失败</div></div>'+
+  '</div>';
+  hh+='<div class="panel"><h3>按原因分布</h3>';
+  if((h.by_reason||[]).length){
+    hh+='<table><tr><th>状态</th><th>原因</th><th>次数</th><th>含义</th></tr>';
+    const mean={not_nl2s:"不是 nl2s，本来就不采集",exec_failed:"查询本身失败",
+      no_sql:"插件没返回 sql 字段",no_db:"没有 db 参数",
+      placeholder:"拿到简报占位符（<str>）← 说明传错了 envelope",
+      not_select:"sql 不含 SELECT",guard_failed:"没过安全校验",
+      exception:"采集过程抛异常",stored:"成功入库"};
+    (h.by_reason||[]).forEach(function(r){
+      const cls=r.status==="ok"?"ok":(r.status==="fail"?"bad":"");
+      hh+="<tr><td><span class=\"pill "+cls+"\">"+esc(r.status)+"</span></td><td><code>"+esc(r.reason)+"</code></td><td>"+r.n+"</td><td style=\"font-size:11px;color:#8b93a0\">"+esc(mean[r.reason]||"")+"</td></tr>";
+    });
+    hh+="</table>";
+  } else { hh+='<div class="empty" style="margin:10px 0">还没有采集记录</div>'; }
+  hh+="</div>";
+  hh+='<div class="panel"><h3>最近失败（最近 10 条）</h3>';
+  if((h.recent_failures||[]).length){
+    hh+='<table><tr><th>时间</th><th>问题</th><th>原因</th><th>详情</th></tr>';
+    (h.recent_failures||[]).forEach(function(f){
+      const t=new Date(f.created_at*1000).toLocaleString("zh-CN");
+      hh+="<tr><td>"+t+"</td><td>"+esc((f.question||"").slice(0,30))+"</td><td><code>"+esc(f.reason)+"</code></td><td style=\"font-size:11px\">"+esc((f.detail||"").slice(0,60))+"</td></tr>";
+    });
+    hh+="</table>";
+  } else { hh+='<div class="empty" style="margin:10px 0">近 7 天没有采集失败</div>'; }
+  hh+="</div>";
+  document.getElementById("monitorBody").innerHTML=hh;
+}
+(async function(){
+  await loadHealth();
+  await initUsers();
+  await loadSessions();
+  if(SID)openSession(SID);
+})();
+</script></body></html>

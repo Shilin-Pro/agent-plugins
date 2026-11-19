@@ -1,0 +1,60 @@
+# -*- coding: utf-8 -*-
+"""返回信封：两个插件必须一致的成功/失败结构。"""
+import time
+
+ERRORS = {
+    "BAD_PARAMS": "参数缺失或类型不对",
+    "FILE_NOT_FOUND": "文件不存在",
+    "UNSUPPORTED_FORMAT": "不支持的文件格式",
+    "PARSE_FAILED": "解析不出表头或没有有效行",
+    "DB_UNAVAILABLE": "连不上数据库",
+    "TABLE_NOT_FOUND": "表不存在",
+    "SQL_UNSAFE": "生成的不是单条 SELECT",
+    "SQL_FAILED": "SQL 执行报错",
+    "NO_SCHEMA_FOUND": "检索不到相关表",
+    "TIMEOUT": "执行超时",
+    # 写操作相关（dml 用）
+    "TEMPLATE_UNSAFE": "模板 SQL 不合格，拒绝执行",
+    "AFFECTED_MISMATCH": "影响行数与预期不符，已回滚",
+    "CONFIRM_REQUIRED": "该操作需要人工确认",
+    "INTERNAL": "内部错误",
+}
+
+
+def ok(data, plugin="", version="1.0.0", elapsed_ms=0, **meta):
+    m = {"elapsed_ms": elapsed_ms, "plugin": plugin, "version": version}
+    m.update(meta)
+    return {"ok": True, "data": data, "meta": m}
+
+
+def fail(code, message, hint="", plugin="", version="1.0.0", elapsed_ms=0, **meta):
+    """生成失败信封。
+
+    未注册的错误码**保留原值**，只在内置说明里标成未知。
+    之前这里是 `code = "INTERNAL"` 静默改写，导致 dml 的 AFFECTED_MISMATCH
+    被吞成 INTERNAL，前端和调用方完全看不出真实原因（实测踩过）。
+    错误码是接口契约的一部分，不能被无声替换。
+    """
+    code = str(code or "INTERNAL")
+    default_hint = ERRORS.get(code)
+    if default_hint is None:
+        default_hint = "未登记的错误码（%s）" % code
+    m = {"elapsed_ms": elapsed_ms, "plugin": plugin, "version": version}
+    m.update(meta)
+    return {"ok": False,
+            "error": {"code": code, "message": str(message),
+                      "hint": hint or default_hint},
+            "meta": m}
+
+
+class timed(object):
+    """with timed() as t: ... ; t.ms 取耗时（毫秒）。"""
+
+    def __enter__(self):
+        self._t0 = time.time()
+        self.ms = 0
+        return self
+
+    def __exit__(self, *exc):
+        self.ms = int((time.time() - self._t0) * 1000)
+        return False

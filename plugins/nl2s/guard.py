@@ -1,0 +1,173 @@
+# -*- coding: utf-8 -*-
+"""阶段 c：SQL 安全校验（安全红线，contract 第 9 节）。
+
+只允许**单条 SELECT**（或 WITH ... SELECT）；禁多语句；
+禁 INTO OUTFILE / INTO DUMPFILE / LOAD_FILE / LOAD DATA / SLEEP / BENCHMARK
+以及一切写操作/DDL/系统库关键字；自动补 LIMIT（缺省 max_rows，上限 max_rows）。
+返回 (sql, 错误码 or None)。错误码取自 contract 错误码总表：SQL_UNSAFE。
+"""
+import re
+
+DEFAULT_MAX_ROWS = 100
+
+_FORBIDDEN = [
+    (r"\bINTO\s+OUTFILE\b", "INTO OUTFILE"),
+    (r"\bINTO\s+DUMPFILE\b", "INTO DUMPFILE"),
+    (r"\bLOAD_FILE\b", "LOAD_FILE"),
+    (r"\bLOAD\s+DATA\b", "LOAD DATA"),
+    (r"\bSLEEP\s*\(", "SLEEP()"),
+    (r"\bBENCHMARK\s*\(", "BENCHMARK()"),
+    (r"\bUPDATE\b", "UPDATE"),
+    (r"\bDELETE\b", "DELETE"),
+    (r"\bINSERT\b", "INSERT"),
+    (r"\bREPLACE\s+INTO\b", "REPLACE INTO"),
+    (r"\bDROP\b", "DROP"),
+    (r"\bALTER\b", "ALTER"),
+    (r"\bTRUNCATE\b", "TRUNCATE"),
+    (r"\bCREATE\b", "CREATE"),
+    (r"\bRENAME\b", "RENAME"),
+    (r"\bGRANT\b", "GRANT"),
+    (r"\bREVOKE\b", "REVOKE"),
+    (r"\bCALL\b", "CALL"),
+    (r"\bEXECUTE\b", "EXECUTE"),
+    (r"\bPREPARE\b", "PREPARE"),
+    (r"\bHANDLER\b", "HANDLER"),
+    (r"\bLOCK\s+TABLES\b", "LOCK TABLES"),
+    (r"\bSET\s+@", "SET @变量"),
+    (r"\bINTO\s+@", "INTO @变量"),
+    (r"\bMYSQL\s*\.", "mysql 系统库"),
+    (r"\bPERFORMANCE_SCHEMA\b", "performance_schema"),
+    (r"\bINFORMATION_SCHEMA\b", "information_schema"),
+    (r"\bSYS\s*\.", "sys 系统库"),
+]
+
+_HEAD_OK = ("SELECT", "WITH")
+# 三种写法都支持：LIMIT n / LIMIT n, m（m 是行数）/ LIMIT n OFFSET k（n 是行数）
+_LIMIT_RE = re.compile(
+    r"\bLIMIT\s+(\d+)(?:\s*,\s*(\d+)|\s+OFFSET\s+(\d+))?\s*$", re.I)
+_LIMIT_SUB_RE = re.compile(
+    r"\bLIMIT\s+\d+(?:\s*,\s*\d+|\s+OFFSET\s+\d+)?\s*$", re.I)
+
+
+def strip_fences(text):
+    """去掉模型爱加的 `sql 代码块包裹（` = 反引号）。"""
+    s = (text or "").strip()
+    if s.startswith("```"):
+        s = s[3:]
+        nl = s.find("\n")
+        if nl >= 0:
+            head = s[:nl].strip()
+            if head == "" or head.lower() in ("sql", "mysql"):
+                s = s[nl + 1:]
+    s = s.rstrip()
+    if s.endswith("```"):
+        s = s[:-3]
+    return s.strip()
+
+
+def _scan(sql, literal_style):
+    """扫一遍 SQL：literal_style=blank 时字面量与反引号都置空；=ident 保留标识符。"""
+    out = []
+    i, n = 0, len(sql)
+    while i < n:
+        c = sql[i]
+        if c in ("'", '"'):
+            q = c
+            i += 1
+            while i < n:
+                if sql[i] == "\\":
+                    i += 2
+                    continue
+                if sql[i] == q:
+                    i += 1
+                    break
+                i += 1
+            out.append("'X'")
+            continue
+        if c == "`":
+            j = sql.find("`", i + 1)
+            if j < 0:
+                break
+            inner = sql[i + 1:j]
+            i = j + 1
+            out.append(" " if literal_style == "blank" else "`" + inner + "`")
+            continue
+        if c == "-" and sql[i:i + 2] == "--":
+            while i < n and sql[i] != "\n":
+                i += 1
+            out.append(" ")
+            continue
+        if c == "#":
+            while i < n and sql[i] != "\n":
+                i += 1
+            out.append(" ")
+            continue
+        if c == "/" and sql[i:i + 2] == "/*":
+            j = sql.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            out.append(" ")
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _head_word(text):
+    s = text.lstrip()
+    while s and s[0] in "( \t\r\n`":
+        s = s[1:]
+    m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", s)
+    return m.group(0).upper() if m else ""
+
+
+def guard_sql(sql, max_rows=DEFAULT_MAX_ROWS):
+    """校验并归一化 SQL。返回 (sql, error_code or None)。"""
+    try:
+        max_rows = int(max_rows)
+    except (TypeError, ValueError):
+        max_rows = DEFAULT_MAX_ROWS
+    if max_rows <= 0:
+        max_rows = DEFAULT_MAX_ROWS
+    max_rows = min(max_rows, 1000)
+
+    s = strip_fences(sql)
+    if not s:
+        return "", "SQL_UNSAFE"
+
+    core = s.rstrip()
+    while core.endswith(";"):
+        core = core[:-1].rstrip()
+    if not core:
+        return s, "SQL_UNSAFE"
+
+    # 1) 多语句：去掉字面量/注释后仍有 ';' 就是多条
+    probe = _scan(core, "ident")
+    if ";" in probe:
+        return s, "SQL_UNSAFE"
+
+    # 2) 必须以 SELECT / WITH 开头
+    if _head_word(probe) not in _HEAD_OK:
+        return s, "SQL_UNSAFE"
+
+    # 3) 关键字黑名单（字面量已置空，中文取值不会误伤）
+    bare = _scan(core, "blank").upper()
+    for pat, _label in _FORBIDDEN:
+        if re.search(pat, bare):
+            return s, "SQL_UNSAFE"
+
+    # 4) 补 / 收紧 LIMIT
+    m = _LIMIT_RE.search(probe.rstrip())
+    if m:
+        if m.group(2) is not None:      # LIMIT offset, count —— 行数是第 2 个数
+            n = int(m.group(2))
+        else:                            # LIMIT n / LIMIT n OFFSET k —— 行数是第 1 个数
+            n = int(m.group(1))
+        if n > max_rows:
+            if _LIMIT_SUB_RE.search(core.rstrip()):
+                core = _LIMIT_SUB_RE.sub("LIMIT %d" % max_rows, core, count=1)
+            else:
+                core = core + " LIMIT %d" % max_rows
+    else:
+        core = core + " LIMIT %d" % max_rows
+
+    return core, None

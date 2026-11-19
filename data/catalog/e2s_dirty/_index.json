@@ -1,0 +1,16 @@
+{
+  "db": "e2s_dirty",
+  "tables": [
+    {
+      "name": "case1_标题与空格",
+      "rows": 30,
+      "cols": 8,
+      "zh_desc": "case1/标题与空格",
+      "keywords": [
+        "case1",
+        "标题与空格",
+        "case1_标题与空格"
+      ]
+    }
+  ]
+}
