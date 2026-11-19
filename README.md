@@ -59,6 +59,30 @@ cd E:\dify实战\agent-plugins
 '{"db":"excel_import","question":"每个城市的订单数"}' | & $PY -m plugins.nl2s.cli run --stdin
 ```
 
+## 配置（换机器只看这一节）
+
+代码里**没有绝对路径**，全部按 `__file__` 推导；需要改的用环境变量覆盖。
+`.env.example` 可复制成 `.env`（已被 gitignore）。
+
+| 变量 | 作用 | 默认 |
+|---|---|---|
+| `EXCEL2MYSQL_DIR` | excel2mysql 核心目录 | `agent-plugins` 的同级目录 |
+| `CATALOG_DIR` | catalog 根目录 | `agent-plugins/data/catalog` |
+| `AGENT_ROOT` | 插件包根（只在测试里用） | 按 `__file__` 推导 |
+| `NL2S_DB_USER` / `NL2S_DB_PASSWORD` | 查数用的**只读**账号 | 回退到 `MYSQL_*`（仅本地演示） |
+| `PLATFORM_DEFAULT_PASSWORD` | 平台首次建库的演示口令 | `demo1234` |
+| `PLATFORM_PORT` | 平台端口 | `8800` |
+
+**查数必须走只读账号。** 建账号的最小授权：
+
+```sql
+CREATE USER 'bi_ro'@'127.0.0.1' IDENTIFIED BY '<强口令>';
+GRANT SELECT ON excel_import.* TO 'bi_ro'@'127.0.0.1';
+```
+
+`nl2s` 会用这个账号连库，`dml`（写模板）和 `e2s`（建表灌数）仍用 `MYSQL_*` 的账号。
+只读是数据库层保证的，不是靠 SQL 关键字黑名单。
+
 ## 实测结果
 
 ### 端到端（真实 LLM + 真实 MySQL）
