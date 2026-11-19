@@ -93,7 +93,9 @@ CREATE TABLE IF NOT EXISTS query_pattern (
   creator TEXT,
   created_at REAL NOT NULL,
   last_used REAL,
-  sql_fp TEXT
+  sql_fp TEXT,
+  data_version TEXT,              -- catalog 版本：重新导入后旧模式自动失效
+  scope TEXT                      -- 角色范围：避免跨角色复用别人沉淀的 SQL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_qp ON query_pattern(question_norm, db);
 -- 注意：idx_qp_fp 不能放这里。
@@ -155,7 +157,9 @@ def _migrate(conn):
                                   ("role", "TEXT"), ("error_code", "TEXT")]),
                        ("sessions", [("user_id", "TEXT")]),
                        ("users", [("password_hash", "TEXT")]),
-                       ("query_pattern", [("sql_fp", "TEXT")])):
+                       ("query_pattern", [("sql_fp", "TEXT"),
+                                          ("data_version", "TEXT"),
+                                          ("scope", "TEXT")])):
         have = cols(table)
         for name, typ in add:
             if name not in have:
@@ -466,22 +470,47 @@ class Store(object):
             c.execute("DELETE FROM saved_query WHERE id=?", (qid,))
     # ---------- 查询知识库 ----------
     def add_query_pattern(self, question, question_norm, db, sql_text,
-                          tables, plugin, verified, creator, sql_fp=""):
+                          tables, plugin, verified, creator, sql_fp="",
+                          data_version="", scope=""):
+        """写入沉淀。同一 (question_norm, db) 已存在时**更新**而不是丢弃。
+
+        为什么必须更新：重新导入数据后 catalog 版本变了，旧模式的 SQL 可能
+        引用已删除的列。只跳过会让缓存永远停在旧版本；更新则让它跟着数据走。
+        """
         with self._lock, self._conn() as c:
             try:
                 cur = c.execute(
                     "INSERT INTO query_pattern (question,question_norm,db,sql_text,"
-                    " tables,plugin,verified,creator,created_at,last_used,sql_fp)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    " tables,plugin,verified,creator,created_at,last_used,sql_fp,"
+                    " data_version,scope)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (question, question_norm, db, sql_text,
                      json.dumps(tables or [], ensure_ascii=False),
                      plugin, 1 if verified else 0, creator, time.time(),
-                     time.time(), sql_fp))
+                     time.time(), sql_fp, data_version, scope))
                 return cur.lastrowid
             except sqlite3.IntegrityError:
-                return None
+                row = c.execute(
+                    "SELECT id,data_version,scope,sql_fp FROM query_pattern "
+                    "WHERE question_norm=? AND db=?", (question_norm, db)).fetchone()
+                if not row:
+                    return None
+                # 完全没变：算重复，返回 None（监控里记为 duplicate，不刷"成功"）
+                if ((row["data_version"] or "") == (data_version or "")
+                        and (row["scope"] or "") == (scope or "")
+                        and (row["sql_fp"] or "") == (sql_fp or "")):
+                    return None
+                c.execute(
+                    "UPDATE query_pattern SET question=?,sql_text=?,tables=?,plugin=?,"
+                    " verified=?,creator=?,last_used=?,sql_fp=?,data_version=?,scope=?,"
+                    " stale=0 WHERE id=?",
+                    (question, sql_text, json.dumps(tables or [], ensure_ascii=False),
+                     plugin, 1 if verified else 0, creator, time.time(), sql_fp,
+                     data_version, scope, row["id"]))
+                return row["id"]
 
-    def list_query_patterns(self, db=None, include_stale=False, limit=500):
+    def list_query_patterns(self, db=None, include_stale=False, limit=500,
+                            scope=None):
         sql = "SELECT * FROM query_pattern WHERE 1=1"
         args = []
         if db:
@@ -489,6 +518,9 @@ class Store(object):
             args.append(db)
         if not include_stale:
             sql += " AND stale=0"
+        if scope is not None:
+            sql += " AND scope=?"
+            args.append(scope)
         sql += " ORDER BY hit_count DESC, id DESC LIMIT ?"
         args.append(limit)
         with self._conn() as c:

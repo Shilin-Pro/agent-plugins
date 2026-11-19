@@ -140,7 +140,8 @@ def _try_cache(sid, text, db_hint, user, t0):
     if not text:
         return None
     try:
-        pat, how = CACHE.lookup(text, db_hint)
+        pat, how = CACHE.lookup(text, db_hint, scope=(user or {}).get("role"),
+                                catalog_dir=opaths.CATALOG_DIR)
     except Exception:  # noqa: BLE001  缓存不能影响主流程
         return None
     if not pat:
@@ -530,7 +531,9 @@ def _harvest_if_good(plugin, params, question, env, user, sid=None):
 
     try:
         pid = CACHE.harvest(question, db, checked, plugin="nl2s", verified=False,
-                            creator=(user or {}).get("id") or "")
+                            creator=(user or {}).get("id") or "",
+                            data_version=qcache.data_version(opaths.CATALOG_DIR, db),
+                            scope=(user or {}).get("role") or "")
     except Exception as e:  # noqa: BLE001
         return done("fail", "exception", "%s: %s" % (type(e).__name__, e))
 
@@ -908,7 +911,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_json(
                         {"ok": False, "error": "找不到对应的 SQL，请先执行一次"}, 400)
                 pid = CACHE.harvest(q, db, sql_text, verified=True,
-                                    creator=user.get("id") or "")
+                                    creator=user.get("id") or "",
+                                    data_version=qcache.data_version(opaths.CATALOG_DIR, db),
+                                    scope=user.get("role") or "")
                 return self._send_json({"ok": True, "pattern_id": pid})
             if path == "/api/saved":
                 qid = STORE.add_saved_query(

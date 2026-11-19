@@ -39,6 +39,7 @@
 所以宁可漏，不可错。
 """
 import hashlib
+import os
 import re
 
 # ---------------------------------------------------------------- 归一化
@@ -250,6 +251,23 @@ def _tables_of(sql):
 
 # ---------------------------------------------------------------- 缓存
 
+def data_version(catalog_dir, db):
+    """catalog 版本 = _index.json 的 (mtime, size)。
+
+    为什么用它：e2s 重新导入会重写 catalog，mtime 必然变化；平台和插件是两个
+    进程，用文件指纹比让 e2s 反过来写平台库简单得多，也不引入耦合。
+    版本变了旧模式就不再命中，让问题重新走一次 LLM 并按新结构沉淀。
+    """
+    if not catalog_dir or not db:
+        return ""
+    p = os.path.join(catalog_dir, db, "_index.json")
+    try:
+        st = os.stat(p)
+        return "%d-%d" % (int(st.st_mtime), st.st_size)
+    except OSError:
+        return ""
+
+
 class QueryCache(object):
     """基于 query_pattern 表的查询缓存。三层匹配，零模糊。"""
 
@@ -257,7 +275,7 @@ class QueryCache(object):
         self.store = store
 
     # ---------- 查 ----------
-    def lookup(self, question, db):
+    def lookup(self, question, db, scope=None, catalog_dir=None):
         """返回 (pattern_row, matched_by)。只做零误判的匹配。
 
         matched_by 取值：
@@ -265,12 +283,19 @@ class QueryCache(object):
           "syn"     —— 第2层：同义归一后完全相同
           "exact"   —— 第2层：原始归一后完全相同
         不命中返回 (None, None)。
+
+        scope / catalog_dir 给定时：只认同角色、同数据版本的模式。
+        升级后老数据 scope 为空，会被当成不命中——缓存自己会重建，安全优先。
         """
         norm = normalize(question)
         if not norm:
             return None, None
         nsyn = normalize_syn(question)
-        rows = self.store.list_query_patterns(db, include_stale=False)
+        rows = self.store.list_query_patterns(db, include_stale=False, scope=scope)
+        if catalog_dir:
+            rows = [r for r in rows
+                    if (r.get("data_version") or "")
+                    == data_version(catalog_dir, r.get("db"))]
         if not rows:
             return None, None
 
@@ -317,28 +342,34 @@ class QueryCache(object):
 
     # ---------- 沉淀 ----------
     def harvest(self, question, db, sql_text, plugin="nl2s", verified=False,
-                creator=""):
+                creator="", data_version="", scope=""):
         """把一次成功的查询存进知识库。返回 pattern_id（已存在则返回原 id）。
 
         去重规则（按可靠度）：
           1. 同 db + 同 SQL 指纹  -> 已存在，复用（不同问法查同一件事）
           2. 同 db + 同归一问题    -> 已存在，复用
+        版本或角色变了不算重复：交给 add_query_pattern 走更新，让 SQL 跟上数据。
         """
         norm = normalize(question)
         if not norm or not sql_text:
             return None
         fp = sql_fingerprint(sql_text)
 
+        def same_ctx(row):
+            return ((row.get("data_version") or "") == (data_version or "")
+                    and (row.get("scope") or "") == (scope or ""))
+
         # 1 同 SQL 指纹：不同问法查同一件事，合并（不产生重复条目）
         existing, _how = self.lookup_by_sql(sql_text, db)
-        if existing:
+        if existing and same_ctx(existing):
             return existing.get("id")
 
         # 2 同归一问题
         existing = self.store.get_pattern_by_norm(norm, db)
-        if existing:
+        if existing and same_ctx(existing):
             return existing.get("id")
 
         return self.store.add_query_pattern(
             question, norm, db, sql_text, _tables_of(sql_text),
-            plugin, verified, creator, fp)
+            plugin, verified, creator, fp,
+            data_version=data_version, scope=scope)
