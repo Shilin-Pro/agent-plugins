@@ -12,6 +12,7 @@ import decimal
 import json
 import os
 import sys
+import threading
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _AGENT_ROOT = os.path.dirname(os.path.dirname(_HERE))       # agent-plugins/
@@ -109,9 +110,39 @@ def mysql_url(db):
         quote_plus(user), quote_plus(pwd), host, port, db)
 
 
+_ENGINES = {}
+_ENGINE_LOCK = threading.Lock()
+
+
 def get_engine(db):
-    from sqlalchemy import create_engine
-    return create_engine(mysql_url(db), pool_pre_ping=True, pool_recycle=300)
+    """进程级 engine 缓存。
+
+    改之前每次查询都 create_engine()，连接池等于没有：实测首次建连 ~600ms，
+    第二次还要重来。常驻进程里缓存 engine 后，第二次起只花 ~40ms。
+    子进程模式下每个进程各有一份池，也不会更差。
+    """
+    eng = _ENGINES.get(db)
+    if eng is not None:
+        return eng
+    with _ENGINE_LOCK:
+        eng = _ENGINES.get(db)
+        if eng is None:
+            from sqlalchemy import create_engine
+            eng = create_engine(mysql_url(db), pool_pre_ping=True,
+                                pool_recycle=300, pool_size=5, max_overflow=5)
+            _ENGINES[db] = eng
+    return eng
+
+
+def dispose_all():
+    """测试/重启用：关掉所有连接池。"""
+    with _ENGINE_LOCK:
+        for eng in _ENGINES.values():
+            try:
+                eng.dispose()
+            except Exception:  # noqa: BLE001
+                pass
+        _ENGINES.clear()
 
 
 def json_safe(v):

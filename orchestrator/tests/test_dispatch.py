@@ -103,6 +103,14 @@ class TestDispatch(unittest.TestCase):
         self.assertEqual(info["source"], "dry_run")
         self.assertIn("plugins.fakesql.cli", info["cmd"])
 
+    def test_inproc_without_plugin_py(self):
+        """没有 plugin.py 的插件不能进程内跑，必须给信封而不是抛异常。"""
+        env, info = dispatch.run(_open("fakesql"), {"db": "demo"}, inproc=True)
+        self.assertFalse(env["ok"])
+        self.assertEqual(env["error"]["code"], "INTERNAL")
+        self.assertIn("plugin.py", env["error"]["message"])
+        self.assertEqual(info["source"], "inproc")
+
     def test_describe_matches_manifest(self):
         m, info = dispatch.describe(_open("fakesql"))
         self.assertIsNotNone(m, info)

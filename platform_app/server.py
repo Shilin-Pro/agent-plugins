@@ -371,7 +371,7 @@ def handle_chat(sid, text, user=None):
         # 静默降级成无权限裁剪的调用（实测踩过，表现为权限失效但无报错）。
         res = orch.handle(llm_text, timeout_s=120, dry_run=False,
                           allow_retry=True, only_plugins=allowed,
-                          history=ctx_history)
+                          history=ctx_history, inproc=True)
     except Exception as e:  # noqa: BLE001
         tb = traceback.format_exc()
         STORE.add_message(sid, "assistant", "调度出错：%s" % e, {"error": tb[-800:]})
@@ -386,7 +386,8 @@ def handle_chat(sid, text, user=None):
     if (not plugin) and _looks_like_data_query(text) and "nl2s" in allowed:
         try:
             res2 = orch.handle(text, timeout_s=120, dry_run=False,
-                               allow_retry=True, only_plugins=allowed)
+                               allow_retry=True, only_plugins=allowed,
+                               inproc=True)
             d2 = res2.get("decision") or {}
             if d2.get("plugin"):
                 res = res2

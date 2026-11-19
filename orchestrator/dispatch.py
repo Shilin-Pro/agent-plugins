@@ -100,14 +100,77 @@ def _cwd_for(pkg_root):
     return pkg_root
 
 
-def run(record, params, timeout_s=DEFAULT_TIMEOUT, dry_run=False, plugins_root=None):
+def _run_inproc(record, params, timeout_s, dry_run=False, plugins_root=None):
+    """进程内直接调 plugin.run，省掉子进程启动与重复 import。
+
+    代价：插件把自己搞崩会连带主进程。所以只对自家可信插件用，
+    第三方/实验插件仍走子进程（isolation）。超时也靠插件自身 deadline，
+    这里不做强制中断（Python 没法安全杀线程）。
+    """
+    import importlib
+    name = getattr(record, "name", None) or getattr(record, "dir_name", "?")
+    dir_name = getattr(record, "dir_name", name)
+    pkg_root = package_root(record, plugins_root)
+    if pkg_root not in sys.path:
+        sys.path.insert(0, pkg_root)
+    info = {"name": name, "dir_name": dir_name, "cmd": "inproc:plugins.%s" % dir_name,
+            "cwd": pkg_root, "pkg_root": pkg_root, "timeout_s": timeout_s,
+            "exit_code": 0, "elapsed_ms": 0, "proc_ms": 0,
+            "stderr_tail": "", "source": "inproc"}
+
+    if dry_run:
+        info["source"] = "dry_run"
+        return {"ok": True, "data": {"dry_run": True, "cmd": info["cmd"]},
+                "meta": {"elapsed_ms": 0, "plugin": name, "version": "?"}}, info
+
+    t0 = time.time()
+    try:
+        plugin_py = os.path.join(record.dir, "plugin.py")
+        if not os.path.exists(plugin_py):
+            return _synthetic("INTERNAL", "插件 %s 没有 plugin.py，无法进程内调用" % name,
+                              "切成子进程模式（inproc=False），或补 plugin.py",
+                              name, 0), info
+        mod = importlib.import_module("plugins.%s.plugin" % dir_name)
+        fn = getattr(mod, "run", None)
+        if not callable(fn):
+            return _synthetic("INTERNAL", "插件 %s 没有可调用的 run()" % name,
+                              "检查 plugin.py 是否导出 run", name, 0), info
+        ctx = {"data_dir": paths.DATA_DIR, "catalog_dir": paths.CATALOG_DIR,
+               "timeout_s": timeout_s, "dry_run": dry_run,
+               "trace": lambda msg: sys.stderr.write("[%s] %s\n" % (name, msg))}
+        env = fn(params or {}, ctx)
+    except Exception as e:  # noqa: BLE001  分发层永不把异常抛给上层
+        ms = int((time.time() - t0) * 1000)
+        info.update(elapsed_ms=ms, source="inproc_error")
+        return _synthetic("INTERNAL", "%s: %s" % (type(e).__name__, e),
+                          "看 stderr 定位插件内部异常；必要时切回子进程模式",
+                          name, ms), info
+
+    ms = int((time.time() - t0) * 1000)
+    info["elapsed_ms"] = ms
+    if not isinstance(env, dict) or "ok" not in env:
+        return _synthetic("INTERNAL", "插件 %s 返回的不是合法信封" % name,
+                          "检查 pluginlib.guarded 是否生效", name, ms), info
+    meta = env.setdefault("meta", {})
+    if not isinstance(meta, dict):
+        meta = env["meta"] = {}
+    meta.setdefault("plugin", name)
+    meta["orchestrator_proc_ms"] = ms
+    return env, info
+
+
+def run(record, params, timeout_s=DEFAULT_TIMEOUT, dry_run=False, plugins_root=None,
+        inproc=False):
     """调一个插件。返回 (envelope, info)。
 
-    record: registry.PluginRecord（有 dir_name / dir / name / manifest 属性）
-    dry_run: 只打印将执行的命令，不真跑（返回一个 ok 的占位信封）。
+    inproc=False（默认）：起子进程，崩溃/挂死不影响主进程，代价 ~0.1s。
+    inproc=True：进程内直调，省掉启动与重复 import；平台常驻服务用这个。
     """
     name = getattr(record, "name", None) or getattr(record, "dir_name", "?")
     dir_name = getattr(record, "dir_name", name)
+    if inproc:
+        return _run_inproc(record, params, timeout_s, dry_run=dry_run,
+                           plugins_root=plugins_root)
     pkg = "plugins.%s.cli" % dir_name
     cmd = [python_exe(), "-m", pkg, "run", "--stdin"]
     pkg_root = package_root(record, plugins_root)

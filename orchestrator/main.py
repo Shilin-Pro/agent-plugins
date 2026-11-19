@@ -97,7 +97,7 @@ def _find_record(plugins_root, name):
 
 def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
            allow_retry=True, use_native=True, trace=None, verbose=False,
-           only_plugins=None, history=None):
+           only_plugins=None, history=None, inproc=False):
     """跑完一次调度，返回完整轨迹 dict。
 
     only_plugins: 只允许这些插件（角色权限用）。
@@ -173,10 +173,11 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
         result["trace"] = tr
         return result
 
-    # ---- 3. 分发（子进程）
+    # ---- 3. 分发（默认子进程；平台常驻服务可传 inproc=True）
     t = time.time()
     env, dinfo = dispatch.run(record, d.params, timeout_s=timeout_s,
-                             dry_run=dry_run, plugins_root=plugins_root)
+                             dry_run=dry_run, plugins_root=plugins_root,
+                             inproc=inproc)
     tr.add("分发 %s" % d.plugin, int((time.time() - t) * 1000), 0,
            "退出码 %s，%s" % (dinfo.get("exit_code"), dinfo.get("source")))
     result["dispatch"] = dinfo
@@ -259,7 +260,7 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
             tr.add("重试前校验", 0, 0, "改后参数仍不合格：%s" % "; ".join(problems2))
         t = time.time()
         env2, dinfo2 = dispatch.run(record, fixed, timeout_s=timeout_s,
-                                    plugins_root=plugins_root)
+                                    plugins_root=plugins_root, inproc=inproc)
         tr.add("重试 %s" % d.plugin, int((time.time() - t) * 1000), 0,
                "模型改参重试，退出码 %s" % dinfo2.get("exit_code"))
         result["dispatch"] = dinfo2
