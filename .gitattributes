@@ -1,0 +1,22 @@
+# 统一行尾：源码用 LF，避免 Windows 上 core.autocrlf 造成的满屏警告
+* text=auto eol=lf
+
+*.py    text eol=lf
+*.md    text eol=lf
+*.json  text eol=lf
+*.html  text eol=lf
+*.txt   text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+
+# 二进制：禁止任何行尾转换，否则文件会损坏
+*.db       binary
+*.db-shm   binary
+*.db-wal   binary
+*.sqlite   binary
+*.png      binary
+*.jpg      binary
+*.jpeg     binary
+*.gif      binary
+*.ico      binary
+*.zip      binary
