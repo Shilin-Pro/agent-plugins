@@ -31,3 +31,7 @@ _backup_*/
 
 # 数据库备份
 data/platform/*.bak*
+
+# 测试临时目录
+platform_app/tests/_tmp/
+selftest_cache_*/
