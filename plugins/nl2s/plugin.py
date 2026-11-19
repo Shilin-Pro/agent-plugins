@@ -32,9 +32,16 @@ SQL_SYSTEM = ("你是严谨的 MySQL 分析师。只输出一条可执行的 SEL
 
 
 # ---------------------------------------------------------------- 环境
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_AGENT_ROOT = os.path.dirname(os.path.dirname(_HERE))       # agent-plugins/
+# 契约第 7 节约定的 catalog 根目录；ctx 没给时用它。换目录用 CATALOG_DIR 覆盖。
+DEFAULT_CATALOG_DIR = (os.environ.get("CATALOG_DIR")
+                       or os.path.join(_AGENT_ROOT, "data", "catalog"))
+
+
 def _catalog_dir(ctx):
     d = (ctx or {}).get("catalog_dir")
-    return d or r"E:\dify实战\agent-plugins\data\catalog"
+    return d or DEFAULT_CATALOG_DIR
 
 
 def _trace(ctx, msg):

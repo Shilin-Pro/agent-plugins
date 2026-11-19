@@ -9,7 +9,7 @@
 stdout 只输出一行合法 JSON（结果信封），其余日志走 stderr。
 退出码：0 成功 / 2 参数错误 / 3 运行错误。
 
-cwd 必须是 E:\dify实战\agent-plugins（这样 python -m plugins.e2s.cli 能找到包）。
+cwd 必须是 agent-plugins 根目录（这样 python -m plugins.e2s.cli 能找到包）。
 
 为什么不用 pluginlib.cli.make_cli：
   契约退出码是「2 = 参数错误」，这个「参数」既包括 JSON 解析失败、缺必填，

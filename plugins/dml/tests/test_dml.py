@@ -2,9 +2,13 @@
 """dml 自动化测试套件：把安全性回归固化下来，以后加模板跑一遍就够。"""
 import json, os, sys, unittest
 
-ROOT = r"E:\dify实战\agent-plugins"
+_HERE = os.path.dirname(os.path.abspath(__file__))          # plugins/dml/tests
+ROOT = os.environ.get("AGENT_ROOT") or os.path.dirname(
+    os.path.dirname(os.path.dirname(_HERE)))                # agent-plugins/
 sys.path.insert(0, ROOT)
-sys.path.insert(0, r"E:\dify实战\excel2mysql")
+sys.path.insert(0, os.environ.get("EXCEL2MYSQL_DIR")
+                or os.environ.get("E2S_CORE_DIR")
+                or os.path.join(os.path.dirname(ROOT), "excel2mysql"))
 
 from sqlalchemy import text
 import excel2mysql as core

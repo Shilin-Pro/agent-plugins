@@ -14,7 +14,10 @@ import traceback
 from .. import plugin
 
 DB = "excel_import"
-CATALOG = r"E:\dify实战\agent-plugins\data\catalog"
+_HERE = os.path.dirname(os.path.abspath(__file__))          # plugins/nl2s/tests
+_AGENT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))  # agent-plugins/
+CATALOG = (os.environ.get("CATALOG_DIR")
+           or os.path.join(_AGENT_ROOT, "data", "catalog"))
 
 QUESTIONS = [
     # (问题, 覆盖类型)
@@ -34,7 +37,7 @@ QUESTIONS = [
 
 
 def run_one(q, kind):
-    ctx = {"data_dir": r"E:\dify实战\agent-plugins\data",
+    ctx = {"data_dir": os.path.join(_AGENT_ROOT, "data"),
            "catalog_dir": CATALOG, "timeout_s": 120, "dry_run": False}
     t0 = time.time()
     env = plugin.run({"db": DB, "question": q, "max_rows": 100}, ctx)

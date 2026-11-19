@@ -4,11 +4,15 @@
 不调 LLM，秒级跑完。
     python -m plugins.nl2s.tests.selftest_selector
 """
+import os
 import time
 
 from .. import selector, prompt_builder
 
-CATALOG = r"E:\dify实战\agent-plugins\data\catalog"
+_HERE = os.path.dirname(os.path.abspath(__file__))          # plugins/nl2s/tests
+_AGENT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))  # agent-plugins/
+CATALOG = (os.environ.get("CATALOG_DIR")
+           or os.path.join(_AGENT_ROOT, "data", "catalog"))
 DB = "excel_import"
 
 QUESTIONS = [

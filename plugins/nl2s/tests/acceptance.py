@@ -8,6 +8,7 @@
     python -m plugins.nl2s.tests.acceptance
 """
 import json
+import os
 import subprocess
 import sys
 import time
@@ -15,8 +16,11 @@ import time
 from .. import plugin, guard
 
 DB = "excel_import"
-CATALOG = r"E:\dify实战\agent-plugins\data\catalog"
-CTX = {"data_dir": r"E:\dify实战\agent-plugins\data",
+_HERE = os.path.dirname(os.path.abspath(__file__))          # plugins/nl2s/tests
+_AGENT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))  # agent-plugins/
+CATALOG = (os.environ.get("CATALOG_DIR")
+           or os.path.join(_AGENT_ROOT, "data", "catalog"))
+CTX = {"data_dir": os.path.join(_AGENT_ROOT, "data"),
        "catalog_dir": CATALOG, "timeout_s": 120, "dry_run": False}
 
 fails = []
@@ -118,7 +122,7 @@ def test_d():
     print("\n=== d) cli describe → 合法 JSON ===")
     py = sys.executable
     p = subprocess.run([py, "-m", "plugins.nl2s.cli", "describe"],
-                       cwd=r"E:\dify实战\agent-plugins",
+                       cwd=_AGENT_ROOT,
                        capture_output=True, text=True, encoding="utf-8")
     ok_json = False
     parsed = None
@@ -145,7 +149,7 @@ def test_d():
 
     p2 = subprocess.run([py, "-m", "plugins.nl2s.cli", "run",
                          "--params", '{"db":"excel_import"}'],
-                        cwd=r"E:\dify实战\agent-plugins",
+                        cwd=_AGENT_ROOT,
                         capture_output=True, text=True, encoding="utf-8")
     check("d: 缺必填参数 → 退出码 3（实际 %d）" % p2.returncode, p2.returncode == 3,
           p2.stdout.strip()[:90])

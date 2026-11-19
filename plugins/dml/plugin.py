@@ -7,7 +7,9 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(os.path.dirname(_HERE))          # agent-plugins/
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
-_CORE = r"E:\dify实战\excel2mysql"
+_CORE = (os.environ.get("EXCEL2MYSQL_DIR")
+         or os.environ.get("E2S_CORE_DIR")
+         or os.path.join(os.path.dirname(_ROOT), "excel2mysql"))
 if _CORE not in sys.path:
     sys.path.insert(0, _CORE)
 

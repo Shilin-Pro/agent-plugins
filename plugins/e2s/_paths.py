@@ -37,7 +37,6 @@ def _core_candidates():
         yield env
     # agent-plugins 的同级目录（当前工作区就是这种布局）
     yield os.path.join(os.path.dirname(AGENT_ROOT), "excel2mysql")
-    yield r"E:\dify实战\excel2mysql"
 
 
 def fix_stdio():

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """阶段 d：只读执行 SELECT，返回 JSON 安全化的 list[dict]。
 
-- 复用 E:\dify实战\excel2mysql\excel2mysql.py 的配置加载与 _call_llm，不重写连接逻辑；
+- 复用 <excel2mysql>/excel2mysql.py 的配置加载与 _call_llm，不重写连接逻辑；
 - 只读：连接后先 SET SESSION TRANSACTION READ ONLY（MySQL 5.7+/8.0 生效），
   并只执行经 guard_sql 校验过的语句；
 - 结果 JSON 安全化：Decimal → float，date/datetime/time → ISO 字符串，
@@ -13,7 +13,12 @@ import json
 import os
 import sys
 
-CORE_PATH = r"E:\dify实战\excel2mysql"
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_AGENT_ROOT = os.path.dirname(os.path.dirname(_HERE))       # agent-plugins/
+# excel2mysql 与本项目同级。换机器/换目录时用环境变量覆盖，不要改代码。
+CORE_PATH = (os.environ.get("EXCEL2MYSQL_DIR")
+             or os.environ.get("E2S_CORE_DIR")
+             or os.path.join(os.path.dirname(_AGENT_ROOT), "excel2mysql"))
 
 _CORE = None
 

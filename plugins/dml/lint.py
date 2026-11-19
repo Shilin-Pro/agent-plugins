@@ -5,7 +5,8 @@
 """
 import json, os, re, sys
 
-ROOT = r"E:\dify实战\agent-plugins"
+_HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.environ.get("AGENT_ROOT") or os.path.dirname(os.path.dirname(_HERE))
 
 ALLOWED_STMT = re.compile(r"^\s*UPDATE\s+", re.I)
 FORBIDDEN = re.compile(
