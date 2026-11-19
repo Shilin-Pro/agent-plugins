@@ -28,3 +28,6 @@ Thumbs.db
 
 # 备份目录（git 本身就是版本管理）
 _backup_*/
+
+# 数据库备份
+data/platform/*.bak*

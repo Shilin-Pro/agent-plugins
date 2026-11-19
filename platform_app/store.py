@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT NOT NULL,
   dept TEXT,
   role TEXT NOT NULL,              -- boss / analyst / cs / ops
+  password_hash TEXT,             -- PBKDF2；空值表示还没设口令
   created_at REAL NOT NULL
 );
 -- v2: 插件使用日志（比 audit 更细，专门给分析用）
@@ -129,6 +130,17 @@ CREATE TABLE IF NOT EXISTS harvest_log (
 );
 CREATE INDEX IF NOT EXISTS idx_harvest_time ON harvest_log(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_harvest_status ON harvest_log(status);
+
+-- v5: 登录会话（角色只从服务端会话取，绝不从请求体取）
+CREATE TABLE IF NOT EXISTS web_session (
+  token TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  created_at REAL NOT NULL,
+  last_seen REAL NOT NULL,
+  expires_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ws_user ON web_session(user_id);
+CREATE INDEX IF NOT EXISTS idx_ws_exp ON web_session(expires_at);
 """
 
 
@@ -142,6 +154,7 @@ def _migrate(conn):
     for table, add in (("audit", [("user_id", "TEXT"), ("dept", "TEXT"),
                                   ("role", "TEXT"), ("error_code", "TEXT")]),
                        ("sessions", [("user_id", "TEXT")]),
+                       ("users", [("password_hash", "TEXT")]),
                        ("query_pattern", [("sql_fp", "TEXT")])):
         have = cols(table)
         for name, typ in add:
@@ -169,7 +182,13 @@ class Store(object):
         self._seed_users()
 
     def _seed_users(self):
-        """首次启动灌入默认角色。没有登录系统前，靠前端选身份。"""
+        """首次启动灌入默认角色。
+
+        以前没有登录系统，靠前端选身份；现在每个账号都有口令（PBKDF2 哈希），
+        默认口令来自 PLATFORM_DEFAULT_PASSWORD，部署前必须改掉。
+        """
+        from . import auth
+        pwd_hash = auth.hash_password(auth.default_password())
         users = [
             ("u_boss", "张总", "管理层", "boss"),
             ("u_analyst", "李分析", "数据分析部", "analyst"),
@@ -179,8 +198,12 @@ class Store(object):
         with self._lock, self._conn() as c:
             for uid, name, dept, role in users:
                 c.execute(
-                    "INSERT OR IGNORE INTO users (id,name,dept,role,created_at) "
-                    "VALUES (?,?,?,?,?)", (uid, name, dept, role, time.time()))
+                    "INSERT OR IGNORE INTO users (id,name,dept,role,password_hash,created_at) "
+                    "VALUES (?,?,?,?,?,?)", (uid, name, dept, role, pwd_hash, time.time()))
+                # 老库补列后 password_hash 为 NULL，这里一并补上
+                c.execute(
+                    "UPDATE users SET password_hash=? WHERE id=? "
+                    "AND (password_hash IS NULL OR password_hash='')", (pwd_hash, uid))
 
     def _conn(self):
         conn = sqlite3.connect(self.path, timeout=10)
@@ -189,20 +212,27 @@ class Store(object):
         return conn
 
     # ---------- 会话 ----------
-    def create_session(self, title=""):
+    def create_session(self, title="", user_id=None):
         sid = "s_" + str(int(time.time() * 1000)) + "_" + os.urandom(2).hex()
         now = time.time()
         with self._lock, self._conn() as c:
-            c.execute("INSERT INTO sessions (id,title,created_at,updated_at) VALUES (?,?,?,?)",
-                      (sid, title or "新会话", now, now))
+            c.execute("INSERT INTO sessions (id,title,user_id,created_at,updated_at) "
+                      "VALUES (?,?,?,?,?)", (sid, title or "新会话", user_id, now, now))
         return sid
 
-    def list_sessions(self, limit=50):
+    def list_sessions(self, limit=50, user_id=None):
+        """user_id 非空时只列该用户的会话（数据隔离）。"""
+        sql = ("SELECT s.id, s.title, s.created_at, s.updated_at, "
+               "(SELECT COUNT(*) FROM messages m WHERE m.session_id=s.id) AS n "
+               "FROM sessions s")
+        args = []
+        if user_id:
+            sql += " WHERE s.user_id=?"
+            args.append(user_id)
+        sql += " ORDER BY s.updated_at DESC LIMIT ?"
+        args.append(limit)
         with self._conn() as c:
-            rows = c.execute(
-                "SELECT s.id, s.title, s.created_at, s.updated_at, "
-                "(SELECT COUNT(*) FROM messages m WHERE m.session_id=s.id) AS n "
-                "FROM sessions s ORDER BY s.updated_at DESC LIMIT ?", (limit,)).fetchall()
+            rows = c.execute(sql, args).fetchall()
         return [dict(r) for r in rows]
 
     def rename_session(self, sid, title):
@@ -214,6 +244,14 @@ class Store(object):
         with self._lock, self._conn() as c:
             c.execute("DELETE FROM messages WHERE session_id=?", (sid,))
             c.execute("DELETE FROM sessions WHERE id=?", (sid,))
+
+    def session_owner(self, sid):
+        """会话归属。返回 None 表示不存在或老数据（升级前没有 user_id）。"""
+        if not sid:
+            return None
+        with self._conn() as c:
+            r = c.execute("SELECT user_id FROM sessions WHERE id=?", (sid,)).fetchone()
+        return (r["user_id"] if r else None)
 
     # ---------- 消息 ----------
     def add_message(self, sid, role, content, meta=None):
@@ -257,14 +295,67 @@ class Store(object):
         return [dict(r) for r in rows]
     # ---------- 用户 / 角色 ----------
     def list_users(self):
+        """只返回展示用字段。**不含 password_hash**，避免顺手序列化出去。"""
         with self._conn() as c:
-            rows = c.execute("SELECT * FROM users ORDER BY role").fetchall()
+            rows = c.execute(
+                "SELECT id,name,dept,role FROM users ORDER BY role").fetchall()
         return [dict(r) for r in rows]
 
     def get_user(self, uid):
         with self._conn() as c:
-            r = c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+            r = c.execute(
+                "SELECT id,name,dept,role FROM users WHERE id=?", (uid,)).fetchone()
         return dict(r) if r else None
+
+    # ---------- 登录与会话 ----------
+    def verify_login(self, uid, password):
+        """口令正确返回用户（不含哈希），否则 None。"""
+        from . import auth
+        with self._conn() as c:
+            r = c.execute(
+                "SELECT id,name,dept,role,password_hash FROM users WHERE id=?",
+                (uid,)).fetchone()
+        if not r or not r["password_hash"]:
+            return None
+        if not auth.verify_password(password, r["password_hash"]):
+            return None
+        u = dict(r)
+        u.pop("password_hash", None)
+        return u
+
+    def create_web_session(self, uid, ttl=None):
+        from . import auth
+        ttl = ttl or auth.SESSION_TTL
+        token = auth.new_token()
+        now = time.time()
+        with self._lock, self._conn() as c:
+            c.execute(
+                "INSERT INTO web_session (token,user_id,created_at,last_seen,expires_at)"
+                " VALUES (?,?,?,?,?)", (token, uid, now, now, now + ttl))
+            c.execute("DELETE FROM web_session WHERE expires_at<?", (now,))
+        return token
+
+    def get_web_session(self, token):
+        """token 有效返回用户；过期/不存在返回 None。"""
+        if not token:
+            return None
+        now = time.time()
+        with self._lock, self._conn() as c:
+            r = c.execute(
+                "SELECT user_id,expires_at FROM web_session WHERE token=?",
+                (token,)).fetchone()
+            if not r or float(r["expires_at"]) < now:
+                return None
+            c.execute("UPDATE web_session SET last_seen=? WHERE token=?", (now, token))
+            u = c.execute(
+                "SELECT id,name,dept,role FROM users WHERE id=?", (r["user_id"],)).fetchone()
+        return dict(u) if u else None
+
+    def delete_web_session(self, token):
+        if not token:
+            return
+        with self._lock, self._conn() as c:
+            c.execute("DELETE FROM web_session WHERE token=?", (token,))
 
     # ---------- 使用日志 ----------
     def log_usage(self, user, session_id, plugin, intent, question, ok,

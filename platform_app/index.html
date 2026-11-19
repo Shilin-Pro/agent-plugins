@@ -54,8 +54,9 @@ td{padding:8px 10px;border-bottom:1px solid #1e222b}tr:hover td{background:#1e22
 </style></head><body>
 <div class="sidebar">
 <div class="brand">Agent 调度平台<small>主 LLM 调度 e2s / nl2s / dml</small></div>
-<div class="userbox"><label>当前身份</label><select id="userSel" onchange="switchUser()"></select>
-<div class="perm" id="permBox"></div></div>
+<div class="userbox"><label>当前身份</label><div id="currentUser">未登录</div>
+<div class="perm" id="permBox"></div>
+<button class="btn" style="margin-top:6px;width:100%" onclick="doLogout()">退出登录</button></div>
 <div class="nav">
 <a id="nav-chat" class="active" onclick="show('chat')">对话</a>
 <a id="nav-dashboard" class="hide" onclick="show('dashboard')">数据看板</a>
@@ -76,11 +77,28 @@ td{padding:8px 10px;border-bottom:1px solid #1e222b}tr:hover td{background:#1e22
 <div class="view" id="view-kb"><div class="dash" id="kbBody">加载中…</div></div>
 <div class="view" id="view-monitor"><div class="dash" id="monitorBody">加载中…</div></div>
 </div>
+<div id="loginMask" style="position:fixed;top:0;left:0;right:0;bottom:0;background:#f5f6f8;z-index:99;display:flex;align-items:center;justify-content:center">
+<div style="width:320px;background:#fff;border:1px solid #e3e6ea;border-radius:10px;padding:24px;box-shadow:0 6px 24px rgba(0,0,0,.06)">
+<div style="font-size:16px;font-weight:600;margin-bottom:4px">登录 Agent 调度平台</div>
+<div style="font-size:12px;color:#8b93a0;margin-bottom:16px">角色由服务端会话决定，前端无法切换</div>
+<label style="font-size:12px;color:#5b6270">账号</label>
+<select id="loginUser" style="width:100%;margin:4px 0 12px;padding:6px"></select>
+<label style="font-size:12px;color:#5b6270">口令</label>
+<input id="loginPwd" type="password" style="width:100%;margin:4px 0 12px;padding:6px;box-sizing:border-box"
+  onkeydown="if(event.key==='Enter')doLogin()">
+<button class="btn blue" style="width:100%" onclick="doLogin()">登录</button>
+<div id="loginErr" style="color:#c0392b;font-size:12px;margin-top:8px;min-height:16px"></div>
+</div></div>
 <script>
 let SID = localStorage.getItem("sid") || null;
-let UID = localStorage.getItem("uid") || "u_boss";
 let PERM = null; let BUSY = false;
-async function api(p,o){const r=await fetch(p,Object.assign({headers:{"Content-Type":"application/json"}},o||{}));return await r.json();}
+async function api(p,o){
+  const opt=Object.assign({headers:{"Content-Type":"application/json"}},o||{});
+  const r=await fetch(p,opt);
+  let d={}; try{ d=await r.json(); }catch(e){ d={ok:false,error:"响应不是 JSON"}; }
+  if(r.status===401 && d.login_required){ showLogin(); }
+  return d;
+}
 function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]));}
 function fmt(s){
   let t=esc(s);
@@ -89,28 +107,52 @@ function fmt(s){
   t=t.replace(/\*\*([^*]+)\*\*/g,"<b>$1</b>");
   return t.replace(/\n/g,"<br>");
 }
+function showLogin(msg){
+  document.getElementById("loginMask").style.display="flex";
+  document.getElementById("loginErr").textContent=msg||"";
+  document.getElementById("loginPwd").value="";
+}
+function hideLogin(){ document.getElementById("loginMask").style.display="none"; }
 async function initUsers(){
   const d=await api("/api/users");
-  const sel=document.getElementById("userSel");
+  const sel=document.getElementById("loginUser");
   sel.innerHTML=(d.users||[]).map(function(u){
-    return '<option value="'+u.id+'"'+(u.id===UID?" selected":"")+'>'+esc(u.name)+" · "+esc(u.dept)+"</option>";
+    return '<option value="'+u.id+'">'+esc(u.name)+" · "+esc(u.dept)+"</option>";
   }).join("");
   await refreshPerm();
 }
 async function refreshPerm(){
-  const d=await api("/api/role?user="+encodeURIComponent(UID));
+  const d=await api("/api/role");
+  if(!d.user){ PERM=null; showLogin(d.error||""); return false; }
   PERM=d.perm||{};
+  document.getElementById("currentUser").textContent=
+    (d.user.name||"")+"（"+(PERM.label||"")+"）";
   document.getElementById("permBox").innerHTML="角色：<b>"+esc(PERM.label)+"</b><br>插件："+((PERM.plugins||[]).join(" / "));
   ["chat","dashboard","audit","saved","kb","monitor"].forEach(function(p){
     const el=document.getElementById("nav-"+p);
     if(el) el.classList.toggle("hide",(PERM.pages||[]).indexOf(p)<0);
   });
+  hideLogin();
+  return true;
 }
-function switchUser(){
-  UID=document.getElementById("userSel").value;
-  localStorage.setItem("uid",UID);
-  refreshPerm().then(function(){renderMessages([]);});
-  loadSessions();
+async function doLogin(){
+  const uid=document.getElementById("loginUser").value;
+  const pwd=document.getElementById("loginPwd").value;
+  document.getElementById("loginErr").textContent="";
+  const d=await api("/api/login",{method:"POST",body:JSON.stringify({user_id:uid,password:pwd})});
+  if(!d.ok){ document.getElementById("loginErr").textContent=d.error||"登录失败"; return; }
+  SID=null; localStorage.removeItem("sid");
+  await refreshPerm();
+  await loadSessions();
+  renderMessages([]);
+  show("chat");
+}
+async function doLogout(){
+  await api("/api/logout",{method:"POST",body:"{}"});
+  PERM=null; SID=null; localStorage.removeItem("sid");
+  document.getElementById("currentUser").textContent="未登录";
+  document.getElementById("permBox").innerHTML="";
+  showLogin();
 }
 async function loadHealth(){
   const h=await api("/api/health");
@@ -155,7 +197,7 @@ function renderMessages(msgs){
       ml='<div class="meta">'+(meta.plugin?'<span class="tag">'+esc(meta.plugin)+"</span>":"")+
         (meta.llm_hops?'<span class="tag">'+meta.llm_hops+" 跳</span>":"")+
         (meta.total_ms?'<span class="tag">'+meta.total_ms+"ms</span>":"")+
-        (meta.confirmed?'<span class="tag">已确认</span>":"")+"</div>";
+        (meta.confirmed?'<span class="tag">已确认</span>':"")+"</div>";
     }
     return '<div class="msg '+(m.role==="user"?"user":"assistant")+'">'+fmt(m.content)+extra+ml+"</div>";
   }).join("");
@@ -168,7 +210,7 @@ async function send(){
   BUSY=true; inp.value="";
   addLocal("user",text); addLocal("assistant","调度中…");
   try{
-    const d=await api("/api/chat",{method:"POST",body:JSON.stringify({session_id:SID,text:text,user_id:UID})});
+    const d=await api("/api/chat",{method:"POST",body:JSON.stringify({session_id:SID,text:text})});
     if(d.session_id){SID=d.session_id;localStorage.setItem("sid",SID);}
     await loadSessions();
     if(SID){const dd=await api("/api/sessions/"+SID);renderMessages(dd.messages||[]);}
@@ -259,7 +301,7 @@ async function saveQuery(btn){
   const question=decodeURIComponent(btn.getAttribute("data-q"));
   const title=prompt("给这条查询起个名字：",question.slice(0,20));
   if(!title)return;
-  await api("/api/saved",{method:"POST",body:JSON.stringify({title:title,question:question,db:"excel_import",user_id:UID})});
+  await api("/api/saved",{method:"POST",body:JSON.stringify({title:title,question:question,db:"excel_import"})});
   alert("已沉淀。后续可把它做成固化模板（dml），查询更快更稳。");
   loadDashboard();
 }
@@ -331,7 +373,7 @@ async function loadKB(){
 }
 async function promote(btn){
   const q=decodeURIComponent(btn.getAttribute("data-q"));
-  const r=await api("/api/kb/promote",{method:"POST",body:JSON.stringify({question:q,db:"excel_import",user_id:UID})});
+  const r=await api("/api/kb/promote",{method:"POST",body:JSON.stringify({question:q,db:"excel_import"})});
   if(r.ok){alert("已沉淀到知识库。下次同样问题会直接命中，约省 7 秒。");loadKB();}
   else{alert("沉淀失败："+(r.error||"未知"));}
 }
@@ -380,6 +422,7 @@ async function loadMonitor(){
 (async function(){
   await loadHealth();
   await initUsers();
+  if(!PERM) return;                 // 未登录：停在登录遮罩
   await loadSessions();
   if(SID)openSession(SID);
 })();

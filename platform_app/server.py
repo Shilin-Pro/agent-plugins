@@ -33,6 +33,7 @@ from orchestrator import paths as opaths  # noqa: E402
 from orchestrator import dispatch as odispatch  # noqa: E402
 from platform_app import gate as gatemod  # noqa: E402
 from platform_app import rbac as rbacmod  # noqa: E402
+from platform_app import auth as authmod  # noqa: E402
 from platform_app import qcache  # noqa: E402
 from platform_app import analysis as analysismod  # noqa: E402
 from platform_app import context as ctxmod  # noqa: E402
@@ -535,8 +536,21 @@ def _find_sql_for_question(question):
         return None
 
 
-def do_confirm(pid, sid=None):
-    """人工确认后真正执行写操作。"""
+def do_confirm(pid, sid=None, user=None):
+    """人工确认后真正执行写操作。
+
+    权限在这里再校验一次：能走到确认卡片，不代表有权点「确认」。
+    校验不通过时**不 pop**，待确认项留在队列里，别人仍可处理。
+    """
+    p = GATE.get(pid)
+    if not p:
+        return {"ok": False, "error": "待确认请求不存在或已过期"}
+    task = (((p.get("params") or {}).get("params") or {}).get("task")
+            or (p.get("params") or {}).get("task") or "")
+    if user is not None and not rbacmod.can_run_task((user or {}).get("role"), task):
+        return {"ok": False, "denied": True,
+                "error": "你的角色（%s）不能执行写操作 `%s`"
+                         % (rbacmod.ROLE_LABEL.get((user or {}).get("role"), "?"), task)}
     p = GATE.pop(pid)
     if not p:
         return {"ok": False, "error": "待确认请求不存在或已过期"}
@@ -568,7 +582,7 @@ def do_confirm(pid, sid=None):
                         json.dumps(env.get("data") or env.get("error"), ensure_ascii=False)[:500],
                         int((time.time() - t0) * 1000))
         err = "" if ok else ((env.get("error") or {}).get("code") or "")
-        STORE.log_usage({"id": "u_confirm", "role": "ops", "dept": "写操作"},
+        STORE.log_usage(user or {"id": "u_confirm", "role": "ops", "dept": "写操作"},
                         p["session_id"], p["plugin"],
                         "write:" + str((p["params"].get("params") or {}).get("task") or ""),
                         p.get("question") or "", ok, err,
@@ -581,7 +595,15 @@ def do_confirm(pid, sid=None):
         return {"ok": False, "error": str(e)}
 
 
-def do_cancel(pid):
+def do_cancel(pid, user=None):
+    p = GATE.get(pid)
+    if not p:
+        return {"ok": False, "error": "待确认请求不存在或已过期"}
+    task = (((p.get("params") or {}).get("params") or {}).get("task")
+            or (p.get("params") or {}).get("task") or "")
+    if user is not None and not rbacmod.can_run_task((user or {}).get("role"), task):
+        return {"ok": False, "denied": True,
+                "error": "你的角色无权处理写操作 `%s`" % task}
     p = GATE.pop(pid)
     if not p:
         return {"ok": False, "error": "待确认请求不存在或已过期"}
@@ -598,12 +620,14 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
-    def _send_json(self, obj, code=200):
+    def _send_json(self, obj, code=200, headers=None):
         body = json.dumps(obj, ensure_ascii=False, default=_json_serial).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for k, v in (headers or []):
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
@@ -624,6 +648,42 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
+    # ---------------- 身份：只认服务端会话，不认请求体 ----------------
+    def _current_user(self):
+        raw = self.headers.get("Cookie") or ""
+        token = ""
+        for part in raw.split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == authmod.COOKIE_NAME:
+                token = v.strip()
+                break
+        return STORE.get_web_session(token) if token else None
+
+    def _require_user(self):
+        u = self._current_user()
+        if not u:
+            self._send_json({"ok": False, "error": "未登录或会话已过期",
+                             "login_required": True}, 401)
+            return None
+        return u
+
+    def _can_access_session(self, sid, user):
+        """会话归属校验。升级前的老会话没有 user_id，只允许 boss 查看。"""
+        owner = STORE.session_owner(sid)
+        if owner is None:
+            return (user or {}).get("role") == "boss"
+        return owner == (user or {}).get("id")
+
+    @staticmethod
+    def _allowed_page(user, path):
+        """页面级权限。前端藏导航只是体验，接口必须自己拦。"""
+        rules = (("/api/kb/", "kb"), ("/api/audit", "audit"),
+                 ("/api/stats/", "dashboard"), ("/api/saved", "saved"))
+        for pref, page in rules:
+            if path.startswith(pref):
+                return page in rbacmod.allowed_pages((user or {}).get("role"))
+        return True
+
     # ---------------- GET ----------------
     def do_GET(self):
         u = urlparse(self.path)
@@ -637,24 +697,36 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": True, "plugins": sorted(mans),
                                         "problems": probs,
                                         "write_plugins": sorted(gatemod.WRITE_PLUGINS)})
+            # 登录页需要账号列表，只给展示字段；其余接口一律要求会话
+            if path == "/api/users":
+                return self._send_json({"users": STORE.list_users()})
+            user = self._require_user()
+            if not user:
+                return
+            if not self._allowed_page(user, path):
+                return self._send_json({"ok": False, "error": "当前角色无权访问该页面"}, 403)
             if path == "/api/sessions":
-                return self._send_json({"sessions": STORE.list_sessions()})
+                # boss 可看全部（审计视角），其他角色只看自己的
+                return self._send_json({"sessions": STORE.list_sessions(
+                    user_id=None if user.get("role") == "boss" else user["id"])})
             if path.startswith("/api/sessions/"):
                 sid = path.rsplit("/", 1)[-1]
+                if not self._can_access_session(sid, user):
+                    return self._send_json({"ok": False, "error": "无权访问该会话"}, 403)
                 msgs = STORE.list_messages(sid)
                 return self._send_json({"session_id": sid, "messages": msgs})
             if path == "/api/pending":
                 sid = (qs.get("session_id") or [None])[0]
+                # 必须带会话且归属正确，否则返回空（不泄露别人有没有待确认）
+                if not sid or not self._can_access_session(sid, user):
+                    return self._send_json({"pending": []})
                 return self._send_json({"pending": GATE.list(sid)})
             if path == "/api/audit":
                 return self._send_json({"audit": STORE.list_audit()})
-            if path == "/api/users":
-                return self._send_json({"users": STORE.list_users()})
             if path == "/api/role":
-                uid = (qs.get("user") or [None])[0]
-                u = STORE.get_user(uid) if uid else None
-                role = (u or {}).get("role") or "cs"
-                return self._send_json({"user": u, "perm": rbacmod.view(role)})
+                # 角色来自会话，不再接受 ?user= 指定
+                return self._send_json({"user": user,
+                                        "perm": rbacmod.view(user.get("role"))})
             if path == "/api/stats/summary":
                 days = int((qs.get("days") or ["30"])[0])
                 return self._send_json(STORE.usage_summary(days))
@@ -700,18 +772,49 @@ class Handler(BaseHTTPRequestHandler):
         path = u.path
         body = self._body()
         try:
+            # ---- 公开路由：登录 / 登出 ----
+            if path == "/api/login":
+                uid = (body.get("user_id") or body.get("user") or "").strip()
+                pwd = body.get("password") or ""
+                u2 = STORE.verify_login(uid, pwd)
+                if not u2:
+                    STORE.add_audit(None, "-", "login_failed", {"user_id": uid},
+                                    False, "账号或口令错误", 0)
+                    return self._send_json({"ok": False, "error": "账号或口令错误"}, 401)
+                token = STORE.create_web_session(u2["id"])
+                STORE.add_audit(None, "-", "login", {"user_id": u2["id"]}, True,
+                                "角色 %s" % u2.get("role"), 0)
+                return self._send_json(
+                    {"ok": True, "user": u2, "perm": rbacmod.view(u2.get("role"))},
+                    headers=[("Set-Cookie", authmod.cookie_header(token))])
+            if path == "/api/logout":
+                raw = self.headers.get("Cookie") or ""
+                for part in raw.split(";"):
+                    k, _, v = part.strip().partition("=")
+                    if k == authmod.COOKIE_NAME:
+                        STORE.delete_web_session(v.strip())
+                return self._send_json({"ok": True},
+                                       headers=[("Set-Cookie", authmod.clear_cookie_header())])
+
+            user = self._require_user()
+            if not user:
+                return
+            if not self._allowed_page(user, path):
+                return self._send_json({"ok": False, "error": "当前角色无权执行该操作"}, 403)
+
             if path == "/api/sessions":
-                sid = STORE.create_session(body.get("title") or "")
+                sid = STORE.create_session(body.get("title") or "", user_id=user["id"])
                 return self._send_json({"ok": True, "session_id": sid})
             if path == "/api/chat":
                 sid = body.get("session_id")
                 text = (body.get("text") or "").strip()
-                uid = body.get("user_id")
-                user = STORE.get_user(uid) if uid else None
+                # 注意：body 里的 user_id 一律忽略，身份只来自会话
                 if not text:
                     return self._send_json({"ok": False, "error": "消息为空"}, 400)
+                if sid and not self._can_access_session(sid, user):
+                    return self._send_json({"ok": False, "error": "无权访问该会话"}, 403)
                 if not sid:
-                    sid = STORE.create_session(text[:20])
+                    sid = STORE.create_session(text[:20], user_id=user["id"])
                 out = handle_chat(sid, text, user=user)
                 out["session_id"] = sid
                 return self._send_json(out)
@@ -728,20 +831,20 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_json(
                         {"ok": False, "error": "找不到对应的 SQL，请先执行一次"}, 400)
                 pid = CACHE.harvest(q, db, sql_text, verified=True,
-                                    creator=body.get("user_id") or "")
+                                    creator=user.get("id") or "")
                 return self._send_json({"ok": True, "pattern_id": pid})
             if path == "/api/saved":
                 qid = STORE.add_saved_query(
                     body.get("title") or "未命名", body.get("db") or "",
                     body.get("sql") or "", body.get("question") or "",
-                    body.get("user_id") or "")
+                    user.get("id") or "")
                 return self._send_json({"ok": True, "id": qid})
             if path.startswith("/api/confirm/"):
                 pid = path.rsplit("/", 1)[-1]
-                return self._send_json(do_confirm(pid))
+                return self._send_json(do_confirm(pid, user=user))
             if path.startswith("/api/cancel/"):
                 pid = path.rsplit("/", 1)[-1]
-                return self._send_json(do_cancel(pid))
+                return self._send_json(do_cancel(pid, user=user))
             return self._send_json({"ok": False, "error": "not found"}, 404)
         except Exception as e:  # noqa: BLE001
             return self._send_json({"ok": False, "error": str(e),
@@ -750,6 +853,11 @@ class Handler(BaseHTTPRequestHandler):
     # ---------------- DELETE ----------------
     def do_DELETE(self):
         u = urlparse(self.path)
+        user = self._require_user()
+        if not user:
+            return
+        if not self._allowed_page(user, u.path):
+            return self._send_json({"ok": False, "error": "当前角色无权执行该操作"}, 403)
         if u.path.startswith("/api/kb/patterns/"):
             pid = u.path.rsplit("/", 1)[-1]
             STORE.delete_pattern(pid)
@@ -760,6 +868,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"ok": True})
         if u.path.startswith("/api/sessions/"):
             sid = u.path.rsplit("/", 1)[-1]
+            if not self._can_access_session(sid, user):
+                return self._send_json({"ok": False, "error": "无权删除该会话"}, 403)
             STORE.delete_session(sid)
             return self._send_json({"ok": True})
         return self._send_json({"ok": False, "error": "not found"}, 404)
