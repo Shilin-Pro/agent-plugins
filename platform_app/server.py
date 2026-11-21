@@ -545,6 +545,30 @@ def _try_metric(sid, text, user, t0):
         return None
 
 
+def _degraded_mode():
+    """是否走降级模式（一次 LLM 都不调）。
+
+    取值：
+      PLATFORM_DEGRADED=1/true/on/yes  强制降级（模型维护、限流、演示省成本）
+      PLATFORM_DEGRADED=auto           熔断器处于 OPEN 时自动降级
+      未设置 / 其它                     正常
+
+    为什么默认不自动降级：熔断器的半开探测需要"真的发起一次调用"才能恢复，
+    全部短路会让它一直停在 OPEN。auto 只在明确长时间停机时用；
+    日常故障不需要它——熔断打开时 orch.handle 会在发 HTTP 之前就抛错，
+    不会干等 60 秒超时。
+    """
+    raw = (os.environ.get("PLATFORM_DEGRADED") or "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw == "auto":
+        try:
+            return bool(ollm.breaker_status().get("open"))
+        except Exception:  # noqa: BLE001
+            return False
+    return False
+
+
 def handle_chat(sid, text, user=None, picked_db=None):
     """核心：一条用户消息 → 权限裁剪 → 调度 → 回复。
 
@@ -637,6 +661,7 @@ def handle_chat(sid, text, user=None, picked_db=None):
             return r
 
     # 1. 主 LLM 决策（只给它有权限的插件）
+    degraded = _degraded_mode()
     try:
         # 不要加 except TypeError 兜底：那会把 orch 内部的真实 bug 吞掉，
         # 静默降级成无权限裁剪的调用（实测踩过，表现为权限失效但无报错）。
@@ -650,7 +675,8 @@ def handle_chat(sid, text, user=None, picked_db=None):
                           allow_retry=True, only_plugins=allowed,
                           history=(ctx_history if is_followup else []),
                           inproc=INPROC, default_db=(picked_db or DEFAULT_DB),
-                          allowed_dbs=tuple(sorted(_known_dbs())))
+                          allowed_dbs=tuple(sorted(_known_dbs())),
+                          degraded=degraded)
     except ollm.LLMError as e:
         # 审计 C7 降级面：云端模型挂掉/熔断时，给用户一句人话，
         # 并明确告知哪些能力仍然可用（指标速查、缓存命中、DML 模板都不走 LLM）。
@@ -835,6 +861,9 @@ def handle_chat(sid, text, user=None, picked_db=None):
     out = {"ok": True, "answer": answer, "plugin": plugin,
            "decision": decision, "envelope": env,
            "llm_hops": res.get("llm_hops") or 0}
+    if res.get("degraded"):
+        # 前端要能显示"当前降级"，否则用户会以为这就是模型的正常水平
+        out["degraded"] = True
     if sql_out:
         out["sql"] = sql_out
         out["sql_source"] = (raw.get("data") or {}).get("path") or "llm"

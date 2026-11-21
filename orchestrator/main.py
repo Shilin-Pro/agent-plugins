@@ -99,7 +99,7 @@ def _find_record(plugins_root, name):
 def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
            allow_retry=True, use_native=True, trace=None, verbose=False,
            only_plugins=None, history=None, inproc=False, default_db=None,
-           rule_router=True, allowed_dbs=None):
+           rule_router=True, allowed_dbs=None, degraded=False):
     """跑完一次调度，返回完整轨迹 dict。
 
     only_plugins: 只允许这些插件（角色权限用）。
@@ -115,6 +115,12 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
 
     rule_router: 先走确定性规则（选插件 + 填参数），未命中才调 LLM。
     规则命中时 hop1 从 3.7s 降到毫秒级，且参数可复现。
+
+    degraded: 降级模式（模型不可用/主动限流时）。**一次 LLM 都不调**：
+    只用规则路由选插件，用本地模板渲染结果，失败也只用规则总结。
+    规则没命中就直接告诉用户"当前降级、这类问题答不了"，
+    而不是发出去等 60 秒超时再失败——用户要的是快速明确，不是干等。
+    能答的：高频指标（语义层）、已缓存问题、固定写操作模板。
     """
     tr = trace or Trace()
     result = {"query": query, "answer": "", "llm_hops": 0,
@@ -156,12 +162,29 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
     # 两个入口都产出同一个 Decision，后续分发/总结逻辑完全不变。
     t = time.time()
     d = None
-    if rule_router and not history:
+    if rule_router and (not history or degraded):
         # 有历史时（追问）不走规则：规则看不到上文，容易把「那广州呢」判成闲聊。
+        # 但降级模式下必须放宽：规则是唯一不花钱的路，
+        # 误判的代价（回一句"没听懂"）远小于"明明有模型限制却答不了"。
         d = route.decide(query, manifests, default_db=default_db)
     if d is not None:
         tr.add("决策 规则", int((time.time() - t) * 1000), 0,
                "%s → %s（%s）" % (d.hop, d.plugin or d.action, d.reason[:80]))
+    elif degraded:
+        tr.add("决策 降级", int((time.time() - t) * 1000), 0,
+               "降级模式且规则未命中，不调 LLM")
+        result["llm_hops"] = 0
+        result["degraded"] = True
+        result["answer"] = (
+            "当前是**降级模式**（模型服务不可用），这类问题需要模型理解。\n\n"
+            "现在还能答的：\n"
+            "- 常用指标：如「本月销售额」「各城市订单数」（走语义层，不调模型）\n"
+            "- 问过并被缓存的问题\n"
+            "- 固定的写操作模板（仍需人工确认）\n\n"
+            "换一个更标准的问法，或等服务恢复后再问。")
+        tr.add("完成", 0, 0, "降级模式，LLM 跳数 = 0")
+        result["trace"] = tr
+        return result
     else:
         d = router.decide(query, manifests, tools, prefer_native=use_native,
                           history=history)
@@ -229,6 +252,9 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
         #   summary = 其他情况，LLM 总结
         direct, why = render.should_answer_directly(query, d.plugin, env)
         want_analysis = render.wants_analysis(query)
+        if degraded:
+            # 降级模式：只出表格，不做解读——解读要调模型。
+            direct, why, want_analysis = True, "降级模式：模板渲染", False
 
         # 要分析 -> 表格 + LLM 解读（两者都给，用户先看到数据再看解读）
         if want_analysis and d.plugin == "nl2s" and env.get("data"):
@@ -268,9 +294,10 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
             result["answer"] = render.build_answer(query, d.plugin, env)
             tr.add("直接渲染", int((time.time() - t) * 1000), 0,
                    "跳过 LLM（%s）" % why)
-            result["llm_hops"] = 1
+            # 降级模式下 hop1 也没调模型，跳数如实记 0
+            result["llm_hops"] = 0 if degraded else 1
             result["direct_render"] = True
-            tr.add("完成", 0, 0, "LLM 跳数 = 1（省 1 跳）")
+            tr.add("完成", 0, 0, "LLM 跳数 = %d" % result["llm_hops"])
             result["trace"] = tr
             return result
 
@@ -288,6 +315,16 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
         return result
 
     # 失败：error.code / message / hint 原样回传，模型决定 retry 或 answer
+    if degraded:
+        # 降级模式没有模型可问：直接用规则总结错误，不重试（重试也大概率失败）。
+        tr.add("失败处置 降级", 0, 0, "跳过 LLM，用规则总结")
+        result["llm_hops"] = 0
+        result["degraded"] = True
+        result["answer"] = router.rule_summary(query, d.plugin, env)
+        tr.add("完成", 0, 0, "降级模式，LLM 跳数 = 0")
+        result["trace"] = tr
+        return result
+
     t = time.time()
     f = router.handle_failure(query, d.plugin, d.params, env)
     tr.add("失败处置 hop2", int((time.time() - t) * 1000), 2,
