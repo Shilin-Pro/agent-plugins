@@ -10,8 +10,13 @@
 ## 架构
 
 ```
-                 +-------------------+
-   用户指令 ---> |  orchestrator     |  主 LLM：看 manifest 决策
+   用户指令 ---> +-------------------+
+                 |  platform_app     |  网页：对话/看板/导入/审计
+                 |  (server)         |  自学习（纠错→候选→审批）
+                 +---------+---------+
+                           |
+                 +---------v---------+
+                 |  orchestrator     |  主 LLM：看 manifest 决策
                  |  (harness)        |  子进程调插件，拿回信封
                  +---------+---------+
                            |
@@ -30,19 +35,29 @@
 **核心约束**：能力层（插件）只依赖 `manifest.json` + 信封协议，不依赖 orchestrator。
 换 harness 不用改插件。
 
+**知识流向**：e2s 导入时生成 catalog + 规则（生成→程序核对→另一 LLM 复核）
+→ 切块入向量库（`data/kb/kb.sqlite` 的 `schema_chunk` 表，与 kb 文档同库不同表）
+→ nl2s 按需召回。用户纠错走自学习 agent：联合学习 → 澄清（≤2 轮）→ 知识候选
+→ boss/ops 审批 → 写入向量库，并同步替换/暂停相关缓存 pattern。
+`e2s` 不暴露给主 LLM（`"expose_to_llm": false`）：它的 path 必须是 data/uploads
+下的真实文件，对话里给不出来；导入由网页直连 dispatch。
+
 ## 目录
 
 ```
 agent-plugins/
 ├── contract/plugin_protocol.md   插件契约（唯一标准）
-├── pluginlib/                    契约实现：envelope / validate / cli
+├── pluginlib/                    契约实现 + schema_store（知识块向量存储）
 ├── plugins/
-│   ├── e2s/                      Excel/CSV → MySQL + catalog
+│   ├── e2s/                      Excel/CSV → MySQL + catalog + 知识块/规则
 │   ├── nl2s/                     中文问题 → SQL → 结果行（只读）
 │   └── dml/                      固化写操作模板（不允许自由 SQL）
-├── orchestrator/                 主 LLM 调度器
-├── data/catalog/<db>/            插件间的数据交换格式
-└── docs/order-incremental-design.md
+├── orchestrator/                 主 LLM 调度器（expose_to_llm 裁剪工具清单）
+├── platform_app/                 网页：对话/看板/导入 Excel/审计/自学习
+│   └── learning.py               自学习 agent（联合学习/澄清/候选）
+├── data/catalog/<db>/            插件间的数据交换格式（含 _prompt.md/_rules.json）
+├── data/kb/kb.sqlite             kb 文档 + schema_chunk 知识块（同库不同表）
+└── docs/                         模块职责 / 扩展指南
 ```
 
 ## 快速开始
@@ -66,10 +81,24 @@ cd E:\dify实战\agent-plugins
 & $PY -m platform_app.server        # 浏览器打开 http://127.0.0.1:8800
 ```
 
-> **导入 Excel**：boss 登录后左侧「导入 Excel」页，选文件 → 填目标库 → 预检（只读，不写库）
-> → 确认导入。导入后 e2s 会建表 + 生成 catalog，可以直接在对话里问这个库。
-> 注意查询走只读账号：新库需要先 `GRANT SELECT ON \`新库\`.* TO '只读账号'@'%'`，
-> 页面会直接给出这句 SQL。
+> **导入 Excel**（boss）：「导入 Excel」页可一次拖多个文件（批次目录 → e2s 原生目录批量，
+> 表名参数作前缀）。流程：上传（只落盘）→ 预检（只读不写库，同名表会红字预警
+> "DROP 重建"，提交需二次确认）→ 确认导入。结果里可见建表 DDL、
+> "已注册到 SQL 生成知识库 N 张表"、生成的规则条数与知识块数。
+> 查询走只读账号：新库需先 `GRANT SELECT ON \`新库\`.* TO '只读账号'@'%'`，页面直接给这句。
+>
+> **已有库没走过导入？** 看板「知识库（向量块）」面板可对任一库点「重建」：
+> 只读实时结构 + 沿用现有中文说明（不重调 LLM），切块入向量库，不动数据。
+
+## 自学习：纠错 → 知识
+
+1. 数据回答卡片点「✎ 纠正这条」，用一句话说明哪里不对
+2. 学习 agent 联合学习（上一问 + SQL + 结果 + 纠正句）：
+   - 信息够 → 产出规则候选 + **自动改写 SQL 并重跑**（回复里直接给新结果预览），
+     同时**暂停同表族的相关缓存**（近似问法不再返回旧答案）
+   - 信息不够 → 反问你（澄清最多 2 轮，输入「取消」退出）
+3. boss/ops 在看板「知识审批」面板通过/驳回（涉及口径的候选有 ⚠ 标记）；
+   通过后规则写入向量库，修正 SQL 回填缓存 pattern（清 stale，恢复命中）
 
 ## 配置（换机器只看这一节）
 
@@ -86,6 +115,11 @@ cd E:\dify实战\agent-plugins
 | `PLATFORM_DEFAULT_PASSWORD` | 平台账号口令（env/.env；缺省首次随机生成并落盘） | 无公开默认值 |
 | `PLATFORM_DEMO_LOGIN` | 本机演示快捷登录（点角色直接进，仅 loopback） | `1`（对外部署设 `0`） |
 | `PLATFORM_PORT` | 平台端口 | `8800` |
+| `PLATFORM_MAX_UPLOAD_MB` / `PLATFORM_IMPORT_TIMEOUT` | 导入单文件上限 / e2s 导入超时 | `20` / `600` |
+| `PLATFORM_MAX_BATCH_FILES` / `PLATFORM_MAX_BATCH_MB` | 批量导入一次的文件数 / 总量上限 | `20` / `200` |
+| `E2S_LLM_RULES` | 导入时是否让 LLM 生成规则（离线回归设 `0`） | `1` |
+| `SCHEMA_DB_PATH` | 知识块存储覆盖（测试用；默认与 kb 同库） | `data/kb/kb.sqlite` |
+| `KB_OLLAMA_BASE` / `KB_EMBED_MODEL` | 向量化端点 / 模型（kb 与知识块共用） | `127.0.0.1:11434` / `bge-m3` |
 
 > 2026-11-21 已把真实 LLM 从 SiliconFlow 切到 **DeepSeek 官方 API**：
 > `LLM_API_BASE=https://api.deepseek.com`、`LLM_MODEL=deepseek-flash`。
@@ -119,7 +153,7 @@ GRANT SELECT ON excel_import.* TO 'bi_ro'@'127.0.0.1';
 
 | 指标 | 实测 | 预算 |
 |---|---|---|
-| tools token（4 插件，2026-11-21 动态预算）| 约 412 | 300+60×(n-2)=420 |
+| tools token（模型可见 3 插件；e2s 已按 expose_to_llm 隐藏）| 313 | 300+60×(n-2)=360 |
 | 决策 prompt | 461~637 字符 | — |
 | 选表耗时 | 平均 0.5ms，最慢 5.6ms | 200ms |
 | 选表 Top3 命中 | **14/14 = 100%** | — |
@@ -249,6 +283,15 @@ python -m plugins.nl2s.tests.eval_metrics_200 --json results/metrics_eval_200.js
 `nl2s` 不解析 Excel，`e2s` 不生成 SQL，两边不复制对方逻辑。
 
 ## 收尾时修掉的问题
+
+2026-11-21（网页导入 + 自学习知识库一批）：
+局部重建 catalog 会把同库其它表的索引冲掉（merge_index）；
+导入同名表 DROP 重建无预警（现预检预警 + 提交 409 二次确认）；
+纠正后近似问题仍命中缓存（现按 SQL 指纹 + **同表族**整族暂停）；
+learning 候选把表写成 `库名.表名` 被误判不存在（剥前缀归一化）；
+看板面板在变量声明前引用导致 JS TDZ 整版渲染中断；
+status_groups.paid 漏了字面量 `paid`（订单 3006 实证，评测 50 题失败）；
+--check 的 tools 预算按全量 manifest 计算，与真实请求不符（改按可见清单）。
 
 | # | 问题 | 性质 |
 |---|---|---|
@@ -387,10 +430,14 @@ cd E:\dify实战\agent-plugins
 & $PY -m plugins.nl2s.tests.selftest_guard   # SQL 安全白名单
 & $PY -m orchestrator.tests.test_contract_conformance  # 契约一致性（CLI/预算/分层）
 & $PY -m tests.team.test_platform_p0_fixes   # 平台鉴权/缓存/审计/会话回归
+& $PY -m tests.team.test_import_upload       # Excel 导入全链路（真 HTTP）
+& $PY -m platform_app.tests.test_learning_brute  # 自学习暴力测试（22 条）
+& $PY -m tests.unit.test_schema_store        # 知识块存储（跳过重算/旧块清理）
 ```
 
-> 2026-11-21 验收：offline + db 全组通过（含新增的契约一致性与平台 P0 回归）。
-> 历史文档里"7 个套件 / 29 项 / 24 项 / 46 条"等数字已过时，不要再用作文档验收基线。
+> 2026-11-21 验收：**46 个套件全通过**（offline + db；含导入全链路、
+> 自学习暴力测试、规则双 LLM 闭环、知识块存储与重建）。
+> 历史文档里"7 个套件 / 29 项 / 24 项"等数字已过时，不要再用作文档验收基线。
 
 ## 继续扩充功能
 
