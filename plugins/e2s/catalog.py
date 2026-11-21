@@ -558,6 +558,32 @@ def build_index(db, schema, descs):
     return {"db": db, "tables": tables}
 
 
+def merge_index(index_path, new_index, replaced):
+    """把本次重建的表合并进已有 _index.json，别把其它表抹掉。
+
+    为什么必须有：plugin.py 调 generate(tables=[新导入的表]) 时，
+    schema 被过滤成只剩这些表，build_index 也只包含它们。
+    直接覆盖 _index.json 会让「往已有库再导一张表」把这个库其它表的索引全部清空——
+    而 nl2s 的 columns.check_tables 正是拿 _index.json 当权威表清单，
+    于是别的表会被判成「不存在」，问数直接失败（实测可复现）。
+
+    replaced: 本次重新生成过的表名集合（它们的旧条目作废，用新的）。
+    """
+    if not os.path.isfile(index_path):
+        return new_index
+    try:
+        with open(index_path, encoding="utf-8") as f:
+            old = json.load(f)
+    except (OSError, ValueError):
+        return new_index
+    kept = {t.get("name"): t for t in (old.get("tables") or [])
+            if t.get("name") and t.get("name") not in set(replaced)}
+    for t in (new_index.get("tables") or []):
+        kept[t.get("name")] = t
+    return {"db": new_index.get("db") or old.get("db"),
+            "tables": [kept[k] for k in sorted(kept)]}
+
+
 # --------------------------------------------------------------------------
 # 5. 总入口
 # --------------------------------------------------------------------------
@@ -619,6 +645,9 @@ def generate(core, db, catalog_dir, tables=None, trace=None, use_llm=True,
 
         index = build_index(db, schema, descs)
         index_path = os.path.join(db_dir, "_index.json")
+        # 只重建了部分表时必须合并，否则这个库其它表的索引会被清空
+        if tables:
+            index = merge_index(index_path, index, replaced=set(schema))
         _atomic_write(index_path, json.dumps(index, ensure_ascii=False, indent=2) + "\n")
 
         md_files = []
@@ -630,7 +659,10 @@ def generate(core, db, catalog_dir, tables=None, trace=None, use_llm=True,
             md_files.append(p)
 
         rel_md = render_relations(relations)
-        if rel_md:
+        rel_path = os.path.join(db_dir, "00_表间关系.md")
+        # 局部重建时 relations 只覆盖本次的表；已有关系文档是人工整理过的，
+        # 用子集覆盖会把其它表的关联关系抹掉。只在「全量重建」或「首次生成」时写。
+        if rel_md and (not tables or not os.path.exists(rel_path)):
             _atomic_write(os.path.join(db_dir, "00_表间关系.md"), rel_md)
 
         return {"catalog_path": db_dir, "index_path": index_path,

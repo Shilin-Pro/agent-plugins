@@ -129,5 +129,68 @@ class E2sDryRunSafetyTest(unittest.TestCase):
         self.assertIn("ok", r)
 
 
+class CatalogIndexMergeTest(unittest.TestCase):
+    """局部重建目录时，不能把同库其它表的索引抹掉。
+
+    背景：plugin.py 只传「本次建的表」给 generate()，schema 被过滤，
+    build_index 也只含这些表。以前直接覆盖 _index.json，
+    往已有库再导一张表 → 该库其它表从索引里消失 →
+    nl2s 的 check_tables 拿 _index.json 当权威，会把它们判成"表不存在"。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="e2s_index_")
+        self.addCleanup(lambda: shutil.rmtree(self.tmp, ignore_errors=True))
+        self.path = os.path.join(self.tmp, "_index.json")
+
+    def _write(self, obj):
+        import json
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(obj, f, ensure_ascii=False)
+
+    def _read(self):
+        import json
+        with open(self.path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_merge_keeps_other_tables(self):
+        from plugins.e2s import catalog as cat
+        self._write({"db": "d", "tables": [
+            {"name": "a", "rows": 1, "cols": 2, "zh_desc": "旧A", "keywords": []},
+            {"name": "b", "rows": 5, "cols": 3, "zh_desc": "旧B", "keywords": []},
+        ]})
+        new = {"db": "d", "tables": [
+            {"name": "a", "rows": 9, "cols": 2, "zh_desc": "新A", "keywords": ["x"]},
+        ]}
+        merged = cat.merge_index(self.path, new, replaced={"a"})
+        names = [t["name"] for t in merged["tables"]]
+        self.assertEqual(names, ["a", "b"], merged)
+        self.assertEqual(merged["tables"][0]["zh_desc"], "新A", "本次重建的表要用新数据")
+        self.assertEqual(merged["tables"][1]["zh_desc"], "旧B", "其它表必须原样保留")
+
+    def test_merge_adds_new_table(self):
+        from plugins.e2s import catalog as cat
+        self._write({"db": "d", "tables": [{"name": "a", "rows": 1, "cols": 1,
+                                            "zh_desc": "A", "keywords": []}]})
+        merged = cat.merge_index(
+            self.path, {"db": "d", "tables": [{"name": "c", "rows": 2, "cols": 2,
+                                               "zh_desc": "C", "keywords": []}]},
+            replaced={"c"})
+        self.assertEqual([t["name"] for t in merged["tables"]], ["a", "c"])
+
+    def test_first_time_returns_new_index(self):
+        from plugins.e2s import catalog as cat
+        new = {"db": "d", "tables": [{"name": "a", "rows": 1, "cols": 1,
+                                      "zh_desc": "A", "keywords": []}]}
+        self.assertEqual(cat.merge_index(self.path, new, replaced={"a"}), new)
+
+    def test_corrupt_index_falls_back_to_new(self):
+        from plugins.e2s import catalog as cat
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write("not json")
+        new = {"db": "d", "tables": []}
+        self.assertEqual(cat.merge_index(self.path, new, replaced=set()), new)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
