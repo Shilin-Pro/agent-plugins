@@ -239,6 +239,25 @@ tbody tr:hover td{background:#fafbfc}
   .plugin-info{display:none}
   .login-card{width:min(392px,92vw)}
 }
+/* ---------------- Excel 导入 ---------------- */
+.imp-row{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;margin-top:12px}
+.imp-f{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted)}
+.imp-f input{padding:7px 10px;border:1px solid var(--line);border-radius:var(--radius-sm);
+  background:#fff;min-width:190px;font-size:13px}
+.imp-f input:focus{outline:none;border-color:var(--blue)}
+.imp-hint{margin-top:10px;font-size:12px;color:var(--muted-2);line-height:1.7}
+.imp-tab{border:1px solid var(--line);border-radius:var(--radius-sm);padding:10px 12px;margin-top:10px;background:#fbfcfd}
+.imp-tab-h{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.imp-cols{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.imp-col{font-size:12px;background:#fff;border:1px solid var(--line);border-radius:6px;
+  padding:2px 7px;color:var(--text)}
+.imp-col i{font-style:normal;color:var(--muted-2);font-size:11px;margin-left:3px}
+.imp-ok{margin-top:12px;padding:10px 12px;border-radius:var(--radius-sm);
+  background:var(--ok-weak);color:var(--ok);font-size:13px}
+.imp-err{margin-top:12px;padding:10px 12px;border-radius:var(--radius-sm);
+  background:var(--bad-weak);color:var(--bad);font-size:13px}
+.imp-warn{margin-top:8px;padding:10px 12px;border-radius:var(--radius-sm);
+  background:var(--warn-weak);color:var(--warn);font-size:12.5px;line-height:1.7}
 </style>
 </head><body>
 <div class="app">
@@ -251,6 +270,7 @@ tbody tr:hover td{background:#fafbfc}
     <div class="search"><input id="sessSearch" placeholder="搜索对话" oninput="filterSessions()"></div>
     <div class="nav">
       <a id="nav-chat" class="active" onclick="show('chat')"><span class="ic">💬</span>对话</a>
+      <a id="nav-import" class="hide" onclick="show('import')"><span class="ic">📥</span>导入 Excel</a>
       <a id="nav-dashboard" class="hide" onclick="show('dashboard')"><span class="ic">📊</span>数据看板</a>
       <a id="nav-audit" class="hide" onclick="show('audit')"><span class="ic">🛡</span>写操作审计</a>
       <a id="nav-saved" class="hide" onclick="show('saved')"><span class="ic">📌</span>沉淀查询</a>
@@ -298,6 +318,29 @@ tbody tr:hover td{background:#fafbfc}
     <section class="view" id="view-saved"><div class="dash" id="savedBody">加载中…</div></section>
     <section class="view" id="view-kb"><div class="dash" id="kbBody">加载中…</div></section>
     <section class="view" id="view-monitor"><div class="dash" id="monitorBody">加载中…</div></section>
+
+    <section class="view" id="view-import"><div class="dash">
+      <div class="panel" style="grid-column:1/-1">
+        <h3>Excel 导入 <span class="sub">建表 + 灌数 + 生成查询目录，导入后就能直接提问</span></h3>
+        <div class="imp-row">
+          <label class="imp-f">选择文件
+            <input type="file" id="impFile" accept=".xlsx,.xls,.csv" onchange="importUpload()">
+          </label>
+          <label class="imp-f">目标库
+            <input id="impDb" placeholder="例如 sales_2026" autocomplete="off">
+          </label>
+          <label class="imp-f">表名（可选）
+            <input id="impTable" placeholder="不填则按文件名/工作表名" autocomplete="off">
+          </label>
+        </div>
+        <div class="imp-hint" id="impHint">
+          支持 .xlsx / .xls / .csv，单文件默认 ≤ 20MB。
+          选择文件后会先**预检**（只读文件、不写库），确认无误再点导入。
+        </div>
+        <div id="impPreview"></div>
+        <div id="impResult"></div>
+      </div>
+    </div></section>
   </main>
 </div><div id="loginMask" class="login-mask">
   <div class="login-card">
@@ -466,7 +509,7 @@ async function refreshPerm(){
   document.getElementById("currentUser").textContent=(d.user.name||"")+"　"+(PERM.label||"");
   document.getElementById("permBox").textContent=(PERM.plugins||[]).join(" · ")||"—";
   document.getElementById("avatar").textContent=(d.user.name||"?").slice(0,1);
-  ["chat","dashboard","audit","saved","kb","monitor"].forEach(function(p){
+  ["chat","import","dashboard","audit","saved","kb","monitor"].forEach(function(p){
     const el=document.getElementById("nav-"+p);
     if(el) el.classList.toggle("hide",(PERM.pages||[]).indexOf(p)<0);
   });
@@ -533,8 +576,11 @@ async function loadDbs(){
     const items=d.items||(d.dbs||[]).map(function(x){return{name:x,configured:true};});
     sel.innerHTML='<option value="">自动识别</option>'+
       items.map(function(x){
-        const dis=x.configured?"":" disabled";
-        const tag=x.configured?"":"（未配置）";
+        // queryable=查询账号看不看得见（权限）；configured=有没有指标口径。
+        // 两者独立：刚导入的库可能"没口径但能查"，未授权的库"有目录但查不了"。
+        const canQ=(x.queryable!==false);
+        const dis=canQ?"":' disabled';
+        const tag=!canQ?"（无查询权限）":(x.configured?"":"（无指标口径）");
         return '<option value="'+esc(x.name)+'"'+dis+'>'+esc(x.name)+tag+'</option>';
       }).join("");
     sel.value=prev;
@@ -618,22 +664,151 @@ async function restorePending(sid){
 }
 function show(name){
   ACTIVE_VIEW=name;
-  ["chat","dashboard","audit","saved","kb","monitor"].forEach(function(p){
+  ["chat","import","dashboard","audit","saved","kb","monitor"].forEach(function(p){
     const v=document.getElementById("view-"+p);
     if(v) v.classList.toggle("on",p===name);
     const n=document.getElementById("nav-"+p); if(n)n.classList.toggle("active",p===name);
   });
-  const T={chat:"对话",dashboard:"数据看板",audit:"写操作审计",saved:"沉淀查询",
+  const T={chat:"对话",import:"导入 Excel",dashboard:"数据看板",audit:"写操作审计",saved:"沉淀查询",
            kb:"知识库缓存",monitor:"采集监控"};
   document.getElementById("title").textContent=T[name]||name;
   if(name==="chat" && !document.querySelector("#chat .msg, #chat .empty")){
     renderMessages([]);
   }
+  if(name==="import")importInit();
   if(name==="dashboard")loadDashboard();
   if(name==="audit")loadAudit();
   if(name==="saved")loadSaved();
   if(name==="kb")loadKB();
   if(name==="monitor")loadMonitor();
+}
+// ---------------- Excel 导入 ----------------
+// 流程刻意分成两步：上传只做「落盘 + 预检」，确认才写库。
+// 一次性上传即导入的话，用户没机会在写库前看到"会建成什么表、多少列"。
+let IMP={path:"",name:"",db:""};
+function fmtSize(n){
+  n=Number(n||0);
+  if(n<1024) return n+" B";
+  if(n<1048576) return (n/1024).toFixed(1)+" KB";
+  return (n/1048576).toFixed(1)+" MB";
+}
+function importInit(){
+  const dbEl=document.getElementById("impDb");
+  if(dbEl&&!dbEl.value){
+    const sel=document.getElementById("dbSel");
+    if(sel&&sel.value) dbEl.value=sel.value;
+  }
+}
+async function importUpload(){
+  const f=(document.getElementById("impFile").files||[])[0];
+  const db=(document.getElementById("impDb").value||"").trim();
+  const hint=document.getElementById("impHint");
+  if(!f) return;
+  if(!db){ toast("请先填写目标库名"); document.getElementById("impFile").value=""; return; }
+  IMP={path:"",name:"",db:db};
+  document.getElementById("impResult").innerHTML="";
+  document.getElementById("impPreview").innerHTML='<div class="imp-hint">正在上传并预检…</div>';
+  hint.style.display="none";
+  try{
+    // 上传用原始字节（不是 JSON）：服务端对这条路由单独放宽了大小限制
+    const r=await fetch("/api/import/upload?name="+encodeURIComponent(f.name)
+        +"&db="+encodeURIComponent(db),
+      {method:"POST",headers:{"Content-Type":"application/octet-stream"},body:f});
+    const d=await r.json();
+    if(!d.ok){
+      document.getElementById("impPreview").innerHTML="";
+      document.getElementById("impResult").innerHTML=
+        '<div class="imp-err">预检失败：'+esc(d.error||"未知错误")
+        +(d.hint?'<div class="imp-hint">'+esc(d.hint)+'</div>':'')+'</div>';
+      hint.style.display="block";
+      return;
+    }
+    IMP={path:d.path,name:d.name,db:db};
+    renderImpPreview(d);
+  }catch(e){
+    document.getElementById("impPreview").innerHTML="";
+    document.getElementById("impResult").innerHTML=
+      '<div class="imp-err">上传失败：'+esc(String(e))+'（检查文件是否超过上限）</div>';
+    hint.style.display="block";
+  }
+}
+function renderImpPreview(d){
+  const tabs=d.tables||[];
+  let h='<div class="imp-tab-h" style="margin-top:14px"><b>预检结果</b>'
+      +'<span class="sub">'+esc(d.name)+' · '+fmtSize(d.bytes)+' · '+tabs.length+' 张表</span></div>';
+  if(!tabs.length) h+='<div class="imp-err">没有识别到可导入的表</div>';
+  tabs.forEach(function(t){
+    h+='<div class="imp-tab"><div class="imp-tab-h"><b>'+esc(t.name)+'</b>'
+      +'<span class="sub">'+esc(t.sheet||"")+' · '+Number(t.rows||0)+' 行 × '+Number(t.cols||0)+' 列</span></div>'
+      +'<div class="imp-cols">'+(t.columns||[]).map(function(c){
+          return '<span class="imp-col">'+esc(c.name)+'<i>'+esc(c.type||"")+'</i></span>';
+        }).join("")+'</div></div>';
+  });
+  h+='<div class="imp-row"><button class="new-chat" style="margin:0;padding:9px 18px" '
+    +'id="impGo" onclick="importCommit()">确认导入到 '+esc(IMP.db)+'</button>'
+    +'<span class="sub">确认后会建表并写入数据库；原文件保留在 data/uploads</span></div>';
+  document.getElementById("impPreview").innerHTML=h;
+}
+async function importCommit(){
+  if(!IMP.path) return toast("请先上传并预检");
+  const db=(document.getElementById("impDb").value||"").trim();
+  const table=(document.getElementById("impTable").value||"").trim();
+  const btn=document.getElementById("impGo");
+  if(btn){ btn.disabled=true; btn.textContent="导入中，请稍候…"; }
+  const t0=Date.now();
+  try{
+    const d=await api("/api/import/commit",
+      {method:"POST",body:JSON.stringify({path:IMP.path,db:db,table:table})});
+    const box=document.getElementById("impResult");
+    if(!d.ok){
+      box.innerHTML='<div class="imp-err">导入失败：'+esc(d.error||"未知错误")
+        +(d.hint?'<div class="imp-hint">'+esc(d.hint)+'</div>':'')+'</div>';
+    }else{
+      const data=d.data||{};
+      const tabs=data.tables||[];
+      const rows=tabs.reduce(function(a,t){return a+Number(t.rows||0);},0);
+      let h='<div class="imp-ok">导入完成：'+tabs.length+' 张表、共 '+rows+' 行 → <b>'
+        +esc(d.db)+'</b>（'+((Date.now()-t0)/1000).toFixed(1)+'s）</div>';
+      const failed=data.failed_files||[];
+      if(failed.length){
+        h+='<div class="imp-warn">有 '+failed.length+' 项没导入成功：'
+          +failed.slice(0,8).map(function(x){
+              return esc(x.file||x.table||"")+"："+esc(x.error||"");
+            }).join("；")+'</div>';
+      }
+      if(data.catalog_path){
+        h+='<div class="imp-hint">查询目录已生成：'+esc(data.catalog_path)+'</div>';
+      }
+      if(d.query_ready===false){
+        h+='<div class="imp-warn">数据已入库，但查询账号暂时看不到这个库，现在提问会报权限错误。'
+          +'<div class="imp-hint">用管理账号执行一次授权后刷新页面即可：</div>'
+          +'<pre style="white-space:pre-wrap;margin:6px 0 0">'+esc(d.grant_hint||"")+'</pre></div>';
+      }else if(d.query_ready===true){
+        h+='<div class="imp-hint">查询账号已能看到该库，可以直接提问。</div>';
+      }
+      h+='<div class="imp-row"><button class="new-chat" style="margin:0;padding:9px 18px" '
+        +'onclick="askImported(\''+esc(d.db).replace(/'/g,"\\'")+'\')">去问这个库的数据</button></div>';
+      box.innerHTML=h;
+      loadDbs();
+    }
+  }finally{
+    const b=document.getElementById("impGo");
+    if(b){ b.disabled=false; b.textContent="确认导入到 "+IMP.db; }
+  }
+}
+function askImported(db){
+  const sel=document.getElementById("dbSel");
+  if(sel){
+    // 新库可能还没进下拉（loadDbs 是异步的），先补一个选项再选中
+    if(!Array.prototype.some.call(sel.options,function(o){return o.value===db;})){
+      const o=document.createElement("option"); o.value=db; o.textContent=db; sel.appendChild(o);
+    }
+    sel.value=db;
+    localStorage.setItem("dbSel",db);
+  }
+  show("chat");
+  const inp=document.getElementById("input");
+  if(inp){ inp.value="这个库有哪些表？各有多少行？"; inp.focus(); }
 }
 </script><script>
 const EXAMPLES=[

@@ -66,6 +66,10 @@ def main():
     item = [x for x in (p.get("items") or []) if x["name"] == "excel_import"]
     check("excel_import configured=True",
           bool(item) and item[0]["configured"] is True, str(item))
+    check("excel_import queryable=True（查询账号能看到）",
+          bool(item) and item[0]["queryable"] is True, str(item))
+    check("payload 不再标记 degraded", p.get("degraded") is False,
+          p.get("degraded"))
     check("payload.default = DEFAULT_DB", p.get("default") == DEFAULT_DB,
           "default=%s" % p.get("default"))
     check("系统库不混入 payload",
@@ -82,16 +86,20 @@ def main():
     finally:
         rbacmod.ROLE_DBS = old
 
-    # ---- 5. MySQL 不可达时降级为 catalog 配置列表 ----
+    # ---- 5. MySQL 不可达时：给出 catalog 清单，且全部标 queryable=False ----
     orig_ld = nlapi_mod.list_databases
     nlapi_mod.list_databases = lambda: []
     try:
         p3 = _dbs_payload("boss")
-        check("MySQL 不可达时降级 catalog 列表",
-              sorted(p3.get("dbs") or []) == sorted(set(cfg)),
-              "dbs=%s cfg=%s" % (p3.get("dbs"), cfg))
-        all_cfg = all(x["configured"] for x in (p3.get("items") or []))
-        check("降级时所有项 configured=True", all_cfg)
+        names3 = set(p3.get("dbs") or [])
+        check("降级时仍包含全部 catalog 配置库", set(cfg) <= names3,
+              "缺=%s" % (set(cfg) - names3))
+        check("降级时标记 degraded", p3.get("degraded") is True, p3.get("degraded"))
+        check("降级时所有项 queryable=False",
+              all(x["queryable"] is False for x in (p3.get("items") or [])))
+        check("降级时 configured 仍按语义层标注",
+              all((x["configured"] is True) for x in (p3.get("items") or [])
+                  if x["name"] in cfg))
     finally:
         nlapi_mod.list_databases = orig_ld
 

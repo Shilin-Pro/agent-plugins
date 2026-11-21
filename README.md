@@ -57,7 +57,15 @@ cd E:\dify实战\agent-plugins
 # 3. 插件单独跑（不经过 orchestrator）
 & $PY -m plugins.nl2s.cli describe
 '{"db":"excel_import","question":"每个城市的订单数"}' | & $PY -m plugins.nl2s.cli run --stdin
+
+# 4. 平台网页（含「导入 Excel」：上传 → 预检 → 确认导入）
+& $PY -m platform_app.server        # 浏览器打开 http://127.0.0.1:8800
 ```
+
+> **导入 Excel**：boss 登录后左侧「导入 Excel」页，选文件 → 填目标库 → 预检（只读，不写库）
+> → 确认导入。导入后 e2s 会建表 + 生成 catalog，可以直接在对话里问这个库。
+> 注意查询走只读账号：新库需要先 `GRANT SELECT ON \`新库\`.* TO '只读账号'@'%'`，
+> 页面会直接给出这句 SQL。
 
 ## 配置（换机器只看这一节）
 

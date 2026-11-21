@@ -60,6 +60,73 @@ def _env_int(name, default):
 
 
 MAX_BODY_BYTES = max(64 * 1024, _env_int("PLATFORM_MAX_BODY_MB", 2) * 1024 * 1024)
+
+# ---------------------------------------------------------------- Excel 导入
+# 上传目录必须是 e2s 允许的根（默认 data/uploads），否则插件会以「越界」拒绝。
+# 注意是 agent-plugins/data/uploads，不是 data/platform：DATA_DIR 是平台自己的库。
+UPLOAD_ROOT = os.path.join(ROOT, "data", "uploads")
+IMPORT_EXTS = (".xlsx", ".xls", ".csv")
+MAX_UPLOAD_BYTES = max(1024 * 1024,
+                       _env_int("PLATFORM_MAX_UPLOAD_MB", 20) * 1024 * 1024)
+IMPORT_TIMEOUT_S = max(60, _env_int("PLATFORM_IMPORT_TIMEOUT", 600))
+_DB_NAME_RE = re.compile(r"^[A-Za-z0-9_\u4e00-\u9fff]{1,64}$")
+
+
+def safe_upload_name(raw):
+    """把浏览器给的文件名变成安全的落地文件名。
+
+    - 只取 basename：`../../etc/passwd` 这种不能借文件名穿越
+    - 去掉控制字符与 shell/URL 里的敏感符号，保留中文（业务文件名常见「订单明细.xlsx」）
+    - 扩展名白名单：e2s 只吃表格，传 .sh/.exe 进来没有意义而且危险
+    """
+    name = (raw or "").strip().replace("\\", "/").split("/")[-1]
+    name = re.sub(r"[\x00-\x1f\x7f\"'<>|:?*]", "", name).strip(" .")
+    if not name:
+        raise ValueError("文件名为空")
+    ext = os.path.splitext(name)[1].lower()
+    if ext not in IMPORT_EXTS:
+        raise ValueError("只支持 %s 文件，收到 %r"
+                         % ("、".join(IMPORT_EXTS), ext or name))
+    if len(name) > 120:
+        base = os.path.splitext(name)[0]
+        name = base[:120 - len(ext)] + ext
+    return name
+
+
+def new_upload_path(safe_name, ts=None):
+    """每次上传一个独立子目录：同名文件不会互相覆盖，也方便以后做批量导入。"""
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(ts or time.time()))
+    sub = os.path.join(UPLOAD_ROOT, "%s-%s" % (stamp, uuid.uuid4().hex[:8]))
+    os.makedirs(sub, exist_ok=True)
+    return os.path.join(sub, safe_name)
+
+
+def resolve_upload_path(rel):
+    """把前端回传的路径限定在 data/uploads 内。
+
+    为什么不能只信前端：确认导入时前端会把上传返回的路径再传回来，
+    这一步不校验就等于开了「读本机任意文件并导入数据库」的通道。
+    e2s 自己也有 realpath 校验，这里是第二道闸——
+    两道闸都在，才敢让 boss 一个人点按钮就把文件灌进库。
+    """
+    raw = (rel or "").strip()
+    if not raw:
+        raise ValueError("缺少文件路径")
+    p = raw if os.path.isabs(raw) else os.path.join(ROOT, raw)
+    real = os.path.realpath(p)
+    root = os.path.realpath(UPLOAD_ROOT)
+    if real != root and not real.startswith(root + os.sep):
+        raise ValueError("文件路径不在 data/uploads 下")
+    if not os.path.isfile(real):
+        raise ValueError("文件不存在（可能已被清理），请重新上传")
+    return real
+
+
+def rel_upload(real):
+    """回传给插件的相对路径（相对 agent-plugins，即 e2s 的 cwd）。"""
+    return os.path.relpath(real, ROOT).replace("\\", "/")
+
+
 REQUEST_TIMEOUT_S = max(10, _env_int("PLATFORM_REQUEST_TIMEOUT", 180))
 MAX_WORKERS = max(2, _env_int("PLATFORM_MAX_WORKERS", 32))
 # 单条消息字数上限（平台审查：16209 字符的问题会进 1 万 token 的决策 prompt，
@@ -388,30 +455,47 @@ def _db_from_text(text, known=None):
     return ""
 
 
+def _catalog_dirs():
+    """catalog 里有结构的库（导入 Excel 后 e2s 会在这里生成目录）。"""
+    base = getattr(opaths, "CATALOG_DIR", "")
+    try:
+        return {d for d in os.listdir(base)
+                if not d.startswith("_") and os.path.isdir(os.path.join(base, d))}
+    except OSError:
+        return set()
+
+
 def _dbs_payload(role):
-    """库选择器数据源：直接扫描 MySQL 真实库 + catalog 配置状态标注。
+    """库选择器数据源：MySQL 实时库 ∪ catalog 目录，分两个维度标注。
 
     旧实现按"每库一个子目录"读 CATALOG_DIR，但 catalog 实际是每库一个
     .json 文件（见 metrics.list_dbs），接口永远返回空、前端下拉框只剩
     「自动识别」，用户只能靠改问法带库名（2026-11-19 用户反馈）。
 
-    现在的语义：
-    - 主数据源 = SHOW DATABASES（排除系统库），服务器上有什么就列什么；
-    - configured 标注 catalog 语义层是否已配置——未配置的库选了也查不了
-      （nl2s 生成 SQL 依赖语义层），前端显示为禁用项，看得见、选不进坑；
-    - RBAC 过滤永远生效（缓存快路径同款检查，审计 C5）；
-    - MySQL 连不上时降级为 catalog 配置列表，接口永远有合理输出。
+    现在的语义（2026-11-21 加导入功能后再收一次）：
+    - 数据源 = SHOW DATABASES ∪ catalog 目录。
+      为什么并集：刚导入的库，查询账号可能还没被授权 SELECT，
+      SHOW DATABASES 看不到它（MySQL 只列有权限的库）。只看 live 的话，
+      用户导入完发现下拉框里没有这个库，等于白导。
+    - configured：语义层（指标口径）是否配置 → 决定能不能"指标速查"；
+    - queryable：查询账号能不能看见这个库 → 决定能不能真的查。
+      两个维度分开，前端才不会把"没授权"说成"没配置"。
+    - RBAC 过滤永远生效（缓存快路径同款检查，审计 C5）。
     """
     from plugins.nl2s import metrics as metricmod
     from plugins.nl2s import api as nlapi
     configured = set(metricmod.list_dbs())
-    live = nlapi.list_databases()
-    if not live:
-        live = sorted(configured)
-    items = [{"name": d, "configured": d in configured}
-             for d in live if rbacmod.can_use_db(role, d)]
+    live = set(nlapi.list_databases())
+    names = live | configured | _catalog_dirs()
+    items = [{"name": d,
+              "configured": d in configured,
+              "queryable": d in live}
+             for d in sorted(names) if rbacmod.can_use_db(role, d)]
     return {"ok": True, "dbs": [x["name"] for x in items],
-            "items": items, "default": DEFAULT_DB}
+            "items": items, "default": DEFAULT_DB,
+            # 降级标记：live 为空说明查询账号连不上或没权限，
+            # 前端据此提示"库列表可能不全"，而不是默默少几项。
+            "degraded": not live}
 
 
 def _with_default_db(text, db=None):
@@ -1359,6 +1443,147 @@ class Handler(BaseHTTPRequestHandler):
                                 "revoked_sessions": revoked,
                                 "message": "口令已更新，所有旧会话已失效，请重新登录"})
 
+    def _run_e2s(self, params, timeout):
+        """跑一次 e2s，返回 (env, info, 错误说明)。"""
+        rec = orch._find_record(opaths.PLUGINS_ROOT, "e2s")
+        if rec is None or not getattr(rec, "ok", False):
+            return None, None, "插件 e2s 不可用（检查 plugins/e2s）"
+        env, info = odispatch.run(rec, params, timeout_s=timeout,
+                                  plugins_root=opaths.PLUGINS_ROOT)
+        return env, info, ""
+
+    def _read_upload_bytes(self):
+        raw = self.headers.get("Content-Length") or "0"
+        try:
+            n = int(raw)
+        except (TypeError, ValueError):
+            raise ValueError("非法的 Content-Length")
+        if n <= 0:
+            raise ValueError("文件为空")
+        if n > MAX_UPLOAD_BYTES:
+            raise OverflowError(n)
+        data = self.rfile.read(n)
+        if data is None or len(data) != n:
+            raise ValueError("文件传输不完整，请重试")
+        return data
+
+    def _import_upload(self, u, user):
+        """POST /api/import/upload?name=xx.xlsx&db=yyy
+
+        只做两件事：落盘 + 让 e2s 以 inspect 模式预检（不写库）。
+        真正的写入在 /api/import/commit——预检阶段绝不能碰数据库。
+        """
+        qs = parse_qs(u.query)
+        raw_name = (qs.get("name") or [""])[0]
+        db = (qs.get("db") or [""])[0].strip()
+        try:
+            safe = safe_upload_name(raw_name)
+        except ValueError as e:
+            return self._send_json({"ok": False, "error": str(e)}, 400)
+        try:
+            data = self._read_upload_bytes()
+        except OverflowError:
+            return self._send_json(
+                {"ok": False,
+                 "error": "文件超过上限 %.0f MB（可用 PLATFORM_MAX_UPLOAD_MB 调整）"
+                          % (MAX_UPLOAD_BYTES / 1024.0 / 1024.0)}, 413)
+        except ValueError as e:
+            return self._send_json({"ok": False, "error": str(e)}, 400)
+
+        path = new_upload_path(safe)
+        try:
+            with open(path, "wb") as f:
+                f.write(data)
+        except OSError as e:
+            return self._send_json(
+                {"ok": False, "error": "写入上传目录失败：%s" % e}, 500)
+
+        rel = rel_upload(path)
+        # db 只用于让 e2s 知道目标，inspect 不建库；没填时给个占位名
+        env, _info, why = self._run_e2s(
+            {"path": rel, "db": db or "_preview", "mode": "inspect"}, 180)
+        if env is None:
+            return self._send_json({"ok": False, "error": why}, 503)
+        if not env.get("ok"):
+            err = env.get("error") or {}
+            return self._send_json(
+                {"ok": False, "path": rel, "name": safe,
+                 "error": err.get("message") or "预检失败",
+                 "code": err.get("code") or "INSPECT_FAILED",
+                 "hint": err.get("hint") or ""}, 400)
+
+        d = env.get("data") or {}
+        return self._send_json({"ok": True, "path": rel, "name": safe,
+                                "bytes": len(data),
+                                "tables": d.get("tables") or [],
+                                "db": db})
+
+    def _import_commit(self, body, user):
+        """POST /api/import/commit {path, db, table?}
+
+        这是写操作，但**不走 Gate**：Gate 是给「模型发起、用户确认」用的；
+        这里的发起人就是用户本人，点击「确认导入」即人工确认。
+        仍然照常写审计，事后可追溯谁导了什么。
+        """
+        try:
+            real = resolve_upload_path(body.get("path"))
+        except ValueError as e:
+            return self._send_json({"ok": False, "error": str(e)}, 400)
+        db = (body.get("db") or "").strip()
+        if not _DB_NAME_RE.match(db):
+            return self._send_json(
+                {"ok": False,
+                 "error": "目标库名只能用字母、数字、下划线或中文（1~64 字）"}, 400)
+        table = (body.get("table") or "").strip()
+        if table and not _DB_NAME_RE.match(table):
+            return self._send_json(
+                {"ok": False, "error": "表名只能用字母、数字、下划线或中文"}, 400)
+
+        params = {"path": rel_upload(real), "db": db, "mode": "import"}
+        if table:
+            params["table"] = table
+        t0 = time.time()
+        env, info, why = self._run_e2s(params, IMPORT_TIMEOUT_S)
+        if env is None:
+            return self._send_json({"ok": False, "error": why}, 503)
+
+        ok = bool(env.get("ok"))
+        d = env.get("data") or {}
+        err = env.get("error") or {}
+        STORE.add_audit(None, "e2s", "import_excel", params, ok,
+                        json.dumps(d if ok else err, ensure_ascii=False)[:500],
+                        int((time.time() - t0) * 1000),
+                        operator=(user or {}).get("id"),
+                        user=user,
+                        error_code="" if ok else (err.get("code") or ""))
+        out = {"ok": ok, "path": params["path"], "db": db,
+               "elapsed_ms": int((time.time() - t0) * 1000)}
+        if ok:
+            out["data"] = {"tables": d.get("tables") or [],
+                           "failed_files": d.get("failed_files") or [],
+                           "catalog_path": d.get("catalog_path") or ""}
+            # 导入成功 ≠ 马上能查：查询走的是只读账号，MySQL 只列出它有权限的库。
+            # 不主动 GRANT（改权限是运维动作，不该由一次上传偷偷完成），
+            # 但必须把"还差一步"说清楚，否则用户会以为导入失败了。
+            try:
+                from plugins.nl2s import api as nlapi
+                visible = db in set(nlapi.list_databases())
+            except Exception:  # noqa: BLE001
+                visible = False
+            out["query_ready"] = visible
+            if not visible:
+                user = (os.environ.get("NL2S_DB_USER") or "只读账号").strip()
+                out["grant_hint"] = (
+                    "查询账号 %s 还看不到这个库（MySQL 只列出有权限的库）。"
+                    "请用管理账号执行一次授权，然后刷新即可查询：\n"
+                    "GRANT SELECT ON `%s`.* TO '%s'@'%%';\nFLUSH PRIVILEGES;"
+                    % (user, db, user))
+        else:
+            out["error"] = err.get("message") or "导入失败"
+            out["code"] = err.get("code") or "IMPORT_FAILED"
+            out["hint"] = err.get("hint") or ""
+        return self._send_json(out, 200 if ok else 400)
+
     def _send_json(self, obj, code=200, headers=None):
         body = json.dumps(obj, ensure_ascii=False, default=_json_serial).encode("utf-8")
         self.send_response(code)
@@ -1503,7 +1728,8 @@ class Handler(BaseHTTPRequestHandler):
     def _allowed_page(user, path):
         """页面级权限。前端藏导航只是体验，接口必须自己拦。"""
         rules = (("/api/kb/", "kb"), ("/api/audit", "audit"),
-                 ("/api/stats/", "dashboard"), ("/api/saved", "saved"))
+                 ("/api/stats/", "dashboard"), ("/api/saved", "saved"),
+                 ("/api/import/", "import"))
         for pref, page in rules:
             if path.startswith(pref):
                 return page in rbacmod.allowed_pages((user or {}).get("role"))
@@ -1650,6 +1876,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path)
         path = u.path
+        # 上传走原始字节，不能用 _body()（它强制 application/json 且上限 2MB）。
+        # 必须在读 body 之前分流，否则 Excel 根本进不来。
+        if path == "/api/import/upload":
+            if self._cross_site():
+                return self._send_json({"ok": False, "error": "跨站请求被拒绝"}, 403)
+            user = self._require_user()
+            if not user:
+                return
+            if not self._allowed_page(user, path):
+                return self._send_json(
+                    {"ok": False, "error": "当前角色无权导入数据"}, 403)
+            return self._import_upload(u, user)
         try:
             body = self._body()
         except OverflowError:
@@ -1718,6 +1956,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._change_password(body, user)
             if not self._allowed_page(user, path):
                 return self._send_json({"ok": False, "error": "当前角色无权执行该操作"}, 403)
+
+            if path == "/api/import/commit":
+                return self._import_commit(body, user)
 
             if path == "/api/sessions":
                 sid = STORE.create_session(body.get("title") or "", user_id=user["id"])

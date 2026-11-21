@@ -26,7 +26,9 @@ ROLE_TASKS = {
 
 # 角色 -> 能看哪些页面
 ROLE_PAGES = {
-    "boss":    ["chat", "dashboard", "audit", "saved", "kb", "monitor"],
+    # import = Excel 导入页。放 e2s 权限的位置：能导入就能改库结构，
+    # 目前只有 boss 有 e2s，所以导入页也只在 boss 侧出现。
+    "boss":    ["chat", "dashboard", "audit", "saved", "kb", "monitor", "import"],
     "analyst": ["chat", "dashboard", "kb"],
     "ops":     ["chat", "audit"],
     "cs":      ["chat"],

@@ -40,6 +40,7 @@ SUITES = [
     ("platform_app.tests.selftest_cache_match", "缓存·三层匹配", "offline"),
     ("platform_app.tests.selftest_gate_persist", "确认闸门·落库与幂等", "offline"),
     ("platform_app.tests.selftest_stats", "运营看板·口径与成本", "offline"),
+    ("platform_app.tests.selftest_import_paths", "Excel 导入·路径与文件名边界", "offline"),
     ("plugins.dml.tests.test_dml", "DML 写操作", "offline"),
     ("orchestrator.tests.test_registry", "插件注册表", "offline"),
     ("orchestrator.tests.test_contract_conformance", "契约一致性（CLI/预算/分层）", "offline"),
@@ -76,6 +77,7 @@ SUITES = [
     ("tests.team.test_stock_flow_api", "团队验收·库存事件流", "db"),
     ("tests.team.test_nl2s_semantics", "团队验收·nl2s 语义回归", "db"),
     ("tests.team.test_platform_p0_fixes", "团队验收·平台P0修复回归", "db"),
+    ("tests.team.test_import_upload", "团队验收·Excel 导入全链路", "db"),
 
     ("plugins.nl2s.tests.acceptance", "契约验收 4 项", "llm"),
     ("plugins.nl2s.tests.eval_e2e", "端到端 12 题", "llm"),
