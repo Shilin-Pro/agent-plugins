@@ -42,9 +42,38 @@ _CJK = re.compile(r"[\u4e00-\u9fff]+")
 
 # 语义层目前不支持的时间表达。**必须显式拒绝**，不能当没看见——
 # 否则「上季度销售额」会被当成全时段总额返回，用户看到一个像对的错数字。
-_TIME_UNSUPPORTED = ("季度", "本周", "这周", "上周", "月初", "月底", "年初", "年底",
-                     "近三个月", "近半年", "近一年", "同比", "环比", "上年同期",
-                     "今天", "昨天", "前天", "本日", "当日")
+# 这份关键字表在解析之前先扫一遍：像「去年第一季度」这种句子里既有可解析的
+# 「去年」又有不支持的「季度」，先解析会丢掉后半段，所以必须先拒绝。
+_TIME_UNSUPPORTED = ("季度", "半年", "财年",
+                     "本周", "这周", "上周", "下周", "上个星期", "下个星期",
+                     "月初", "月底", "月末", "年初", "年底", "年末",
+                     "上旬", "中旬", "下旬",
+                     "近三个月", "近半年", "近一年", "近两年",
+                     "同比", "环比", "上年同期", "去年同期",
+                     "今天", "昨天", "前天", "明天", "后天", "本日", "当日",
+                     "前年", "明年", "后年", "下一年", "下个月", "下月")
+
+# 解析失败之后才启用：句子里确实有更复杂/未支持的时间语义时，必须 skip 回退 LLM，
+# 绝不能把「最近一周 / 过去半年 / 2026-Q1 / 3号」当成全时段。
+# 这里只放"解析器没接住"的形态，所以宁可宽一点——误判的代价只是回退 LLM。
+_TIME_CONTEXT_RX = (
+    re.compile(r"(?:上|下|本|这|那|次|第[一二三四1-4])?\s*(?:个)?\s*季度"),
+    re.compile(r"(?:上|下|本|这)?\s*半年"),
+    re.compile(r"(?:最近|近|过去|前|往后)\s*[一二三四五六七八九十百两半几]+\s*"
+               r"(?:个)?\s*(?:天|日|周|星期|礼拜|月|年|季度)"),
+    re.compile(r"(?:最近|近|过去|前)\s*\d{1,3}\s*(?:个)?\s*(?:小时|钟头)"),
+    re.compile(r"(?<!\d)\d{4}\s*年"),
+    re.compile(r"(?<!\d)\d{4}\s*[-/.]\s*\d{1,2}"),
+    re.compile(r"(?<!\d)\d{1,2}\s*月份?"),
+    re.compile(r"(?<!\d)\d{1,2}\s*[日号]"),
+    re.compile(r"(?:上|下|本|这|那)\s*(?:个)?\s*月"),
+    re.compile(r"(?:上|下)\s*个?\s*(?:星期|礼拜|周)"),
+    re.compile(r"星期[一二三四五六日天\d]|周[一二三四五六日天]"),
+    re.compile(r"(?:本|上|去|今)?\s*年度"),
+    re.compile(r"第\s*\d{1,2}\s*(?:周|天|月|日|季度)"),
+    re.compile(r"(?:今|明|昨|前|后)天"),
+    re.compile(r"(?<!\d)\d{1,2}\s*[点时]"),
+)
 
 # 不支持的计算方式。命中了就回退 LLM，不要用「总和」冒充「平均/最高/占比」。
 _OP_UNSUPPORTED = ("平均", "占比", "比例", "同比", "环比", "增长", "下降", "最大",
@@ -92,14 +121,27 @@ def load(db, semantics_dir=None):
     return sem
 
 
+_PH_STATUS_RE = re.compile(r"\{status:([a-z][a-z0-9_]*)\}")
+_PH_ANY_RE = re.compile(r"\{[^{}]*\}")
+
+
 def _resolve_filter(f, sem):
-    """把 {status:paid} 展开成 ('completed','shipped','refunded')。"""
+    """把 {status:paid} 展开成 ('completed','shipped','refunded')。
+
+    只认小写组名。拼错的占位符（{status:CLOSED} / {status_group:closed}）
+    必须显式报错，不能原样留在 SQL 里——那会变成 MySQL 1064 或恒假条件。
+    """
     def rep(m):
         vals = (sem.get("status_groups") or {}).get(m.group(1))
         if not vals:
-            raise KeyError("未定义的状态组：%s" % m.group(1))
+            raise ValueError("未定义的状态组：%s" % m.group(1))
         return "(" + ", ".join("'%s'" % str(v).replace("'", "''") for v in vals) + ")"
-    return re.sub(r"\{status:([a-z_]+)\}", rep, f)
+    out = _PH_STATUS_RE.sub(rep, f)
+    bad = _PH_ANY_RE.findall(out or "")
+    if bad:
+        raise ValueError("无法解析的占位符：%s（只支持 {status:<小写组名>}）"
+                         % "/".join(bad))
+    return out
 
 
 # ---------------------------------------------------------------- 匹配
@@ -208,8 +250,10 @@ def _value_in(question, value):
 
 
 def detect_filters(question, sem, metric):
-    """问题里出现的具体取值 -> WHERE。返回 [(dim, value, allowed)]。
+    """问题里出现的具体取值 -> [(dim, [values], allowed)]。
 
+    同一维度的多个值必须合并成 IN，不能各自 AND：实测「北京和上海的销售额」
+    被拼成 `city='北京' AND city='上海'` → 恒假 → 静默返回 0.0。
     先按"最长值优先"排，避免「上海」被当成「上海某区」的前缀；
     城市和省份重名时（上海/北京/天津/重庆），没有「省」字就优先按城市。
     """
@@ -229,7 +273,88 @@ def detect_filters(question, sem, metric):
         if any(d["key"] == d2["key"] and v == v2 for d2, v2, _ in kept):
             continue
         kept.append((d, v, ok))
-    return kept
+
+    # 按维度归并：同维度多值 -> IN (...) 的候选
+    grouped, index = [], {}
+    for d, v, ok in kept:
+        k = d["key"]
+        if k in index:
+            grouped[index[k]][1].append(v)
+        else:
+            index[k] = len(grouped)
+            grouped.append([d, [v], ok])
+    return [(d, vals, ok) for d, vals, ok in grouped]
+
+
+# ---------------------------------------------------------------- 口径冲突
+# 指标自身 filters 里"某列只能取哪些值"的约束。用户又按同一列过滤时必须检查交集，
+# 否则会拼出 `status IN (paid 组) AND status='cancelled'` 这种恒假 SQL，
+# 执行成功返回 0.0 —— 比报错更像"正确结果"（审计 P0-2）。
+_FILTER_IN_GROUP_RE = re.compile(
+    r"^\s*([A-Za-z_][\w.]*)\s+IN\s+\{status:([a-z_]+)\}\s*$", re.I)
+_FILTER_IN_LIST_RE = re.compile(
+    r"^\s*([A-Za-z_][\w.]*)\s+IN\s*\(([^)]*)\)\s*$", re.I)
+_FILTER_EQ_RE = re.compile(
+    r"^\s*([A-Za-z_][\w.]*)\s*=\s*('(?:[^'\\]|\\.)*'|\d+)\s*$")
+
+
+def _norm_col(expr):
+    return re.sub(r"[`\s]", "", str(expr or "")).lower()
+
+
+def _same_column(a, b):
+    """两个列引用是否指同一列。允许一边带表别名、一边不带。"""
+    na, nb = _norm_col(a), _norm_col(b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    ta, tb = na.split("."), nb.split(".")
+    return ta[-1] == tb[-1] and (len(ta) == 1 or len(tb) == 1)
+
+
+def _metric_constraints(metric, sem):
+    """{列: 允许取值集合}，从指标固定 filters 里解析出来。"""
+    out = {}
+    groups = sem.get("status_groups") or {}
+    for f in (metric.get("filters") or []):
+        s = str(f or "").strip()
+        m = _FILTER_IN_GROUP_RE.match(s)
+        if m:
+            vals = groups.get(m.group(2))
+            if vals:
+                out[_norm_col(m.group(1))] = {str(v) for v in vals}
+            continue
+        m = _FILTER_IN_LIST_RE.match(s)
+        if m:
+            vals = {v.strip().strip("'\"") for v in m.group(2).split(",") if v.strip()}
+            if vals:
+                out[_norm_col(m.group(1))] = vals
+            continue
+        m = _FILTER_EQ_RE.match(s)
+        if m:
+            lit = m.group(2).strip()
+            if lit[:1] in ("'", '"'):
+                out[_norm_col(m.group(1))] = {lit[1:-1]}
+    return out
+
+
+def _filter_conflict(filters, metric, sem):
+    """用户过滤与指标口径是否矛盾。矛盾返回原因，否则 None。"""
+    cons = _metric_constraints(metric, sem)
+    if not cons:
+        return None
+    for d, vals in filters:
+        for col, allowed in cons.items():
+            if not _same_column(d.get("expr"), col):
+                continue
+            bad = [v for v in vals if str(v) not in allowed]
+            if bad:
+                return ("过滤条件 %s=%s 与指标 %s 的口径冲突（该指标口径只含 %s），"
+                        "拒绝返回 0 冒充结果"
+                        % (d["key"], "/".join(bad), metric["key"],
+                           "/".join(sorted(allowed)[:8])))
+    return None
 
 
 # ---------------------------------------------------------------- 实体词守卫
@@ -251,6 +376,7 @@ _LEFTOVER_NOISE_RX = re.compile(
     r"|是多少|是什么|情况|数据|统计|查询|看看|看一下|查一下|请问|麻烦|帮我|帮忙|告诉"
     r"|从|把|跟|和|与|对"
     r"|的|了|呢|吗|吧|啊|呀|件|个|条|笔|单|位|元|块钱|款"
+    r"|有|下|这|那"
     r"|看|查|问|说|聊|谈|做)", re.I)
 
 
@@ -268,6 +394,35 @@ def _covered_by_dims(left, sem):
             if nc and len(nc) >= 2 and (nc in left or left in nc):
                 return True
     return False
+
+
+# 问句里剥掉指标/维度/时间噪音后，常残留的虚词、量词、口气字。
+# 这些单个字不构成"实体"，不能因为它们在而误杀合法问法（「帮我查下销售额」→「下」）。
+_BENIGN_CHARS = set("有下这那的要能会可在是就都也还想请给做去来往把被让对从向"
+                    "跟和与及或但而且很太挺更真再又才只仍总几好第析照度本当该")
+
+
+def _unexplained_entities(left, sem):
+    """把 leftover 里能由"维度叫法/取值"解释掉的部分剥掉，返回无法解释的残片。
+
+    为什么要单独做一层：旧的 _covered_by_dims 是"子串包含即算覆盖"，
+    「高优先级」里含维度叫法「优先级」就被判成已覆盖，残留的「高」=
+    优先级取值 high 被静默丢掉 → 返回全库总数（审计 P0-3）。
+    这里改成**严格扣除**：扣掉维度词后还剩什么，就说明用户可能问了具体实体。
+    """
+    rest = re.sub(r"\s+", "", str(left or "")).lower()
+    if not rest:
+        return ""
+    words = []
+    for d in sem.get("dimensions") or []:
+        for c in (list(d.get("values") or []) + list(d.get("synonyms") or [])
+                  + [d.get("label")]):
+            nc = re.sub(r"\s+", "", str(c or "")).lower()
+            if nc:
+                words.append(nc)
+    for w in sorted(set(words), key=len, reverse=True):
+        rest = rest.replace(w, "")
+    return rest
 
 
 # ---------------------------------------------------------------- 时间
@@ -348,46 +503,177 @@ def _month_range(y, m):
     return start.isoformat(), end.isoformat()
 
 
-def detect_time(question, anchor_dt=None, column="o.order_time"):
-    """返回 (SQL 片段, 人话标签) 或 (None, None)。基准是数据截止日，不是今天。"""
+def _month_start(dt, back=0):
+    """dt 所在月再往前 back 个月的月初。back 可以为负（往后）。"""
+    y, m = dt.year, dt.month - back
+    while m <= 0:
+        m += 12
+        y -= 1
+    while m > 12:
+        m -= 12
+        y += 1
+    return datetime.date(y, m, 1)
+
+
+def _time_between(column, start, end):
+    return "%s >= '%s' AND %s < '%s'" % (column, start, column, end)
+
+
+def _unsupported_time_reason(question):
+    """句子里有没有「解析器接不住」的时间语义。命中返回原文片段，否则 ""。"""
+    q = question or ""
+    hits = [w for w in _TIME_UNSUPPORTED if w in q]
+    if hits:
+        return "/".join(hits)
+    for rx in _TIME_CONTEXT_RX:
+        m = rx.search(q)
+        if m:
+            return m.group(0)
+    return ""
+
+
+# 最近N天/周/月/年；近N个?月。只认阿拉伯数字——中文数词（近三个月/最近一周）
+# 留给 _unsupported_time_reason 拒绝，宁可回退 LLM，也不猜区间。
+_T_REL_RE = re.compile(
+    r"(?:最近|近|过去)\s*(\d{1,3})\s*(?:个)?\s*(天|日|周|星期|礼拜|个月|月|年)")
+# ISO 年月：2026-01 / 2026/1 / 2026.1（后面不能紧跟数字，避免吃掉 2026-011）
+_T_ISO_MONTH_RE = re.compile(r"(?<!\d)(\d{4})\s*[-/.]\s*(\d{1,2})(?!\d)")
+
+
+def detect_time(question, anchor_dt=None, column=""):
+    """返回 (SQL 片段, 标签)。解析不了时：
+
+      - 句子里没有时间语义          -> (None, None)
+      - 有时间语义但不敢安全解析    -> (None, "为什么不能解析")
+
+    第二个返回值是"拒绝理由"的通道：调用方必须把非空理由转成 skip，
+    **绝不能当全时段返回**（「上季度/过去半年/2026-Q1」都会走到这里）。
+
+    时间基准是数据截止日（anchor），不是 CURDATE()：业务库多是历史快照。
+    """
     a = anchor_dt or datetime.datetime.now()
     q = question or ""
-    m = re.search(r"(\d{4})\s*年\s*(\d{1,2})\s*月", q)
+
+    # 0) 比"月"更细的日期（2026-01-05 / 1月5日）：语义层只支持到月粒度。
+    #    绝不能悄悄退化成整月区间——那是"看起来对的错区间"。
+    m = re.search(r"(?<!\d)(\d{4})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{1,2})(?!\d)", q)
     if m:
-        s, e = _month_range(int(m.group(1)), int(m.group(2)))
-        return ("%s >= '%s' AND %s < '%s'" % (column, s, column, e)), "%s年%s月" % (m.group(1), m.group(2))
-    if re.search(r"本月|这个月", q):
+        return None, "%s（具体日期只支持到月粒度）" % m.group(0)
+    m = re.search(r"(\d{4}\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]", q)
+    if m:
+        return None, "%s月%s日（具体日期只支持到月粒度）" % (m.group(2), m.group(3))
+
+    # 1) 相对区间（阿拉伯数字）：最近N天 / 最近N周 / 最近N个月 / 最近N年
+    m = _T_REL_RE.search(q)
+    if m:
+        n, unit = int(m.group(1)), m.group(2)
+        if n >= 1:
+            if unit in ("天", "日"):
+                start = (a - datetime.timedelta(days=n - 1)).date()
+                end = (a + datetime.timedelta(days=1)).date()
+                return (_time_between(column, start.isoformat(), end.isoformat()),
+                        "最近%d天" % n)
+            if unit in ("周", "星期", "礼拜"):
+                start = (a - datetime.timedelta(days=7 * n - 1)).date()
+                end = (a + datetime.timedelta(days=1)).date()
+                return (_time_between(column, start.isoformat(), end.isoformat()),
+                        "最近%d周" % n)
+            if unit == "年":
+                s = datetime.date(a.year - (n - 1), 1, 1)
+                e = datetime.date(a.year + 1, 1, 1)
+                return (_time_between(column, s.isoformat(), e.isoformat()),
+                        "最近%d年" % n)
+            # 月：含本月在内往前 n 个月（自然月边界，不是 30 天）
+            s = _month_start(a, n - 1)
+            e = _month_start(a, -1)
+            return (_time_between(column, s.isoformat(), e.isoformat()),
+                    "最近%d个月" % n)
+
+    # 2) 显式年月（ISO 写法）：2026-01
+    m = _T_ISO_MONTH_RE.search(q)
+    if m:
+        y, mo = int(m.group(1)), int(m.group(2))
+        if 1 <= mo <= 12:
+            s, e = _month_range(y, mo)
+            return (_time_between(column, s, e), "%04d-%02d" % (y, mo))
+        return None, "%s-%s 不是有效月份" % (m.group(1), m.group(2))
+
+    # 3) 显式年月（中文写法）：2026年3月 / 3月份
+    m = re.search(r"(?<!\d)(\d{4})\s*年\s*(\d{1,2})\s*月份?", q)
+    if m:
+        y, mo = int(m.group(1)), int(m.group(2))
+        if 1 <= mo <= 12:
+            s, e = _month_range(y, mo)
+            return (_time_between(column, s, e), "%d年%d月" % (y, mo))
+        return None, "%s年%s月 不是有效月份" % (m.group(1), m.group(2))
+
+    # 4) 本月 / 上月（含口语「当月/这个月」）
+    if re.search(r"本月|这个月|当月", q):
         s, e = _month_range(a.year, a.month)
-        return ("%s >= '%s' AND %s < '%s'" % (column, s, column, e)), "本月"
+        return _time_between(column, s, e), "本月"
     if re.search(r"上月|上个月", q):
         y, mo = (a.year, a.month - 1) if a.month > 1 else (a.year - 1, 12)
         s, e = _month_range(y, mo)
-        return ("%s >= '%s' AND %s < '%s'" % (column, s, column, e)), "上月"
-    m = re.search(r"(?:最近|近)\s*(\d{1,2})\s*天", q)
+        return _time_between(column, s, e), "上月"
+
+    # 5) 显式整年：2026年
+    m = re.search(r"(?<!\d)(\d{4})\s*年", q)
     if m:
-        n = max(1, int(m.group(1)))
-        start = (a - datetime.timedelta(days=n - 1)).date().isoformat()
-        end = (a + datetime.timedelta(days=1)).date().isoformat()
-        return ("%s >= '%s' AND %s < '%s'" % (column, start, column, end)), "最近%s天" % n
-    if re.search(r"今年", q):
-        s, e = _month_range(a.year, 1)[0], _month_range(a.year, 12)[1]
-        return ("%s >= '%s' AND %s < '%s'" % (column, s, column, e)), "今年"
-    if re.search(r"去年", q):
-        s, e = _month_range(a.year - 1, 1)[0], _month_range(a.year - 1, 12)[1]
-        return ("%s >= '%s' AND %s < '%s'" % (column, s, column, e)), "去年"
-    m = re.search(r"(\d{1,2})\s*月", q)
+        y = int(m.group(1))
+        s = datetime.date(y, 1, 1).isoformat()
+        e = datetime.date(y + 1, 1, 1).isoformat()
+        return _time_between(column, s, e), "%d年" % y
+
+    # 6) 今年 / 去年（带月份时先按"去年12月"处理，别只返回整年）
+    m = re.search(r"(今年|本年度|本年|去年|上年度|上年)\s*(\d{1,2})\s*月份?", q)
+    if m:
+        cur = m.group(1) in ("今年", "本年度", "本年")
+        y = a.year if cur else a.year - 1
+        mo = int(m.group(2))
+        if 1 <= mo <= 12:
+            s, e = _month_range(y, mo)
+            return (_time_between(column, s, e),
+                    "%s%d月" % (m.group(1), mo))
+        return None, "%s%s月 不是有效月份" % (m.group(1), m.group(2))
+    if re.search(r"今年|本年度|本年", q):
+        s = datetime.date(a.year, 1, 1).isoformat()
+        e = datetime.date(a.year + 1, 1, 1).isoformat()
+        return _time_between(column, s, e), "今年"
+    if re.search(r"去年|上年度|上年", q):
+        s = datetime.date(a.year - 1, 1, 1).isoformat()
+        e = datetime.date(a.year, 1, 1).isoformat()
+        return _time_between(column, s, e), "去年"
+
+    # 7) 裸月份：6月 / 6月份。**用数据截止年的锚点年**，不能推成上一年
+    #    （实测踩过：锚点 2026-03 时「6月」被推成 2025-06，静默返回 0）。
+    #    但锚点年里的这个月如果还没到（晚于截止月），就无法确定用户指哪一年，
+    #    此时拒绝回退 LLM，而不是硬猜一个会返回 0 的区间。
+    m = re.search(r"(?<!\d)(\d{1,2})\s*月份?(?!\d)", q)
     if m:
         mo = int(m.group(1))
-        if 1 <= mo <= 12:
-            y = a.year if mo <= a.month else a.year - 1
-            s, e = _month_range(y, mo)
-            return ("%s >= '%s' AND %s < '%s'" % (column, s, column, e)), "%s月" % mo
+        if not 1 <= mo <= 12:
+            return None, "%s月 不是有效月份" % m.group(1)
+        if mo > a.month:
+            return None, ("%d月 晚于数据截止月（%d-%02d），无法确定指哪一年"
+                          % (mo, a.year, a.month))
+        s, e = _month_range(a.year, mo)
+        return _time_between(column, s, e), "%d月" % mo
+
+    # 8) 解析不了，但句子里确有更复杂的时间语义 -> 交给上层 skip
+    reason = _unsupported_time_reason(q)
+    if reason:
+        return None, reason
     return None, None
 
 
 # ---------------------------------------------------------------- 渲染
 def render(sem, metric, dims, filters, time_sql, max_rows=100, limit=None):
-    """按配置拼 SQL。值全部来自白名单，仍然做一次转义。"""
+    """按配置拼 SQL。值全部来自白名单，仍然做一次转义。
+
+    filters: [(dim, [values], allowed)] —— 同维度多值合并成 IN。
+    limit:   「前N个」的 N（已按 max_rows 收紧）。为空表示不分页，
+             截断检测由 plugin 层用 max_rows+1 探测（见 plugin._run）。
+    """
     needed, seen = [], set()
     for k in (metric.get("use") or []):
         if k not in seen:
@@ -397,15 +683,22 @@ def render(sem, metric, dims, filters, time_sql, max_rows=100, limit=None):
             if k not in seen:
                 seen.add(k); needed.append(k)
     # 过滤用的维度同样需要 JOIN，否则 WHERE p.brand=... 会报 1054
-    for d, _v in filters:
+    for d, _vals in filters:
         for k in (d.get("use") or []):
             if k not in seen:
                 seen.add(k); needed.append(k)
     joins = [sem["joins"][k] for k in sem.get("join_order") or [] if k in seen]
 
     where = [_resolve_filter(f, sem) for f in (metric.get("filters") or [])]
-    for d, v in filters:
-        where.append("%s = '%s'" % (d["expr"], str(v).replace("'", "''")))
+    for d, vals in filters:
+        vals = [v for v in (vals or []) if v is not None]
+        if len(vals) > 1:
+            # 同维度多值必须 IN；逐条 AND 会拼出恒假条件，静默返回 0.0
+            where.append("%s IN (%s)" % (
+                d["expr"],
+                ", ".join("'%s'" % str(v).replace("'", "''") for v in vals)))
+        elif vals:
+            where.append("%s = '%s'" % (d["expr"], str(vals[0]).replace("'", "''")))
     if time_sql:
         where.append(time_sql)
 
@@ -428,12 +721,12 @@ def render(sem, metric, dims, filters, time_sql, max_rows=100, limit=None):
 
 
 # ---------------------------------------------------------------- 对外入口
-def _detect_limit(question, max_rows):
-    """「前 5 个 / top10」-> LIMIT。没有就返回 None。"""
+def _detect_limit(question):
+    """「前 5 个 / top10」-> 原始 N（收紧到 max_rows 由调用方做）。"""
     m = re.search(r"(?:前|top)\s*(\d{1,3})", question or "", re.I)
     if not m:
         return None
-    return max(1, min(int(m.group(1)), int(max_rows)))
+    return max(1, int(m.group(1)))
 
 
 def rank_hits(hits):
@@ -475,7 +768,7 @@ def try_answer(question, db, max_rows=100, semantics_dir=None, anchor_dt=None):
         return {"skip": term}          # 没匹配到指标时，term 是原因
 
     # 语义层听不懂的时间表达，必须明确拒绝（否则会被当成"全时段"）
-    bad_time = [w for w in _TIME_UNSUPPORTED if w in question]
+    bad_time = [w for w in _TIME_UNSUPPORTED if w in (question or "")]
     if bad_time:
         return {"skip": "时间表达暂不支持：%s" % "/".join(bad_time)}
 
@@ -507,11 +800,32 @@ def try_answer(question, db, max_rows=100, semantics_dir=None, anchor_dt=None):
         return {"skip": "维度「%s」未在语义层配置" % unknown_dim}
 
     filters_raw = detect_filters(question, sem, metric)
-    bad_filters = [(d["key"], v) for d, v, ok in filters_raw if not ok]
+    bad_filters = []
+    for d, vals, ok in filters_raw:
+        if not ok:
+            bad_filters += [(d["key"], v) for v in vals]
     if bad_filters:
         return {"skip": "指标 %s 不支持按 %s 过滤" % (
             metric["key"], "/".join("%s=%s" % x for x in bad_filters))}
-    filters = [(d, v) for d, v, ok in filters_raw if ok]
+    filters = [(d, vals) for d, vals, ok in filters_raw if ok]
+
+    # 用户过滤 vs 指标自身口径：交集为空就 skip，绝不拼出"执行成功但恒假"的 SQL
+    conflict = _filter_conflict(filters, metric, sem)
+    if conflict:
+        return {"skip": conflict}
+
+    # ---- 时间：先判定，再走实体守卫。否则「最近一周」会先被当成实体「一」，
+    # 虽然也是 skip，但理由不对；更重要的是「6月」这类裸月份在年份推不出来时
+    # 必须明确回退，不能被后面的逻辑掩盖。
+    table, alias, time_col = _source(sem)
+    col = metric.get("time_expr") or ("%s.%s" % (alias, time_col) if time_col else "")
+    time_sql, time_label = detect_time(question, anchor_dt or anchor(db, sem),
+                                       col or "t.__no_time__")
+    if time_sql and not col:      # 问了时间但没配时间列：拒绝，别当全时段
+        return {"skip": "语义层没有配置时间列（source.time_column）"}
+    if not time_sql and time_label:
+        # 句子有时间语义但解析器接不住（上季度/过去半年/最近一周/2026-Q1…）
+        return {"skip": "时间表达暂不支持：%s" % time_label}
 
     # ---- 实体词守卫：问题里剥掉指标/维度/量词噪音后剩下的实体词，
     # 必须已被某个维度取值消费掉。否则说明用户问的是某个具体实体
@@ -524,7 +838,7 @@ def try_answer(question, db, max_rows=100, semantics_dir=None, anchor_dt=None):
     #  大写 GMV，残留被守卫误当成实体；②先剥「客单价」会把「平均客单价」拆剩
     #  「平均」，再剥同义词就扑空，残留又误触发守卫）
     _strips = [term] + [x for x in (metric.get("synonyms") or []) if x]
-    _strips += [v for _d, v, _ok in filters_raw if v]
+    _strips += [v for _d, vals, _ok in filters_raw for v in vals]
     for d in dims:
         _strips += [s for s in (d.get("synonyms") or []) if s]
         if d.get("label"):
@@ -532,20 +846,33 @@ def try_answer(question, db, max_rows=100, semantics_dir=None, anchor_dt=None):
     for s in sorted({x for x in _strips if x}, key=len, reverse=True):
         residue2 = re.sub(re.escape(s), "", residue2, flags=re.I)
     left = _LEFTOVER_NOISE_RX.sub("", re.sub(r"\s+", "", residue2)).lower()
-    left = re.sub(r"[\d.\-]+", "", left)
-    if len(left) >= 2 and not _covered_by_dims(left, sem):
+    # 去掉数字和标点（2026/1 解析后残留的 "/" 不算实体；"iPhone" 的字母要留着）
+    left = re.sub(r"[^a-z\u4e00-\u9fff]+", "", left)
+    # 先剔除虚词/量词/时间残渣（本年度/当月/查下 之类），剩下才可能是实体词
+    left_core = "".join(ch for ch in left if ch not in _BENIGN_CHARS)
+    if len(left_core) >= 2 and not _covered_by_dims(left_core, sem):
         return {"skip": "问题含实体词「%s」，它不是指标 %s 的任何维度取值，回退 LLM"
-                % (left[:12], metric["key"])}
+                % (left_core[:12], metric["key"])}
+    # 单字/残片守卫（审计 P0-3）：严格扣掉维度叫法后还剩什么，哪怕 1 个字也要拦。
+    # 典型：「高优先级的工单量」= 优先级拿掉了，剩「高」= 取值 high，旧逻辑
+    # 因为「优先级」是维度叫法的子串而放行 → 无过滤返回全库总数。
+    rest = _unexplained_entities(left_core, sem)
+    rest = "".join(ch for ch in rest if ch not in _BENIGN_CHARS)
+    if rest:
+        return {"skip": "问题含实体词「%s」，它不是指标 %s 的任何维度取值，回退 LLM"
+                % (rest[:12], metric["key"])}
 
-    table, alias, time_col = _source(sem)
-    col = metric.get("time_expr") or ("%s.%s" % (alias, time_col) if time_col else "")
-    time_sql, time_label = detect_time(question, anchor_dt or anchor(db, sem),
-                                       col or "t.__no_time__")
-    if time_sql and not col:      # 问了时间但没配时间列：拒绝，别当全时段
-        return {"skip": "语义层没有配置时间列（source.time_column）"}
+    want_limit = _detect_limit(question)
+    try:
+        want_limit = int(want_limit) if want_limit is not None else None
+    except (TypeError, ValueError):
+        want_limit = None
+    limit = min(want_limit, int(max_rows)) if want_limit else None
 
-    sql = render(sem, metric, dims, filters, time_sql, max_rows,
-                 limit=_detect_limit(question, max_rows))
+    try:
+        sql = render(sem, metric, dims, filters, time_sql, max_rows, limit=limit)
+    except ValueError as e:       # 配置里的占位符/状态组拼错：skip 回退，不打 SQL
+        return {"skip": "语义配置错误：%s" % e}
     return {
         "sql": sql,
         "metric": metric["key"],
@@ -554,6 +881,11 @@ def try_answer(question, db, max_rows=100, semantics_dir=None, anchor_dt=None):
         "unit": metric.get("unit") or "",
         "base": (metric.get("base") or ("%s %s" % (table, alias))).split()[0],
         "dims": [d["key"] for d in dims],
-        "filters": [{"dim": d["key"], "value": v} for d, v in filters],
+        "filters": [{"dim": d["key"], "value": v}
+                    for d, vals in filters for v in vals],
         "time": time_label,
+        # 截断检测/透明化用：分组查询按 max_rows+1 探测，超过则标记 truncated
+        "limit": limit,
+        "limit_requested": want_limit,
+        "row_limit": int(max_rows),
     }

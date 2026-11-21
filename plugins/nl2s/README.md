@@ -8,7 +8,7 @@
 | 做 | 不做 |
 |---|---|
 | 读 catalog 选表 | 解析 Excel / CSV |
-| 生成 SQL（云端 DeepSeek-V4.1-Flash） | 建表 / 灌数 |
+| 生成 SQL（云端 DeepSeek V4.1 Flash（deepseek-flash）） | 建表 / 灌数 |
 | 安全校验（单条 SELECT + LIMIT） | 生成 catalog 元数据 |
 | 只读执行 SELECT | 任何写操作 |
 
@@ -205,7 +205,7 @@ sql, err = guard_sql("SELECT 1 FROM 04_fact_order", 100)
 
 - Python：`E:\dify实战\excel2mysql\.venv\Scripts\python.exe`（pandas/sqlalchemy/pymysql 已装）
 - MySQL 与 LLM 配置复用 `E:\dify实战\excel2mysql\.env`，**密码与 key 不进代码、不进日志、不进返回结果**
-- 生成 SQL 走云端 DeepSeek-V4.1-Flash（`core._call_llm`），不用本地 Ollama
+- 生成 SQL 走云端 DeepSeek V4.1 Flash（deepseek-flash）（`core._call_llm`），不用本地 Ollama
 
 ## 空结果修复 + 可疑全表总数质询（v1.1.0，2026-11-19）
 

@@ -29,7 +29,12 @@ CATALOG_DIR = os.environ.get("CATALOG_DIR") or os.path.join(_AGENT_ROOT, "data",
 _COL_RE = re.compile(r"^\|\s*([A-Za-z0-9_]+)\s*\|\s*[A-Za-z]", re.M)
 _JOIN_RE = re.compile(r"JOIN\s+([A-Za-z0-9_]+)\s+([A-Za-z0-9_]+)", re.I)
 _REF_RE = re.compile(r"\b([A-Za-z][A-Za-z0-9_]*)\.([A-Za-z][A-Za-z0-9_]*)\b")
-_PH_RE = re.compile(r"\{status:([^{}]+)\}")
+# 合法占位符：组名必须是小写标识符（与 metrics._resolve_filter 的正则保持一致）。
+# 另用"任意花括号"正则先找所有占位符，才能把 {status:CLOSED}/{status_group:closed}
+# 这些"运行期会留在 SQL 里报 1064"的拼写错误抓出来。
+_PH_RE = re.compile(r"\{status:([a-z][a-z0-9_]*)\}")
+_PH_ANY_RE = re.compile(r"\{[^{}]*\}")
+_STR_LIT_RE = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
 
 
 def catalog_tables(catalog_dir, db):
@@ -47,8 +52,12 @@ def catalog_tables(catalog_dir, db):
     return out
 
 
-def _aliases(sem, tables):
-    """别名 -> 表名。来源：source.alias 和 joins 里的 JOIN x y。"""
+def _aliases(sem):
+    """别名 -> 表名。来源：source.alias、joins 里的 JOIN x y、指标 base 里的 "表 别名"。
+
+    指标 base 也要算进来：退款指标 base 是 "08_fact_refund r"，别名 r 只在 base
+    里声明。漏掉它会把合法配置误报成"未声明的别名"。
+    """
     out = {}
     src = sem.get("source") or {}
     if src.get("table"):
@@ -56,7 +65,40 @@ def _aliases(sem, tables):
     for sql in (sem.get("joins") or {}).values():
         for table, alias in _JOIN_RE.findall(sql or ""):
             out[alias] = table
+    for m in (sem.get("metrics") or []):
+        parts = (m.get("base") or "").split()
+        if not parts:
+            continue
+        table = parts[0]
+        alias = parts[1] if len(parts) > 1 else None
+        if alias:
+            out.setdefault(alias, table)
+        out.setdefault(table, table)
     return out
+
+
+def _clean_expr(text):
+    """剥掉字面量和反引号再找 "别名.列"，避免把 '%Y.%m' 之类误当成引用。"""
+    return _STR_LIT_RE.sub("''", str(text or "")).replace("`", "")
+
+
+def _check_placeholders(text, where, groups, errs):
+    """status 占位符必须写成 {status:<小写组名>} 且组真实存在。
+
+    旧实现只认 `{status:([^{}]+)}` 且直接拿组名查字典：
+    `{status_group:closed}` 根本不匹配占位符正则，0 报错直接漏到运行期 1064；
+    `{status:CLOSED}` 能匹配但大小写不对，报错信息也不够直白。
+    """
+    for raw in _PH_ANY_RE.findall(str(text or "")):
+        m = _PH_RE.fullmatch(raw)
+        if not m:
+            errs.append("%s 里的占位符 %s 格式错误"
+                        "（必须写成 {status:<小写状态组名>}）" % (where, raw))
+            continue
+        if m.group(1) not in groups:
+            errs.append("%s 引用了未定义的状态组 %s（现有：%s）"
+                        % (where, m.group(1),
+                           "/".join(sorted(groups)) or "无"))
 
 
 def lint(path, catalog_dir=None):
@@ -105,11 +147,14 @@ def lint(path, catalog_dir=None):
         dims[key] = d
         if not d.get("expr"):
             errs.append("维度 %s 缺 expr" % key)
+        for uk in (d.get("use") or []):
+            if uk not in (sem.get("joins") or {}):
+                errs.append("维度 %s 的 use 引用了不存在的 join 键 %s" % (key, uk))
         if not d.get("values") and key != "month":
             warns.append("维度 %s 没有取值字典，只能按维度词识别、不能做过滤" % key)
 
     # ---- 指标
-    aliases = _aliases(sem, tables)
+    aliases = _aliases(sem)
     groups = sem.get("status_groups") or {}
     metrics = {}
     for m in sem["metrics"]:
@@ -129,16 +174,33 @@ def lint(path, catalog_dir=None):
         for dk in (m.get("dims") or []):
             if dk not in dims:
                 errs.append("指标 %s 引用了不存在的维度 %s" % (key, dk))
+        for uk in (m.get("use") or []):
+            if uk not in (sem.get("joins") or {}):
+                errs.append("指标 %s 的 use 引用了不存在的 join 键 %s" % (key, uk))
         for flt in (m.get("filters") or []):
-            for g in _PH_RE.findall(flt):
-                if g not in groups:
-                    errs.append("指标 %s 的过滤引用了未定义的状态组 %s" % (key, g))
+            _check_placeholders(flt, "指标 %s 的过滤" % key, groups, errs)
 
-    # ---- 别名与列对账（expr / filters / 维度 expr）
+    # ---- joins：引用的表/别名/字段必须真实存在（审计 P1-4：
+    #      旧实现只看 JOIN 里的别名，表不存在/别名拼错都静默放过，运行期才 1146/1054）
+    joins = sem.get("joins") or {}
+    for jk, jsql in joins.items():
+        for table, _alias in _JOIN_RE.findall(jsql or ""):
+            if tables and table not in tables:
+                errs.append("joins.%s 引用了 catalog 里不存在的表 %s" % (jk, table))
+    for jk in (sem.get("join_order") or []):
+        if jk not in joins:
+            errs.append("join_order 引用了不存在的 join 键 %s" % jk)
+
+    # ---- 别名与列对账（expr / filters / 维度 expr / join 条件）
     def check_refs(text, where):
-        for alias, col in _REF_RE.findall(text or ""):
+        for alias, col in _REF_RE.findall(_clean_expr(text)):
             if alias not in aliases:
-                continue                      # 子查询/函数里的别名不校验
+                # 旧实现这里 continue：维度 expr 里把 a.team 写成 p.team 会静默通过，
+                # 运行期 SQL 直接 1054。配置里的表达式只该引用声明过的别名。
+                errs.append("%s 引用了未声明的别名 %s.%s（已声明：%s）"
+                            % (where, alias, col,
+                               "/".join(sorted(set(aliases))) or "无"))
+                continue
             table = aliases[alias]
             if tables and table in tables and col not in tables[table]:
                 errs.append("%s 引用了 %s.%s，但 %s 没有这个字段"
@@ -150,6 +212,8 @@ def lint(path, catalog_dir=None):
         check_refs(m.get("expr"), "指标 %s" % m["key"])
         for flt in (m.get("filters") or []):
             check_refs(flt, "指标 %s 的过滤" % m["key"])
+    for jk, jsql in joins.items():
+        check_refs(jsql, "joins.%s" % jk)
 
     # ---- 同义词冲突：两个指标共用一个最长同义词会导致永远歧义
     seen = {}

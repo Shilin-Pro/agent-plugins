@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""nl2s 端到端验收：真实连 MySQL、真实调云端 DeepSeek-V4.1-Flash。
+"""nl2s 端到端验收：真实连 MySQL、真实调云端 DeepSeek V4.1 Flash（deepseek-flash）。
 
     python -m plugins.nl2s.tests.eval_e2e
 

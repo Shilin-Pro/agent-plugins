@@ -163,21 +163,40 @@ def _run(params, ctx):
     except Exception as e:  # noqa: BLE001  指标层异常绝不能影响主链路
         mres = {"skip": "指标层异常：%s: %s" % (type(e).__name__, e)}
     if mres and mres.get("sql"):
-        m_sql, m_err = guard.guard_sql(mres["sql"], max_rows,
+        # 截断透明（审计 P0-4）：分组/明细结果不能悄悄只回 max_rows 行。
+        # 这里按 max_rows+1 探测（guard/db 都按行数上限放行），多出来一行就说明
+        # 结果被截断；db.execute 的 fetchmany 上限是 100，所以 max_rows=100 时
+        # 取不到第 101 行，只能保守地按"取满 100 行"标记截断。
+        # 无维度（聚合标量）固定只回 1 行，不需要探测。
+        probe_rows = min(max_rows + 1, 100) if mres.get("dims") else max_rows
+        m_sql, m_err = guard.guard_sql(mres["sql"], probe_rows,
                                         allowed_dbs=_allowed_dbs(db))
         if not m_err:
-            m_rows, m_cols, m_ex = _execute_safe(m_sql, db, max_rows)
+            m_rows, m_cols, m_ex = _execute_safe(m_sql, db, probe_rows)
             if not m_ex:
                 metric_ms = int((time.time() - tm) * 1000)
                 trace["stages"]["metric_ms"] = metric_ms
                 trace["metric"] = mres["metric"]
-                return _ok({
+                truncated = False
+                if len(m_rows) > max_rows:
+                    truncated = True
+                    m_rows = m_rows[:max_rows]
+                elif mres.get("dims") and len(m_rows) >= probe_rows == 100:
+                    # 探测行被执行层上限（100）截住，无法多取一行验证，保守标记
+                    truncated = True
+                want_limit = mres.get("limit_requested")
+                if want_limit and int(want_limit) > int(max_rows):
+                    # 用户要「前N个」但被 max_rows 收紧：这也是截断
+                    truncated = True
+                data = {
                     "rows": m_rows,
                     "sql": m_sql,
                     "table_used": [mres.get("base") or ""],
                     "join_hints": [],
                     "columns": m_cols,
                     "row_count": len(m_rows),
+                    "truncated": truncated,
+                    "row_limit": int(max_rows),
                     "repairs": 0,
                     "prompt_chars": 0,
                     "select_ms": metric_ms,
@@ -191,7 +210,12 @@ def _run(params, ctx):
                     "metric_dims": mres.get("dims") or [],
                     "metric_filters": mres.get("filters") or [],
                     "metric_time": mres.get("time"),
-                }, metric_ms, **trace)
+                }
+                if truncated:
+                    data["notice"] = ("结果已截断：只返回前 %d 行，实际结果可能更多"
+                                      "（调大 max_rows 或缩小问题范围）" % max_rows)
+                    _trace(ctx, "指标结果已截断：max_rows=%d" % max_rows)
+                return _ok(data, metric_ms, **trace)
             _trace(ctx, "指标 SQL 执行失败，回退 LLM：%s" % str(m_ex)[:150])
         else:
             _trace(ctx, "指标 SQL 未过安全校验，回退 LLM：%s" % m_err)
@@ -401,6 +425,10 @@ def _run(params, ctx):
         return _fail("TIMEOUT", "总耗时超过 %ds" % timeout_s,
                      "缩小问题范围或调高 ctx.timeout_s", t0, **trace)
 
+    # 截断透明（审计 P0-4）：LLM 路径的 guard 已把 LIMIT 收到 max_rows，
+    # 这里判断"是否顶到上限"。取满上限就保守标记 truncated=true——
+    # 少标（把已截断说成完整）比如实多标一行危险得多。
+    llm_truncated = bool(rows) and len(rows) >= int(max_rows)
     data = {
         "rows": rows,
         "sql": gsql,
@@ -408,6 +436,8 @@ def _run(params, ctx):
         "join_hints": detail.get("join_hints", []),
         "columns": cols,
         "row_count": len(rows),
+        "truncated": llm_truncated,
+        "row_limit": int(max_rows),
         "repairs": repairs,
         "empty_repair": empty_action or "",
         "prompt_chars": pmeta["prompt_chars"],
@@ -418,6 +448,9 @@ def _run(params, ctx):
         "faq_layer": faq_info.get("layer") or "",
         "faq_terms": [h.get("term") for h in (faq_info.get("hits") or [])],
     }
+    if llm_truncated:
+        data["notice"] = ("结果已截断：只返回前 %d 行，实际结果可能更多"
+                          "（调大 max_rows 或缩小问题范围）" % max_rows)
     elapsed = int((time.time() - t0) * 1000)
     return _ok(data, elapsed, **trace)
 
@@ -453,13 +486,23 @@ def _ok(data, elapsed_ms, **meta):
 
 
 def _fail(code, message, hint, t0, **meta):
+    """失败信封。**错误码保真**（与 pluginlib.envelope.fail 语义一致）：
+
+    未登记的码（如上层靠它走降级分支的 LLM_UNAVAILABLE）不能被静默改写成
+    INTERNAL——错误码是接口契约的一部分，无声替换会让调用方看不到真实原因。
+    内置说明里没有的码，hint 兜底成"未登记的错误码（CODE）"。
+    """
     elapsed = int((time.time() - t0) * 1000)
     m = {"elapsed_ms": elapsed, "plugin": PLUGIN, "version": VERSION}
     m.update(meta)
+    code = str(code or "INTERNAL")
+    default_hint = ERRORS.get(code)
+    if default_hint is None:
+        default_hint = "未登记的错误码（%s）" % code
     return {"ok": False,
-            "error": {"code": code if code in ERRORS else "INTERNAL",
+            "error": {"code": code,
                       "message": str(message),
-                      "hint": hint or ERRORS.get(code, "")},
+                      "hint": hint or default_hint},
             "meta": m}
 
 

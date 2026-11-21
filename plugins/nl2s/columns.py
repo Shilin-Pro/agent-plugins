@@ -26,6 +26,10 @@ _TRIPLE_BARE_RE = re.compile(
     r"([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*([A-Za-z0-9_]+)\s*"
     r"\.\s*`?([A-Za-z_][A-Za-z0-9_]*)`?(?![A-Za-z0-9_])")
 _IDENT_RE = re.compile(r"`([A-Za-z0-9_]+)`\s*\.\s*`([A-Za-z0-9_]+)`")
+# 裸 table.column（不带反引号）。第一段允许数字开头：catalog 里的表名是
+# 09_fact_review 这种，`\b[A-Za-z_]` 会把它整体漏掉（审计实测漏洞就出在这里）。
+_BARE_DOT_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])([A-Za-z0-9_]+)\s*\.\s*`?([A-Za-z_][A-Za-z0-9_]*)`?")
 _ALIAS_DOT_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*`?([A-Za-z_][A-Za-z0-9_]*)`?")
 _COL_DEF_RE = re.compile(r"^\|\s*([A-Za-z_][A-Za-z0-9_]*)\s*\|")
 # FROM/JOIN 后面的表名，允许可选的 `db`. 前缀（模型常写 excel_import.04_fact_order）。
@@ -171,32 +175,57 @@ def check_columns(sql, catalog_dir, db, tables):
     返回 (problems: list[str], detail: str)。
     problems 为空 = 没发现问题（或 catalog 信息不足，宁可放过也不错杀）。
     detail 是给纠错回路的一句话说明。
+
+    列来源不再只限"选中的表"（审计 P1-5）：SQL 合法地 JOIN 了真实存在、
+    但没被 selector 选中的表时，旧实现既合不上该表的列，又会把它的别名
+    误判成"未定义"。现在按 FROM/JOIN 里实际出现的 catalog 已知表补全列定义，
+    并顺带堵上 `SELECT 09_fact_review.fake_col FROM 09_fact_review` 这种
+    "选中表之外的真表 + 假列"被整体放过的漏洞。
     """
+    body = reduce_triples(_strip_literals(sql))
+    known_tables = catalog_tables(catalog_dir, db)
+    known_set = set(known_tables)
+    referenced = []
+    for m in _FROM_RE.finditer(body):
+        pdb, tbl = m.group(1), m.group(2)
+        if pdb and pdb != db:
+            continue
+        if tbl in known_set and tbl not in referenced:
+            referenced.append(tbl)
+
     cols_by_table = {}
-    for t in tables:
+    for t in list(tables or []) + referenced:
+        if t in cols_by_table:
+            continue
         cols = table_columns(catalog_dir, db, t)
         if cols:
             cols_by_table[t] = cols
     if not cols_by_table:
         return [], ""
 
-    body = reduce_triples(_strip_literals(sql))
     problems = []
 
     # 1) 显式 table.column：表在清单里但没有这一列 → 确定是错
-    for tbl, col in _IDENT_RE.findall(body):
-        if tbl in cols_by_table and col not in cols_by_table[tbl]:
-            owners = [t for t, cs in cols_by_table.items() if col in cs]
-            problems.append(
-                "%s 没有 %s 列（%s 的可用列：%s）%s"
-                % (tbl, col, tbl, "、".join(cols_by_table[tbl][:14]),
-                   ("；%s 才有 %s" % ("、".join(owners), col)) if owners else ""))
+    #    反引号写法与裸写法都要查：`09_fact_review`.`fake_col` 和
+    #    09_fact_review.fake_col 是同一条错，但旧实现只认前者。
+    seen_problems = set()
+    for tbl, col in (_IDENT_RE.findall(body) + _BARE_DOT_RE.findall(body)):
+        if tbl not in cols_by_table or col in cols_by_table[tbl]:
+            continue
+        if (tbl, col) in seen_problems:
+            continue
+        seen_problems.add((tbl, col))
+        owners = [t for t, cs in cols_by_table.items() if col in cs]
+        problems.append(
+            "%s 没有 %s 列（%s 的可用列：%s）%s"
+            % (tbl, col, tbl, "、".join(cols_by_table[tbl][:14]),
+               ("；%s 才有 %s" % ("、".join(owners), col)) if owners else ""))
 
     # 2) 别名.column：别名能解析到具体表就核；解析不到时，只有在它既不是表名、
     #    也不是派生表别名的情况下才判"未定义"——宁可漏报，不要误杀正确 SQL。
     if not problems:
         alias_map = _aliases(body, cols_by_table)
-        known = set(catalog_tables(catalog_dir, db)) | set(cols_by_table)
+        known = known_set | set(cols_by_table)
         derived = {m.group(1).lower() for m in _DERIVED_ALIAS_RE.finditer(body)}
         for al, col in _ALIAS_DOT_RE.findall(body):
             if col.lower() in _SQL_WORDS:
