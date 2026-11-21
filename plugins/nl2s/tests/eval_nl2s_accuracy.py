@@ -165,9 +165,11 @@ QUESTIONS = [
     # 问"哪个订单"就该按订单汇总——单笔退款金额最大的那一行只是"最贵的一次退款"，
     # 不是"退款总额最高的订单"。第一版 gold 写成单行取最大，模型按订单 SUM，
     # 反而是模型的读法更对，已改 gold。
+    # 只 SELECT order_id：题面问的是单号，gold 多带一列金额时，
+    # "只答对单号"的正确回答会被判成列数不符。MySQL 允许 ORDER BY 聚合而不选它。
     ("退款金额最高的订单号是哪个",
-     "SELECT order_id, ROUND(SUM(refund_amount), 2) AS v FROM 08_fact_refund"
-     " GROUP BY order_id ORDER BY v DESC LIMIT 1",
+     "SELECT order_id FROM 08_fact_refund"
+     " GROUP BY order_id ORDER BY SUM(refund_amount) DESC LIMIT 1",
      "top", "分组后排序取第一"),
 
     # 原先问"所有退货的商品件数"，refund_qty 列与关联明细的 quantity 是两套口径，

@@ -297,8 +297,18 @@ def _run(params, ctx):
                      "重试一次；若反复出现，说明 catalog 缺少对应字段说明",
                      t0, rejected_sql=sql[:500], **trace)
 
+    # ---- 执行前的表名预校验：模型会凭空写出 "04_fact_order_item"（真实表是 05_...）
+    #      这类错只有 MySQL 报 1146，报错信息里没有正确表名，纠错基本救不回来。
+    #      必须先于列名校验：表都不存在时，逐列核对没有意义，还会刷一堆噪音。
+    tab_problems, tab_detail = colmod.check_tables(gsql, catalog_dir, db)
+    if tab_problems:
+        trace["stages"]["table_check"] = tab_detail[:200]
+
     # ---- 执行前的列名预校验：把「哪张表有哪列」喂给纠错，比 MySQL 原生 1054 更有用
-    col_problems, col_detail = colmod.check_columns(gsql, catalog_dir, db, tables)
+    if tab_problems:
+        col_problems, col_detail = tab_problems, tab_detail
+    else:
+        col_problems, col_detail = colmod.check_columns(gsql, catalog_dir, db, tables)
     if col_problems:
         trace["stages"]["column_check"] = col_detail[:200]
 
@@ -314,7 +324,10 @@ def _run(params, ctx):
 
     # ---- 阶段 d：执行 + 最多 1 次纠错
     if col_problems:
-        rows, cols, exec_error = [], [], "列名不存在：" + col_detail
+        # 提示语要说清是表错还是列错：纠错模型看到"列名不存在"却要改表名，
+        # 会以为只需换列，改不到点上。
+        reason = "表名不存在：" if tab_problems else "列名不存在："
+        rows, cols, exec_error = [], [], reason + col_detail
     else:
         rows, cols, exec_error = _execute_safe(gsql, db, max_rows)
     repairs = 0

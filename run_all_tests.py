@@ -50,6 +50,7 @@ SUITES = [
     ("plugins.nl2s.tests.selftest_prompt", "prompt 拼装·主表必选", "offline"),
     ("plugins.nl2s.tests.selftest_faq", "FAQ+RAG 口径知识层", "offline"),
     ("plugins.nl2s.tests.selftest_empty_repair", "空结果修复回路", "offline"),
+    ("plugins.nl2s.tests.selftest_columns", "执行前校验·表名/别名/列名", "offline"),
     ("plugins.nl2s.tests.selftest_eval_compare", "评测器·结果比对口径", "offline"),
     ("plugins.kb.tests.selftest_kb", "知识库插件", "offline"),
     ("tests.team.test_platform_smoke", "团队验收·平台冒烟与知识库问答", "offline"),

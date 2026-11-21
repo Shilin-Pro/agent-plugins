@@ -141,6 +141,21 @@
         "03_dim_product"
       ],
       "formula": "商品只挂在叶子分类（category_level=2/3）。统计一级分类要沿 parent_id 上卷到 category_level=1 再 COUNT(DISTINCT product_id)；直接 WHERE category_level=1 JOIN product 会得到 0。"
+    },
+    {
+      "terms": [
+        "负面情感",
+        "负面评价",
+        "差评",
+        "好评",
+        "情感倾向",
+        "情感",
+        "评价倾向"
+      ],
+      "tables": [
+        "09_fact_review"
+      ],
+      "formula": "09_fact_review.sentiment 取值 positive / neutral / negative（catalog 的取值列是抽样，可能只列了前两个）；「负面/差评」= sentiment='negative'，「正面/好评」= 'positive'，「中性」= 'neutral'；没有'bad'/'good' 这类值，不要编造"
     }
   ]
 }

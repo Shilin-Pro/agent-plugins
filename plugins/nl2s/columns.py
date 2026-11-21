@@ -9,6 +9,8 @@
 所以在**执行之前**用手上的 catalog .md 做一次列名核对，
 把「哪张表有哪列 / 这个列其实在哪张表」的精确信息喂给纠错回路。
 """
+import difflib
+import json
 import os
 import re
 
@@ -26,6 +28,14 @@ _TRIPLE_BARE_RE = re.compile(
 _IDENT_RE = re.compile(r"`([A-Za-z0-9_]+)`\s*\.\s*`([A-Za-z0-9_]+)`")
 _ALIAS_DOT_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*`?([A-Za-z_][A-Za-z0-9_]*)`?")
 _COL_DEF_RE = re.compile(r"^\|\s*([A-Za-z_][A-Za-z0-9_]*)\s*\|")
+# FROM/JOIN 后面的表名，允许可选的 `db`. 前缀（模型常写 excel_import.04_fact_order）。
+# `FROM (SELECT ...)` 不会匹配：括号不是标识符，子查询里的 FROM 会单独匹配到。
+_FROM_RE = re.compile(
+    r"\b(?:from|join)\s+(?:`?([A-Za-z0-9_]+)`?\s*\.\s*)?`?([A-Za-z0-9_]+)`?",
+    re.I)
+# 派生表别名 ") t" / ") AS t"。注意 `SUM(a) AS total` 也会命中，把 total 当别名——
+# 这没有害处（只是多承认了一个别名），比"见到括号就整体放弃校验"精确得多。
+_DERIVED_ALIAS_RE = re.compile(r"\)\s*(?:as\s+)?`?([A-Za-z_][A-Za-z0-9_]*)`?", re.I)
 
 _SQL_WORDS = {
     "select", "from", "where", "group", "order", "by", "having", "limit",
@@ -49,6 +59,63 @@ def table_columns(catalog_dir, db, table):
     except OSError:
         return []
     return cols
+
+
+def catalog_tables(catalog_dir, db):
+    """这个库在 catalog 里有哪些表。优先读 _index.json，读不到退回扫 .md。
+
+    为什么不用「扫目录里的 .md」当唯一来源：目录里还有 `00_表间关系.md`
+    这种说明文件，扫出来会被当成一张表，导致"表不存在"误报。
+    """
+    p = os.path.join(catalog_dir, db, "_index.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            data = json.load(f)
+        names = [t.get("name") for t in (data.get("tables") or []) if t.get("name")]
+        if names:
+            return names
+    except (OSError, ValueError):
+        pass
+    try:
+        names = [fn[:-3] for fn in os.listdir(os.path.join(catalog_dir, db))
+                 if fn.endswith(".md") and not fn.startswith("00_")]
+        return sorted(names)
+    except OSError:
+        return []
+
+
+def check_tables(sql, catalog_dir, db):
+    """核对 SQL 里 FROM/JOIN 的表是否真实存在。
+
+    为什么必须单独查一次：`check_columns` 只核对**已选中的表**的列，
+    模型如果凭空写出 `04_fact_order_item`（真实表是 05_fact_order_item），
+    这张表根本不在 cols_by_table 里，于是整条检查直接跳过，
+    错误 SQL 一路打到 MySQL 报 1146，纠错回路拿到的提示又不含正确表名。
+    实测：这是自由问数里最常见的失败，且一次纠错救不回来。
+
+    只查 `db.table` 与裸表名；库前缀不是当前库时跳过（跨库由 guard 管）。
+    """
+    known = catalog_tables(catalog_dir, db)
+    if not known:
+        return [], ""
+    known_set = set(known)
+    body = _strip_literals(sql)
+    problems = []
+    seen = set()
+    for m in _FROM_RE.finditer(body):
+        pdb, tbl = m.group(1), m.group(2)
+        if pdb and pdb != db:
+            continue
+        if tbl in known_set or tbl in seen:
+            continue
+        seen.add(tbl)
+        close = difflib.get_close_matches(tbl, known, n=2, cutoff=0.55)
+        if close:
+            hint = "；相近的表是 %s" % "、".join(close)
+        else:
+            hint = "；这个库只有：%s" % "、".join(sorted(known)[:12])
+        problems.append("表 %s 不存在%s" % (tbl, hint))
+    return problems[:3], "；".join(problems[:3])
 
 
 def _strip_literals(sql):
@@ -125,9 +192,12 @@ def check_columns(sql, catalog_dir, db, tables):
                 % (tbl, col, tbl, "、".join(cols_by_table[tbl][:14]),
                    ("；%s 才有 %s" % ("、".join(owners), col)) if owners else ""))
 
-    # 2) 别名.column：别名能解析到具体表就核，解析不到就放过（不错杀）
+    # 2) 别名.column：别名能解析到具体表就核；解析不到时，只有在它既不是表名、
+    #    也不是派生表别名的情况下才判"未定义"——宁可漏报，不要误杀正确 SQL。
     if not problems:
         alias_map = _aliases(body, cols_by_table)
+        known = set(catalog_tables(catalog_dir, db)) | set(cols_by_table)
+        derived = {m.group(1).lower() for m in _DERIVED_ALIAS_RE.finditer(body)}
         for al, col in _ALIAS_DOT_RE.findall(body):
             if col.lower() in _SQL_WORDS:
                 continue
@@ -138,6 +208,13 @@ def check_columns(sql, catalog_dir, db, tables):
                     "%s（别名 %s）没有 %s 列，可用列：%s%s"
                     % (tbl, al, col, "、".join(cols_by_table[tbl][:14]),
                        ("；%s 才有 %s" % ("、".join(owners), col)) if owners else ""))
+            elif not tbl and al.lower() not in derived and al not in known \
+                    and al.lower() not in _SQL_WORDS:
+                # 既不是表名，也没在 FROM/JOIN 或派生表里定义过 —— 一定是写错了。
+                # 实测：模型写 o.product_id 但 FROM 里只有 p，MySQL 报 1054；
+                # 纠错只有 1 次预算，这类错经常救不回来。
+                problems.append(
+                    "别名 %s 未定义（FROM/JOIN 里没有它，也不是表名）" % al)
 
     return problems[:4], "；".join(problems[:4])
 
