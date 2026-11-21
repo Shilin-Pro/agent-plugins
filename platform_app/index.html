@@ -360,8 +360,8 @@ async function api(p,o){
   if(r.status===401 && d.login_required){ showLogin(); }
   return d;
 }
-function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){
-  return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c];});}
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){
+  return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c];});}
 function toast(msg,bad){
   const t=document.getElementById("toast");
   t.textContent=msg; t.className="toast on"+(bad?" bad":"");
@@ -585,7 +585,36 @@ async function openSession(id){
   await loadSessions();
   const d=await api("/api/sessions/"+id);
   renderMessages(d.messages||[]); show("chat");
+  // 2026-11-21 QA F02b：确认闸门已落库，刷新/重开页面后必须能恢复待确认卡片
+  // （以前只渲染 chat 响应里的卡片，刷新即丢，用户以为操作没了）。
+  await restorePending(id);
   if(window.innerWidth<=860) document.getElementById("sidebar").classList.remove("open");
+}
+async function restorePending(sid){
+  let d={};
+  try{ d=await api("/api/pending?session_id="+encodeURIComponent(sid)); }catch(e){ return; }
+  const list=d.pending||[];
+  if(!list.length) return;
+  const box=document.getElementById("chat");
+  const e=box.querySelector(".empty"); if(e)e.remove();
+  list.forEach(function(p){
+    const pv=p.preview||{};
+    let lines="";
+    if(pv.would_affect!==undefined){
+      lines='<div class="kv">影响行数：<b>'+esc(pv.would_affect)+'</b>　表：<code>'+esc(pv.table||"")+"</code></div>";
+    }
+    if(pv.tables){
+      lines='<div class="kv">将建表：'+esc((pv.tables||[]).map(function(t){return t.name+"（"+t.rows+" 行）";}).join("、"))+"</div>";
+    }
+    const html='<div class="msg assistant" data-pending="'+esc(p.id)+'">'+
+      '<div class="bubble">'+md("有一条写操作等待你确认："+(p.question||""))+'</div>'+
+      '<div class="confirm"><div class="warn">⚠ 写操作待确认</div>'+
+      '<div class="kv">插件 <code>'+esc(p.plugin)+'</code>　参数 <code>'+esc(JSON.stringify(p.params||{}))+"</code></div>"+lines+
+      '<div class="acts"><button class="btn ok" onclick="confirmOp(\''+esc(p.id)+'\')">确认执行</button>'+
+      '<button class="btn no" onclick="cancelOp(\''+esc(p.id)+'\')">取消</button></div></div></div>';
+    box.insertAdjacentHTML("beforeend",html);
+  });
+  box.scrollTop=box.scrollHeight;
 }
 function show(name){
   ACTIVE_VIEW=name;

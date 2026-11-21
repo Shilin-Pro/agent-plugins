@@ -62,6 +62,9 @@ def _env_int(name, default):
 MAX_BODY_BYTES = max(64 * 1024, _env_int("PLATFORM_MAX_BODY_MB", 2) * 1024 * 1024)
 REQUEST_TIMEOUT_S = max(10, _env_int("PLATFORM_REQUEST_TIMEOUT", 180))
 MAX_WORKERS = max(2, _env_int("PLATFORM_MAX_WORKERS", 32))
+# 单条消息字数上限（平台审查：16209 字符的问题会进 1 万 token 的决策 prompt，
+# 一次请求就把成本放大 10 倍，也是廉价的成本 DoS 面）。默认 4000 字足够。
+MAX_TEXT_CHARS = max(200, _env_int("PLATFORM_MAX_TEXT_CHARS", 4000))
 # 进程内模式省 1.3s，但没有崩溃隔离；留一个开关，出问题能立刻回退（审计 C4）。
 INPROC = (os.environ.get("PLATFORM_INPROC") or "1").strip().lower() not in (
     "0", "false", "no", "off")
@@ -156,7 +159,7 @@ WRITE_PHRASES = (
     "标记为", "标记成", "改成", "改为", "修改成", "修改订单", "更新订单",
     "删除订单", "取消订单", "把订单", "帮我把", "给我把",
     "处理退款", "退款完成", "确认退款", "通过退款",
-    "加备注", "备注一下", "追加备注", "添加备注",
+    "加备注", "加个备注", "加条备注", "备注一下", "追加备注", "添加备注",
     "调整金额", "改金额", "修改金额", "补差价",
     "升级会员", "改等级", "设置等级", "调整等级",
     "发货", "标记发货",
@@ -215,7 +218,7 @@ def _try_kb_direct(sid, text, user, t0):
                        "refs": [h["ref"] for h in hits[:3]],
                        "total_ms": total_ms, "llm_hops": 0})
     STORE.add_audit(sid, "kb", "kb_direct", {"question": text}, True,
-                    "前置路由命中 %d 条" % len(hits), total_ms)
+                    "前置路由命中 %d 条" % len(hits), total_ms, user=user)
     STORE.log_usage(user, sid, "kb", "kb:direct", text, True,
                     "", total_ms, 0, 0)
     return {"ok": True, "answer": answer, "kb_direct": True,
@@ -312,7 +315,8 @@ def _try_cache(sid, text, db_hint, user, t0):
     # SQL 透出（排错用）：缓存命中的回答看不到 SQL，出问题时无从核对口径。
     STORE.add_audit(sid, "cache", "cache_hit",
                     {"question": text, "db": db, "sql": sql[:1000]}, True,
-                    "命中 pattern#%s (%s)" % (pat["id"], how), total_ms)
+                    "命中 pattern#%s (%s)" % (pat["id"], how), total_ms,
+                    user=user)
     STORE.log_usage(user, sid, "cache", "cache:" + how, text, True, "",
                     total_ms, 0, 0)
     return {"ok": True, "answer": answer, "cache_hit": True,
@@ -362,6 +366,26 @@ def _known_dbs():
     except OSError:
         pass
     return known
+
+
+def _db_from_text(text, known=None):
+    """从句子里提取用户显式写的库名（「excel_import 库里…」）。
+
+    2026-11-21 QA D5 实测：句子里带库名时指标快路径匹配不到（candidates 返回空），
+    于是落到缓存/LLM，出现"同一问题两种口径"（16 行 vs 20 行）。这里把
+    文本里的库名提升为 picked_db，让指标/缓存/分发都按同一库执行。
+    只认 catalog/语义层里真实存在的库，避免把「订单库」这种泛称当库名。
+    """
+    known = known if known is not None else _known_dbs()
+    for m in re.finditer(r"([A-Za-z][A-Za-z0-9_]{2,})\s*(?:库|数据库)", text or ""):
+        cand = m.group(1)
+        if cand in known:
+            return cand
+    for m in re.finditer(r"`([A-Za-z][A-Za-z0-9_]{2,})`", text or ""):
+        cand = m.group(1)
+        if cand in known:
+            return cand
+    return ""
 
 
 def _dbs_payload(role):
@@ -422,19 +446,29 @@ def _answer_metric(sid, text, db, m, user, t0):
         from plugins.nl2s import api as nlapi
         from orchestrator import render as rendermod
 
-        sql, err = nlapi.guard(m["sql"], 100, db=db, extra_dbs=nlapi.extra_dbs())
+        # 多取 1 行探测截断（2026-11-21 指标审查：静默只回 2 行是"看起来对的错答案"）
+        probe_limit = 101
+        sql, err = nlapi.guard(m["sql"], probe_limit, db=db,
+                               extra_dbs=nlapi.extra_dbs())
         if err:
             return None
-        rows, cols, ex = nlapi.execute(sql, db, 100)
+        rows, cols, ex = nlapi.execute(sql, db, probe_limit)
         if ex:
             return None
+        truncated = len(rows) > 100
+        if truncated:
+            rows = rows[:100]
 
         data = {"rows": rows, "columns": cols, "sql": sql,
                 "table_used": [m.get("base") or ""], "row_count": len(rows),
+                "truncated": truncated, "row_limit": 100,
                 "path": "metric", "metric": m["metric"], "metric_name": m["name"]}
         env = {"ok": True, "data": data,
                "meta": {"plugin": "nl2s", "version": "metric", "elapsed_ms": 0}}
         answer = rendermod.build_answer(text, "nl2s", env)
+        if truncated:
+            answer += ("\n\n_（结果已截断，仅展示前 **100** 行；"
+                       "加维度筛选或缩小时间范围可看全）_")
 
         # 把口径贴出来：用户看得见「这个数是怎么算的」，这是语义层的价值所在
         cond = []
@@ -456,7 +490,7 @@ def _answer_metric(sid, text, db, m, user, t0):
         STORE.add_audit(sid, "nl2s", "metric_answer",
                         {"question": text, "db": db, "metric": m["metric"],
                          "sql": sql[:1000]},
-                        True, sql[:200], elapsed)
+                        True, sql[:200], elapsed, user=user)
         STORE.log_usage(user, sid, "nl2s", "metric:" + m["metric"], text, True,
                         "", elapsed, 0, 0)
         return {"ok": True, "answer": answer, "plugin": "nl2s",
@@ -505,22 +539,42 @@ def _take_clarify(sid, text):
     return st["q"], st["options"][idx]
 
 
-def _try_metric(sid, text, user, t0):
+def _strip_db_mentions(text):
+    """去掉句子里的「<db> 库/数据库」片段，供指标匹配使用。
+
+    指标匹配器把英文库名当"说不清的实体"会拒绝（这是对的：它不认识库名）。
+    但用户写「excel_import 库里每个城市的订单数」时，库名只是上下文，
+    不该让它挡住指标命中。这里只在**匹配前**清洗，用户原话仍原样入库。
+    """
+    return re.sub(r"[A-Za-z][A-Za-z0-9_]{2,}\s*(?:数据库|库)[里内中]?\s*",
+                  "", text or "").strip()
+
+
+def _try_metric(sid, text, user, t0, picked_db=None):
     """指标快路径：唯一答案直接出数；多个候选就摆给用户选。
 
     为什么不让代码替用户选：不同库里的同义词可能指向不同指标
     （「工单量」在售后库是工单，在订单库会因「单量」命中订单量）。
     猜错的代价是一个看起来对的错数字；让用户点一下的代价是一句话。
+
+    picked_db：前端库选择器选中的库。**已显式选库时不再弹跨库歧义**
+    （2026-11-21 QA 实测：选了 demo_aftersale 还让用户选 1/2）。
     """
     try:
         from plugins.nl2s import metrics as metricmod
         if "nl2s" not in rbacmod.allowed_plugins((user or {}).get("role")):
             return None
         cands = metricmod.candidates(text)
+        if not cands:
+            cleaned = _strip_db_mentions(text)
+            if cleaned and cleaned != text:
+                cands = metricmod.candidates(cleaned)
         # 指标快路径也是"旁路"：命中就直接执行，不经过插件分发，
         # 所以库级权限要在这里再查一次（审计 C5）。
         cands = [c for c in cands
                  if rbacmod.can_use_db((user or {}).get("role"), c.get("db"))]
+        if picked_db:
+            cands = [c for c in cands if c.get("db") == picked_db]
         if not cands:
             return None
 
@@ -533,7 +587,7 @@ def _try_metric(sid, text, user, t0):
                                "candidates": ["%s:%s" % (c["db"], c["result"]["metric"])
                                               for c in cands]})
             STORE.add_audit(sid, "nl2s", "clarify", {"question": text}, True,
-                            "候选 %d 个" % len(cands), elapsed)
+                            "候选 %d 个" % len(cands), elapsed, user=user)
             return {"ok": True, "answer": answer, "needs_clarify": True,
                     "path": "clarify", "llm_hops": 0,
                     "options": [{"db": c["db"], "metric": c["result"]["metric"],
@@ -586,6 +640,9 @@ def handle_chat(sid, text, user=None, picked_db=None):
         from plugins.nl2s import metrics as _metricmod
         if picked_db not in set(_metricmod.list_dbs()):
             picked_db = None
+    # 句子里显式写的真实库名也当成"选了库"（QA D5：带库名时指标/缓存口径不一致）
+    if not picked_db:
+        picked_db = _db_from_text(text) or None
     role = user.get("role") or "cs"
     STORE.add_message(sid, "user", text)
 
@@ -609,7 +666,8 @@ def handle_chat(sid, text, user=None, picked_db=None):
                           {"denied": True, "reason": "no_write_permission",
                            "plugins": allowed})
         STORE.add_audit(sid, "-", "denied_write", {"text": text}, False,
-                        "角色 %s 无写权限" % role, int((time.time() - t0) * 1000))
+                        "角色 %s 无写权限" % role, int((time.time() - t0) * 1000),
+                        user=user)
         STORE.log_usage(user, sid, "-", "denied:write", text, False,
                         "PERMISSION_DENIED", int((time.time() - t0) * 1000))
         return {"ok": False, "answer": msg, "denied": True,
@@ -641,7 +699,7 @@ def handle_chat(sid, text, user=None, picked_db=None):
     #     缓存又排在指标前面，于是继续返回错数字（16）。语义层比历史缓存可信。
     want_analysis = analysismod.needs_analysis(text)
     if not is_followup and not want_analysis:
-        m = _try_metric(sid, text, user, t0)
+        m = _try_metric(sid, text, user, t0, picked_db=picked_db)
         if m is not None:
             return m
 
@@ -651,7 +709,11 @@ def handle_chat(sid, text, user=None, picked_db=None):
     #   2. 要分析 —— 缓存只有原始数据，给不了分析
     #   3. 多轮会话中（有历史时，缓存返回的 JSON 格式和追问体验不一致）
     if not is_followup and not want_analysis:
-        cached = _try_cache(sid, text, db_hint=None, user=user, t0=t0)
+        # 2026-11-21 平台审查 S-02：以前恒传 db_hint=None，用户在库选择器
+        # 里显式选的库在缓存路径被忽略——同问题双库沉淀时静默返回另一个库的数据。
+        # 现在显式选库时按库硬过滤；自动识别仍允许跨库（由 pattern 自己的 db 决定）。
+        cached = _try_cache(sid, text, db_hint=(picked_db or None),
+                            user=user, t0=t0)
         if cached is not None:
             return cached
         # 缓存未命中再试知识库直通；两者都没命中要**继续走主 LLM**，
@@ -695,7 +757,8 @@ def handle_chat(sid, text, user=None, picked_db=None):
         elapsed_llm = int((time.time() - t0) * 1000)
         STORE.add_message(sid, "assistant", msg, {"llm_unavailable": True})
         STORE.add_audit(sid, "-", "llm_unavailable", {"text": text}, False,
-                        str(e)[:160], elapsed_llm)
+                        str(e)[:160], elapsed_llm, user=user,
+                        error_code="LLM_UNAVAILABLE")
         STORE.log_usage(user, sid, "-", "llm_unavailable", text, False,
                         "LLM_UNAVAILABLE", elapsed_llm)
         return {"ok": False, "answer": msg, "llm_unavailable": True,
@@ -745,7 +808,7 @@ def handle_chat(sid, text, user=None, picked_db=None):
                     plugin = d2.get("plugin")
                     params = d2.get("params") or {}
                     STORE.add_audit(sid, plugin, "fallback_retry", {"text": text}, True,
-                                    "决策兜底重跑命中插件", 0)
+                                    "决策兜底重跑命中插件", 0, user=user)
             except Exception as e:  # noqa: BLE001  兜底失败就用原结果
                 sys.stderr.write("[fallback] 重跑失败：%s\n" % e)
         else:
@@ -817,7 +880,7 @@ def handle_chat(sid, text, user=None, picked_db=None):
                            "expires_in": gatemod.PENDING_TTL,
                            "needs_confirm": True})
         STORE.add_audit(sid, plugin, "require_confirm", params, True,
-                        "待人工确认", elapsed)
+                        "待人工确认", elapsed, user=user)
         STORE.log_usage(user, sid, plugin, _intent_of(plugin, params, text),
                         text, True, "", elapsed, res.get("llm_hops") or 0)
         return {"ok": True, "needs_confirm": True, "pending": p, "answer": msg}
@@ -849,7 +912,8 @@ def handle_chat(sid, text, user=None, picked_db=None):
     if sql_out:
         audit_params["sql"] = sql_out
     STORE.add_audit(sid, plugin or "-", "read", audit_params, True,
-                    answer[:200], elapsed)
+                    answer[:200], elapsed, user=user,
+                    error_code=err_code)
     STORE.log_usage(user, sid, plugin, _intent_of(plugin, params, text), text,
                     bool(env.get("ok", True)), err_code, elapsed,
                     res.get("llm_hops") or 0,
@@ -1126,7 +1190,9 @@ def do_confirm(pid, sid=None, user=None):
         STORE.add_audit(p["session_id"], p["plugin"], "write_confirmed",
                         p["params"], ok,
                         json.dumps(env.get("data") or env.get("error"), ensure_ascii=False)[:500],
-                        int((time.time() - t0) * 1000), operator=operator)
+                        int((time.time() - t0) * 1000), operator=operator,
+                        user=user,
+                        error_code=("" if ok else ((env.get("error") or {}).get("code") or "")))
         err = "" if ok else ((env.get("error") or {}).get("code") or "")
         STORE.log_usage(user or {"id": operator or "u_confirm", "role": "ops",
                                  "dept": "写操作"},
@@ -1141,7 +1207,8 @@ def do_confirm(pid, sid=None, user=None):
     except Exception as e:  # noqa: BLE001
         STORE.add_audit(p["session_id"], p["plugin"], "write_confirmed",
                         p["params"], False, str(e)[:500],
-                        int((time.time() - t0) * 1000), operator=operator)
+                        int((time.time() - t0) * 1000), operator=operator,
+                        user=user, error_code="INTERNAL")
         GATE.finish(pid, False, "%s: %s" % (type(e).__name__, str(e)[:300]))
         return {"ok": False, "error": str(e)}
 
@@ -1167,7 +1234,7 @@ def do_cancel(pid, user=None):
     STORE.add_message(p["session_id"], "assistant", "已取消这次写操作，数据库未改动。",
                       {"cancelled": True})
     STORE.add_audit(p["session_id"], p["plugin"], "write_cancelled",
-                    p["params"], True, "用户取消", 0)
+                    p["params"], True, "用户取消", 0, user=user)
     return {"ok": True}
 
 
@@ -1192,6 +1259,33 @@ def _is_loopback(addr):
     return a in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")
 
 
+def demo_host_ok(headers, client_addr):
+    """演示快捷登录的加固前置条件（平台审查 S-03）。
+
+    以前只看「连接来源是不是本机」就发 boss 会话 Cookie：
+      - DNS rebinding 下浏览器访问 attacker.example 也解析到 127.0.0.1；
+      - README 建议的同机 nginx 反代部署时，所有远程请求的来源都是 127.0.0.1；
+      - 任意站点可以用 <img src="/quick?role=boss"> 做登录 CSRF。
+    现在四道检查：演示开关、来源回环、Host 必须是本机白名单、
+    来自反代（X-Forwarded-For）或跨站（Sec-Fetch-Site）一律拒绝。
+    返回 (ok, 原因)。
+    """
+    if not demo_login_enabled():
+        return False, "演示快捷登录已关闭（PLATFORM_DEMO_LOGIN=0）"
+    if not _is_loopback(client_addr):
+        return False, "演示快捷登录仅限本机访问"
+    if headers.get("X-Forwarded-For") or headers.get("X-Real-IP"):
+        return False, "检测到反向代理，演示快捷登录已禁用"
+    host = (headers.get("Host") or "").strip().lower()
+    hostname = host.split(":")[0].strip("[]")
+    if hostname not in ("127.0.0.1", "localhost", "::1"):
+        return False, "Host 不在本机白名单，拒绝演示登录"
+    sfs = (headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if sfs in ("cross-site", "same-site"):
+        return False, "跨站请求，拒绝演示登录"
+    return True, ""
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "AgentPlatform/1.0"
     protocol_version = "HTTP/1.1"      # 支持 keep-alive，少一次握手
@@ -1213,12 +1307,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _demo_login(self, body):
         """POST /api/login/demo {role}：本机演示快捷登录（无口令）。"""
-        if not demo_login_enabled():
-            return self._send_json({"ok": False, "demo_disabled": True,
-                                    "error": "演示快捷登录已关闭（PLATFORM_DEMO_LOGIN=0）"}, 403)
-        if not _is_loopback(self.client_address[0]):
-            return self._send_json({"ok": False,
-                                    "error": "演示快捷登录仅限本机访问"}, 403)
+        ok, why = demo_host_ok(self.headers, self.client_address[0])
+        if not ok:
+            return self._send_json(
+                {"ok": False, "demo_disabled": not demo_login_enabled(),
+                 "error": why}, 403)
         role = (body.get("role") or "").strip().lower()
         uid = (body.get("user_id") or "").strip() or ROLE_USERS.get(role) or ""
         u2 = STORE.get_user(uid) if uid else None
@@ -1227,7 +1320,7 @@ class Handler(BaseHTTPRequestHandler):
         token = STORE.create_web_session(u2["id"])
         STORE.add_audit(None, "-", "login_demo",
                         {"user_id": u2["id"], "role": u2.get("role")}, True,
-                        "本机演示快捷登录", 0)
+                        "本机演示快捷登录", 0, user=u2)
         return self._send_json(
             {"ok": True, "user": u2, "perm": rbacmod.view(u2.get("role")),
              "demo": True},
@@ -1256,10 +1349,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"ok": False, "error": str(e)}, 400)
         if not changed:
             return self._send_json({"ok": False, "error": "账号不存在"}, 404)
+        # 改密是"怀疑泄露"的标准动作：撤销该账号全部会话，旧 token 立即失效
+        # （2026-11-21 平台审查 S-08）。
+        revoked = STORE.delete_user_web_sessions(user["id"])
         STORE.add_audit(None, "-", "password_changed",
-                        {"user_id": user["id"]}, True, "用户自助修改口令", 0)
+                        {"user_id": user["id"], "revoked_sessions": revoked},
+                        True, "用户自助修改口令", 0, user=user)
         return self._send_json({"ok": True,
-                                "message": "口令已更新，下次登录用新口令"})
+                                "revoked_sessions": revoked,
+                                "message": "口令已更新，所有旧会话已失效，请重新登录"})
 
     def _send_json(self, obj, code=200, headers=None):
         body = json.dumps(obj, ensure_ascii=False, default=_json_serial).encode("utf-8")
@@ -1333,6 +1431,12 @@ class Handler(BaseHTTPRequestHandler):
             raise OverflowError(n)
         if not n:
             return {}
+        # 浏览器跨站表单/文本请求带不上 application/json；强制 JSON 能把
+        # 绝大多数 CSRF 挡在进入业务逻辑之前（平台审查 S-04）。
+        # 没有 Content-Type 的脚本请求放行（curl/内网调用），由 Origin 校验兜底。
+        ct = (self.headers.get("Content-Type") or "").strip().lower()
+        if ct and "application/json" not in ct:
+            raise ValueError("Content-Type 必须是 application/json")
         data = self.rfile.read(n)
         if data is None or len(data) != n:
             raise ValueError("请求体不完整")
@@ -1347,21 +1451,27 @@ class Handler(BaseHTTPRequestHandler):
         SameSite=Strict 已经挡住大多数跨站表单，但它对"同站子域"无效，
         旧浏览器也可能不认。这里再看 Origin（没有就退到 Referer）：
         带了且 host 不一致 -> 拒绝。
+
+        2026-11-21 平台审查 S-04 收紧：
+          - `Origin: null`（沙箱 iframe）以前 netloc 为空被放行 → 现在拒绝；
+          - 以前按 host 名比较、忽略端口（同主机异端口也被放行）→ 现在比 netloc；
+          - 没有 Origin/Referer 的脚本请求仍放行（内网 CLI 场景），
+            真正的鉴权由服务端会话保证。
         """
-        origin = self.headers.get("Origin") or ""
+        origin = self.headers.get("Origin") or self.headers.get("Referer") or ""
         if not origin:
-            origin = self.headers.get("Referer") or ""
-            if not origin:
-                # curl / 脚本没有这两个头，交给会话校验兜底
-                return False
+            return False
         try:
-            netloc = urlparse(origin).netloc
+            parsed = urlparse(origin)
         except Exception:  # noqa: BLE001
-            return False
+            return True
+        if (parsed.scheme or "").lower() not in ("http", "https"):
+            return True
+        netloc = (parsed.netloc or "").strip().lower()
         if not netloc:
-            return False
-        host = (self.headers.get("Host") or "").split(":")[0]
-        return netloc.split(":")[0] != host
+            return True
+        host = (self.headers.get("Host") or "").strip().lower()
+        return netloc != host
 
     # ---------------- 身份：只认服务端会话，不认请求体 ----------------
     def _current_user(self):
@@ -1410,8 +1520,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/quick":
                 # 书签式快捷登录：/quick?role=boss 直接进（本机 + 演示开关）。
                 # 只是把“点角色”变成可收藏的链接，鉴权模型不变。
-                if not demo_login_enabled() or not _is_loopback(
-                        self.client_address[0]):
+                # 2026-11-21 平台审查 S-03：加 Host 白名单 + 反代/跨站拒绝。
+                ok, why = demo_host_ok(self.headers, self.client_address[0])
+                if not ok:
                     return self._redirect("/?login=1")
                 role = (qs.get("role") or [""])[0].strip().lower()
                 uid = ROLE_USERS.get(role) or ""
@@ -1421,7 +1532,7 @@ class Handler(BaseHTTPRequestHandler):
                 token = STORE.create_web_session(u2["id"])
                 STORE.add_audit(None, "-", "login_demo",
                                 {"user_id": u2["id"], "role": u2.get("role")},
-                                True, "书签快捷登录", 0)
+                                True, "书签快捷登录", 0, user=u2)
                 return self._redirect("/", headers=[
                     ("Set-Cookie", authmod.cookie_header(token))])
             if path == "/api/health":
@@ -1476,7 +1587,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_json({"pending": []})
                 return self._send_json({"pending": GATE.list(sid)})
             if path == "/api/audit":
-                return self._send_json({"audit": STORE.list_audit()})
+                # 2026-11-21 平台审查 S-06：非 boss 只能看自己会话的审计，
+                # 否则运营能看到老板的问题原文与 SQL。
+                viewer = None if user.get("role") == "boss" else user
+                return self._send_json({"audit": STORE.list_audit(viewer_user=viewer)})
             if path == "/api/dbs":
                 return self._send_json(_dbs_payload(user.get("role")))
             if path == "/api/role":
@@ -1501,8 +1615,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"items": STORE.list_saved_queries()})
             if path == "/api/kb/patterns":
                 db = (qs.get("db") or [None])[0]
-                return self._send_json({"items": STORE.top_patterns(30),
-                                        "db": db})
+                # 非 boss 只看本角色沉淀（2026-11-21 平台审查 S-06）
+                scope = None if user.get("role") == "boss" else user.get("role")
+                items = STORE.top_patterns(30, scope=scope)
+                if db:
+                    items = [x for x in items if (x.get("db") or "") == db]
+                return self._send_json({"items": items, "db": db})
             if path == "/api/kb/stats":
                 days = int((qs.get("days") or ["30"])[0])
                 return self._send_json(STORE.cache_stats(days))
@@ -1517,6 +1635,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"items": _kb_candidates(
                     days, scope=user.get("role"))})
             if path == "/api/kb/harvest":
+                # 采集监控是老板专享（HARVEST_MONITOR.md）；kb 页面前缀
+                # 不能把只读页面升级成管理面（2026-11-21 平台审查 S-06）。
+                if user.get("role") != "boss":
+                    return self._send_json(
+                        {"ok": False, "error": "采集监控仅老板可见"}, 403)
                 days = int((qs.get("days") or ["7"])[0])
                 return self._send_json(STORE.harvest_stats(days))
             return self._send_json({"ok": False, "error": "not found"}, 404)
@@ -1542,12 +1665,18 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/login":
                 uid = (body.get("user_id") or body.get("user") or "").strip()
                 pwd = body.get("password") or ""
-                # 反爆破：同一账号 + 同一来源 IP 各自计数，任一被锁就拒
-                keys = ("u:" + uid, "ip:" + self.client_address[0])
+                # 反爆破：账号+来源 IP 组合计数（平台审查 S-07）。
+                # 以前 key 只有 `u:<uid>`，而未登录就能从 /api/users 枚举 uid，
+                # 攻击者在自己 IP 上连错 5 次就能把 boss 账号锁 300 秒（无需口令）。
+                # 现在按「账号+IP」计数，再叠加来源 IP 维度：锁的是攻击者自己，
+                # 换一个 IP 的合法用户不受影响。
+                ip = self.client_address[0]
+                keys = ("uip:%s|%s" % (uid, ip), "ip:" + ip)
                 blocked, wait = LOGIN.blocked(keys)
                 if blocked:
                     STORE.add_audit(None, "-", "login_blocked", {"user_id": uid},
-                                    False, "限速中，剩余 %ds" % wait, 0)
+                                    False, "限速中，剩余 %ds" % wait, 0,
+                                    user={"id": uid})
                     return self._send_json(
                         {"ok": False, "error": "尝试过于频繁，请 %d 秒后再试" % wait,
                          "retry_after": wait}, 429,
@@ -1556,7 +1685,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not u2:
                     locked = LOGIN.fail(keys)
                     STORE.add_audit(None, "-", "login_failed", {"user_id": uid},
-                                    False, "账号或口令错误", 0)
+                                    False, "账号或口令错误", 0, user={"id": uid})
                     if locked:
                         return self._send_json(
                             {"ok": False,
@@ -1567,7 +1696,7 @@ class Handler(BaseHTTPRequestHandler):
                 LOGIN.reset(keys)
                 token = STORE.create_web_session(u2["id"])
                 STORE.add_audit(None, "-", "login", {"user_id": u2["id"]}, True,
-                                "角色 %s" % u2.get("role"), 0)
+                                "角色 %s" % u2.get("role"), 0, user=u2)
                 return self._send_json(
                     {"ok": True, "user": u2, "perm": rbacmod.view(u2.get("role"))},
                     headers=[("Set-Cookie", authmod.cookie_header(token))])
@@ -1599,9 +1728,22 @@ class Handler(BaseHTTPRequestHandler):
                 # 注意：body 里的 user_id 一律忽略，身份只来自会话
                 if not text:
                     return self._send_json({"ok": False, "error": "消息为空"}, 400)
-                if sid and not self._can_access_session(sid, user):
-                    return self._send_json({"ok": False, "error": "无权访问该会话"}, 403)
-                if not sid:
+                if len(text) > MAX_TEXT_CHARS:
+                    return self._send_json(
+                        {"ok": False,
+                         "error": "消息过长（%d 字，上限 %d 字）"
+                                  % (len(text), MAX_TEXT_CHARS)}, 400)
+                if sid:
+                    # 2026-11-21 QA 实测：不存在的 session_id 会被静默接受，
+                    # 消息写进 messages 表但 sessions 里没有对应行（孤儿数据）。
+                    # 必须显式 404，让调用方先建会话。
+                    if STORE.get_session(sid) is None:
+                        return self._send_json(
+                            {"ok": False, "error": "会话不存在，请先新建会话",
+                             "session_not_found": True}, 404)
+                    if not self._can_access_session(sid, user):
+                        return self._send_json({"ok": False, "error": "无权访问该会话"}, 403)
+                else:
                     sid = STORE.create_session(text[:20], user_id=user["id"])
                 t_req = time.time()
                 trace_id = "tr_" + uuid.uuid4().hex[:12]
@@ -1628,6 +1770,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(out)
             if path == "/api/kb/promote":
                 # 手动沉淀：从某个高频问题找到它的 SQL，写进知识库并置 verified
+                # 2026-11-21 平台审查 S-01：这是写共享知识库的管理操作，
+                # 必须显式授权 + 过人工确认语义（analyst/cs 没有写权限，
+                # 以前却能 verified=1 投毒，还能删别人的沉淀）。
+                if not rbacmod.can_manage_kb(user.get("role")):
+                    return self._send_json(
+                        {"ok": False,
+                         "error": "你的角色没有知识库写权限（需要 boss/ops）"}, 403)
                 q = body.get("question") or ""
                 db = body.get("db") or ""
                 sql_text = body.get("sql") or ""
@@ -1688,6 +1837,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": False, "error": "当前角色无权执行该操作"}, 403)
             if u.path.startswith("/api/kb/patterns/"):
                 pid = u.path.rsplit("/", 1)[-1]
+                # 2026-11-21 平台审查 S-01：只有 boss/ops 能删沉淀；
+                # 非 boss 只能删本角色 scope 的沉淀，避免跨角色删别人的资产。
+                if not rbacmod.can_manage_kb(user.get("role")):
+                    return self._send_json(
+                        {"ok": False, "error": "你的角色没有知识库管理权限"}, 403)
+                pat = STORE.get_pattern(pid)
+                if not pat:
+                    return self._send_json({"ok": False, "error": "沉淀不存在"}, 404)
+                if user.get("role") != "boss" \
+                        and (pat.get("scope") or "") != user.get("role"):
+                    return self._send_json(
+                        {"ok": False, "error": "不能删除其他角色的沉淀"}, 403)
                 STORE.delete_pattern(pid)
                 return self._send_json({"ok": True})
             if u.path.startswith("/api/saved/"):
@@ -1696,6 +1857,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": True})
             if u.path.startswith("/api/sessions/"):
                 sid = u.path.rsplit("/", 1)[-1]
+                # QA D7：删不存在的会话以前静默返回 ok=true，调用方以为删掉了
+                if STORE.get_session(sid) is None:
+                    return self._send_json(
+                        {"ok": False, "error": "会话不存在"}, 404)
                 if not self._can_access_session(sid, user):
                     return self._send_json({"ok": False, "error": "无权删除该会话"}, 403)
                 STORE.delete_session(sid)

@@ -613,21 +613,30 @@ class Store(object):
 
     # ---------- 审计 ----------
     def add_audit(self, sid, plugin, action, params, ok, detail="", elapsed_ms=0,
-                  operator=None):
+                  operator=None, user=None, error_code=""):
         """写审计。
 
         operator 是"谁干的"——确认写操作时必须有，否则审计只能证明
         "有人确认了"，证明不了是谁（审计 P2 #20）。
+
+        user（2026-11-21 平台审查 S-05）：会话用户信息，补齐 audit 表
+        user_id / dept / role 三列。以前这三列 schema 加了但从不写，
+        332 行审计"操作人"100% 为空，事后无法追责。登录失败等没有
+        会话的事件也要传 {"id": 尝试的账号}，至少能归因到账号。
         """
         p = dict(params or {}) if isinstance(params, dict) else {"value": params}
         if operator:
             p["_operator"] = operator
+        u = user or {}
         with self._lock, self._conn() as c:
             c.execute(
-                "INSERT INTO audit (session_id,plugin,action,params,ok,detail,elapsed_ms,created_at) "
-                "VALUES (?,?,?,?,?,?,?,?)",
+                "INSERT INTO audit (session_id,plugin,action,params,ok,detail,"
+                "elapsed_ms,created_at,user_id,dept,role,error_code) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (sid, plugin, action, json.dumps(p, ensure_ascii=False),
-                 1 if ok else 0, (detail or "")[:2000], int(elapsed_ms or 0), time.time()))
+                 1 if ok else 0, (detail or "")[:2000], int(elapsed_ms or 0),
+                 time.time(), u.get("id"), u.get("dept"), u.get("role"),
+                 error_code or ""))
 
     def prune_audit(self, keep_days=180):
         """审计表只增不删会拖慢查询，启动时按保留期清一次。
@@ -654,10 +663,23 @@ class Store(object):
         return n
 
 
-    def list_audit(self, limit=100):
+    def list_audit(self, limit=100, viewer_user=None):
+        """审计流水。
+
+        viewer_user 非空时只返回「自己会话」的审计行（非 boss 视角），
+        防止运营/分析读到老板和其他人的问题原文与 SQL（平台审查 S-06）。
+        boss/内部调用传 None 看全量。
+        """
         with self._lock, self._conn() as c:
-            rows = c.execute("SELECT * FROM audit ORDER BY id DESC LIMIT ?",
-                             (limit,)).fetchall()
+            if viewer_user:
+                rows = c.execute(
+                    "SELECT * FROM audit WHERE session_id IN "
+                    "(SELECT id FROM sessions WHERE user_id=?) "
+                    "ORDER BY id DESC LIMIT ?",
+                    ((viewer_user or {}).get("id"), limit)).fetchall()
+            else:
+                rows = c.execute("SELECT * FROM audit ORDER BY id DESC LIMIT ?",
+                                 (limit,)).fetchall()
         return [dict(r) for r in rows]
 
     # ---------- 待确认写操作（confirm_task） ----------
@@ -889,6 +911,18 @@ class Store(object):
             return
         with self._lock, self._conn() as c:
             c.execute("DELETE FROM web_session WHERE token=?", (token,))
+
+    def delete_user_web_sessions(self, uid):
+        """撤销某账号的全部会话（改密后调用，平台审查 S-08）。
+
+        以前登出只删当前 token、改密也不失效旧会话：会话被劫持后
+        改密+登出都踢不掉攻击者。改密是"怀疑泄露"的标准动作，必须全撤。
+        """
+        if not uid:
+            return 0
+        with self._lock, self._conn() as c:
+            cur = c.execute("DELETE FROM web_session WHERE user_id=?", (uid,))
+            return cur.rowcount or 0
 
     # ---------- 使用日志 ----------
     def log_usage(self, user, session_id, plugin, intent, question, ok,
@@ -1128,7 +1162,15 @@ class Store(object):
 
     def delete_pattern(self, pid):
         with self._lock, self._conn() as c:
-            c.execute("DELETE FROM query_pattern WHERE id=?", (pid,))
+            cur = c.execute("DELETE FROM query_pattern WHERE id=?", (pid,))
+            return cur.rowcount or 0
+
+    def get_pattern(self, pid):
+        with self._lock, self._conn() as c:
+            r = c.execute(
+                "SELECT id,question,db,sql_text,scope,creator,verified "
+                "FROM query_pattern WHERE id=?", (pid,)).fetchone()
+        return dict(r) if r else None
 
     # ---------- 缓存流水 ----------
     def add_cache_event(self, user_id, pattern_id, question, matched_by, ok, saved_ms):
@@ -1161,13 +1203,21 @@ class Store(object):
                 "by_match": [dict(r) for r in by],
                 "hit_rate_note": "命中即跳过 LLM 决策+选表+生成"}
 
-    def top_patterns(self, limit=20):
+    def top_patterns(self, limit=20, scope=None):
+        """高频沉淀。scope 给定时只返回该角色的沉淀（平台审查 S-06）。"""
         with self._lock, self._conn() as c:
-            rows = c.execute(
-                "SELECT id,question,db,sql_text,tables,hit_count,success_count,"
-                " fail_count,verified,stale,last_used,sql_fp FROM query_pattern "
-                "ORDER BY hit_count DESC, success_count DESC LIMIT ?",
-                (limit,)).fetchall()
+            if scope:
+                rows = c.execute(
+                    "SELECT id,question,db,sql_text,tables,hit_count,success_count,"
+                    " fail_count,verified,stale,last_used,sql_fp FROM query_pattern "
+                    "WHERE scope=? ORDER BY hit_count DESC, success_count DESC LIMIT ?",
+                    (scope, limit)).fetchall()
+            else:
+                rows = c.execute(
+                    "SELECT id,question,db,sql_text,tables,hit_count,success_count,"
+                    " fail_count,verified,stale,last_used,sql_fp FROM query_pattern "
+                    "ORDER BY hit_count DESC, success_count DESC LIMIT ?",
+                    (limit,)).fetchall()
         return [dict(r) for r in rows]
     # ---------- 采集监控 ----------
     def log_harvest(self, session_id, plugin, question, status, reason,

@@ -83,6 +83,17 @@ def can_use_db(role, db):
     return (db or "") in allowed
 
 
+def can_manage_kb(role):
+    """知识库写能力（沉淀/删除他人沉淀/采集监控）。
+
+    2026-11-21 平台审查 S-01：以前 /api/kb/* 只按"能看 kb 页面"授权，
+    analyst/cs 也能 promote（verified=1）和删别人的沉淀，把只读页面
+    升级成了知识库管理面，还绕过了写操作确认闸门。
+    知识库是共享语义资产，写权限收口到 boss/ops。
+    """
+    return (role or "") in ("boss", "ops")
+
+
 def view(role):
     return {
         "role": role,

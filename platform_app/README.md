@@ -148,7 +148,10 @@ platform_app/
 
 | 边界 | 说明 |
 |---|---|
-| 单机单进程 | 待确认队列在内存，重启丢失；多实例要换 Redis |
-| 登录 | 已改为服务端会话（HttpOnly Cookie），但仍是本地账号口令，未接 SSO |
-| 无流式输出 | 一次请求等完整结果（10~20s）|
+| 单机单进程 | 待确认队列已落 SQLite（`confirm_task`），重启不丢；但**多实例**仍需换共享存储/Redis，进程内 `CLARIFY`/登录限速/熔断状态也不跨实例 |
+| 登录 | 已改为服务端会话（HttpOnly + SameSite=Strict Cookie）；仍是本地口令，未接 SSO；改密会撤销该账号全部会话 |
+| 演示快捷登录 | 默认开，但只对"回环来源 + 本机 Host + 非反代 + 非跨站"生效；对外部署必须设 `PLATFORM_DEMO_LOGIN=0` |
+| 无流式输出 | 一次请求等完整结果（指标/缓存路径毫秒级，LLM 路径 10~20s）|
 | 写操作需前端点确认 | 没有做「记住确认」或批量确认 |
+| 单条消息上限 | 默认 4000 字（`PLATFORM_MAX_TEXT_CHARS`），防止单请求把 prompt 成本放大 10 倍 |
+| SQLite 单写者 | 已用单长连接 + 锁 + busy_timeout；更高并发要迁 PostgreSQL |
