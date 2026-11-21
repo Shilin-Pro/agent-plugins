@@ -150,6 +150,11 @@ def _produce(conn, ev, p):
     qty = _int_field(p, "qty")
     if qty <= 0:
         raise EventError("bad_request", "qty 必须为正整数")
+    # 审计 P1 #6：价格是数值字段，坏 payload 是客户端问题 -> bad_request(400)，
+    # 不能落到通用 except 变成 internal_error(503)（否则事件源会无限重投）。
+    list_price = _num_field(p, "list_price")
+    sale_price = _num_field(p, "sale_price")
+    cost_price = _num_field(p, "cost_price")
 
     row = conn.execute(text(
         "SELECT product_id FROM %s WHERE sku_code=:sku LIMIT 1" % PRODUCT),
@@ -169,8 +174,7 @@ def _produce(conn, ev, p):
         "VALUES (:pid,:sku,:name,:cat,:brand,:lp,:sp,:cp,:qty,:status,:created)" % PRODUCT),
         dict(pid=pid, sku=sku, name=str(p.get("product_name") or sku)[:128],
              cat=_int_field(p, "category_id"), brand=str(p.get("brand") or "")[:64],
-             lp=float(p.get("list_price") or 0), sp=float(p.get("sale_price") or 0),
-             cp=float(p.get("cost_price") or 0), qty=qty,
+             lp=list_price, sp=sale_price, cp=cost_price, qty=qty,
              status=PRODUCING, created=ev["event_time"][:19]))
     _log_status(conn, ev, pid, sku, None, PRODUCING, qty)
     return dict(action="produced", product_id=pid, message="created",
@@ -268,3 +272,20 @@ def _int_field(p, name, default=0):
         return int(v)
     except (TypeError, ValueError):
         raise EventError("bad_request", "%s 必须是整数" % name)
+
+
+def _num_field(p, name, default=0.0):
+    """payload 数值字段校验：坏类型是 400，不是 500/503（审计 P1 #6）。
+
+    以前价格字段直接 float(...)，'abc' 会冒到 apply_event 的通用 except，
+    被 receiver 映射成 503，「payload 写错」被当成临时故障无限重投。
+    """
+    v = p.get(name)
+    if v is None or v == "":
+        return float(default)
+    if isinstance(v, bool):
+        raise EventError("bad_request", "%s 必须是数字" % name)
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        raise EventError("bad_request", "%s 必须是数字" % name)

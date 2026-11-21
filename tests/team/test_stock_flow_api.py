@@ -91,6 +91,17 @@ class StockFlowApiTest(unittest.TestCase):
         self.assertEqual(st, 400, resp)              # 修复前：503
         self.assertEqual(resp.get("error"), "bad_request", resp)
 
+    def test_wrong_price_type_is_400(self):
+        """审计 P1 #6：list_price/sale_price/cost_price 坏数值必须 400，不能 503。"""
+        for field in ("list_price", "sale_price", "cost_price"):
+            payload = {"sku_code": "TEAM-PRICE-" + uuid.uuid4().hex[:8],
+                       "qty": 1, field: "abc"}
+            body = {"event_id": _eid("bad-price"), "event_type": "product_produced",
+                    "event_time": _now(), "source": "team-test", "payload": payload}
+            st, _, resp = self._post("/events", body)
+            self.assertEqual(st, 400, "%s: %r" % (field, resp))   # 修复前：503
+            self.assertEqual(resp.get("error"), "bad_request", resp)
+
     def test_replay_clears_deadletter(self):
         _, pid = self._produce(qty=5)
 

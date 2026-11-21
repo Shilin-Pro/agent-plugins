@@ -205,7 +205,7 @@ BASE="E:/dify实战/agent-plugins/stock-flow"
 | task | 用途 | 乐观锁条件 |
 |---|---|---|
 | `product_receive` | 商品转待售 | `status = :expect_status`（producing） |
-| `product_sell` | 售出扣库存 | `status = :expect_status` 且 `stock_qty >= :min_stock` |
+| `product_sell` | 售出扣库存 | `status = :expect_status` 且 `stock_qty >= :sell_qty`（超卖由库内值判定，2026-11-21 修复） |
 | `product_restock` | 在售商品补货 | `status = :expect_status`（on_sale） |
 
 **重要设计点：`expect_*` 参数不能用 `const`。**
