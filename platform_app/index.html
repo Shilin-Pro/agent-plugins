@@ -240,7 +240,15 @@ tbody tr:hover td{background:#fafbfc}
   .login-card{width:min(392px,92vw)}
 }
 /* ---------------- Excel 导入 ---------------- */
-.imp-row{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;margin-top:12px}
+.imp-row{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start;margin-top:12px}
+.imp-drop{flex:1 1 320px;min-height:132px;border:1.5px dashed var(--line);border-radius:var(--radius);
+  background:#fbfcfd;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:6px;cursor:pointer;transition:.15s;padding:18px}
+.imp-drop:hover{border-color:var(--blue);background:var(--blue-weak)}
+.imp-drop.over{border-color:var(--blue);background:var(--blue-weak);border-style:solid}
+.imp-drop-t{font-size:14px;font-weight:600}
+.imp-drop-s{font-size:12px;color:var(--muted-2)}
+.imp-fields{display:flex;flex-direction:column;gap:10px;flex:1 1 260px}
 .imp-f{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted)}
 .imp-f input{padding:7px 10px;border:1px solid var(--line);border-radius:var(--radius-sm);
   background:#fff;min-width:190px;font-size:13px}
@@ -323,19 +331,27 @@ tbody tr:hover td{background:#fafbfc}
       <div class="panel" style="grid-column:1/-1">
         <h3>Excel 导入 <span class="sub">建表 + 灌数 + 生成查询目录，导入后就能直接提问</span></h3>
         <div class="imp-row">
-          <label class="imp-f">选择文件
-            <input type="file" id="impFile" accept=".xlsx,.xls,.csv" onchange="importUpload()">
-          </label>
-          <label class="imp-f">目标库
-            <input id="impDb" placeholder="例如 sales_2026" autocomplete="off">
-          </label>
-          <label class="imp-f">表名（可选）
-            <input id="impTable" placeholder="不填则按文件名/工作表名" autocomplete="off">
-          </label>
+          <div class="imp-drop" id="impDrop" onclick="pickImportFile()">
+            <div class="imp-drop-t">拖拽 Excel / CSV 到这里</div>
+            <div class="imp-drop-s">或点击选择文件（.xlsx / .xls / .csv，默认 ≤ 20MB）</div>
+            <input type="file" id="impFile" accept=".xlsx,.xls,.csv" hidden onchange="stageImportFile(this.files[0])">
+          </div>
+          <div class="imp-fields">
+            <label class="imp-f">目标库
+              <input id="impDb" placeholder="例如 sales_2026" autocomplete="off">
+            </label>
+            <label class="imp-f">表名（可选）
+              <input id="impTable" placeholder="不填则按文件名/工作表名" autocomplete="off">
+            </label>
+          </div>
+        </div>
+        <div class="imp-row" style="margin-top:10px;align-items:center">
+          <button class="new-chat" style="margin:0;padding:9px 18px" onclick="importUpload()">上传并预检</button>
+          <span class="sub" id="impFileName">未选择文件</span>
         </div>
         <div class="imp-hint" id="impHint">
-          支持 .xlsx / .xls / .csv，单文件默认 ≤ 20MB。
-          选择文件后会先**预检**（只读文件、不写库），确认无误再点导入。
+          选文件后会先**预检**（只读文件、不写库），确认无误再点导入。
+          也可以直接把文件拖到页面任意位置——会自动跳到这里。
         </div>
         <div id="impPreview"></div>
         <div id="impResult"></div>
@@ -523,6 +539,7 @@ async function afterLogin(){
   await loadSessions();
   renderMessages([]);
   show("chat");
+  applyHashView();
   toast("已登录：" + ((USER&&USER.name)||""));
 }
 async function doLogin(){
@@ -662,6 +679,11 @@ async function restorePending(sid){
   });
   box.scrollTop=box.scrollHeight;
 }
+// 支持 #import 直接落到导入页：书签可用，也方便运维/截图直达
+function applyHashView(){
+  if(location.hash==="#import" && canImport()) show("import");
+}
+
 function show(name){
   ACTIVE_VIEW=name;
   ["chat","import","dashboard","audit","saved","kb","monitor"].forEach(function(p){
@@ -686,6 +708,8 @@ function show(name){
 // 流程刻意分成两步：上传只做「落盘 + 预检」，确认才写库。
 // 一次性上传即导入的话，用户没机会在写库前看到"会建成什么表、多少列"。
 let IMP={path:"",name:"",db:""};
+let IMP_FILE=null;          // 拖拽进来的文件（input.files 不能用代码赋值，只能单独存）
+
 function fmtSize(n){
   n=Number(n||0);
   if(n<1024) return n+" B";
@@ -699,8 +723,30 @@ function importInit(){
     if(sel&&sel.value) dbEl.value=sel.value;
   }
 }
+function canImport(){
+  return ((PERM&&PERM.pages)||[]).indexOf("import")>=0;
+}
+function pickImportFile(){
+  if(!canImport()) return toast("当前账号没有导入权限（需 boss 登录）");
+  document.getElementById("impFile").click();
+}
+function stageImportFile(file){
+  if(!file) return;
+  IMP_FILE=file;
+  const el=document.getElementById("impFileName");
+  if(el){ el.textContent=file.name+"　"+fmtSize(file.size); }
+  if(!canImport()) return toast("当前账号没有导入权限（需 boss 登录）");
+  const db=(document.getElementById("impDb").value||"").trim();
+  if(db) importUpload();
+  else toast("已选择 "+file.name+"，填好目标库名后点「上传并预检」");
+}
+function importDropFile(file){
+  if(!file) return;
+  show("import");            // 拖到页面任何地方都先切到导入页，用户才知道发生了什么
+  stageImportFile(file);
+}
 async function importUpload(){
-  const f=(document.getElementById("impFile").files||[])[0];
+  const f=IMP_FILE||((document.getElementById("impFile").files||[])[0]);
   const db=(document.getElementById("impDb").value||"").trim();
   const hint=document.getElementById("impHint");
   if(!f) return;
@@ -796,6 +842,34 @@ async function importCommit(){
     if(b){ b.disabled=false; b.textContent="确认导入到 "+IMP.db; }
   }
 }
+// ---------------- 拖拽上传 ----------------
+// 用户第一反应就是把文件拖进窗口（尤其拖到对话框里）。
+// 这里让整页都能接：拖到任何地方都切到导入页并暂存文件，
+// 再让他填库名——总比"拖了没反应"好。
+(function(){
+  const dz=document.getElementById("impDrop");
+  if(dz){
+    dz.addEventListener("dragover",function(e){e.preventDefault();dz.classList.add("over");});
+    dz.addEventListener("dragleave",function(){dz.classList.remove("over");});
+    dz.addEventListener("drop",function(e){
+      e.preventDefault(); e.stopPropagation();
+      dz.classList.remove("over");
+      importDropFile((e.dataTransfer.files||[])[0]);
+    });
+  }
+  document.addEventListener("dragover",function(e){
+    if(e.dataTransfer&&Array.prototype.indexOf.call(e.dataTransfer.types||[],"Files")>=0){
+      e.preventDefault();     // 不拦的话浏览器会直接打开这个文件
+    }
+  });
+  document.addEventListener("drop",function(e){
+    const fs=e.dataTransfer&&e.dataTransfer.files;
+    if(!fs||!fs.length) return;
+    e.preventDefault();
+    importDropFile(fs[0]);
+  });
+})();
+
 function askImported(db){
   const sel=document.getElementById("dbSel");
   if(sel){
@@ -1104,6 +1178,7 @@ async function loadMonitor(){
     renderMessages([]);      // 无历史会话时也要显示新手引导，不能空白
     show("chat");
   }
+  applyHashView();
 })();
 </script>
 </body>
