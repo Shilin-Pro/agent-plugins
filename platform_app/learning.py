@@ -154,6 +154,19 @@ def analyze(state, chat_fn, tables=None, columns_of=None, options_hint=None):
         return out
 
     if cand and (cand.get("text") or "").strip():
+        # LLM 常把候选写成 "库名.表名"（实测截图）——剥掉库名前缀再核对，
+        # 否则明明正确的规则会被误判成"引用不存在"，把用户拖进莫名其妙的澄清。
+        db_name = (state.get("db") or "").strip()
+        def _strip(names):
+            out = []
+            for x in (names or []):
+                x = str(x).strip("` ")
+                if db_name and "." in x and x.split(".", 1)[0] == db_name:
+                    x = x.split(".", 1)[1]
+                out.append(x)
+            return out
+        cand = dict(cand, tables=_strip(cand.get("tables")),
+                    columns=_strip(cand.get("columns")))
         err = refs_error(cand, tables or set(), columns_of or (lambda t: set()))
         out["refs_error"] = err
         if err:
@@ -176,6 +189,62 @@ def analyze(state, chat_fn, tables=None, columns_of=None, options_hint=None):
 
     out["reply"] = (diag or "这条纠错先记下来，需要人工补充口径。")
     return out
+
+
+FIX_SYSTEM = """你是 SQL 修复器。给你一条历史 SQL 和一条规则，按规则改写 SQL。
+
+只输出 JSON：{"sql":"改写后的完整 SQL"}
+要求：
+- 只做规则要求的修改，其余保持原样
+- 不允许出现结构里不存在的表/列
+- 输出单条 SELECT，带 LIMIT（明细类不超过 100）
+"""
+
+
+def attempt_fix(old_sql, rule_text, db, chat_fn, execute_fn, max_rows=100):
+    """按规则改写历史 SQL 并重跑——「自我纠正」的执行步骤。
+
+    返回 {ok, changed, sql, rows, row_count, error}：
+      ok=False  时 sql/rows 为空（改写失败或执行报错），调用方如实告知即可；
+      changed   表示新旧结果不同（旧结果没存行，这里只跟执行成败/行数比）。
+    execute_fn(sql, db, max_rows) -> (rows, cols, err)，默认用 nl2s 的只读执行。
+    """
+    if execute_fn is None:
+        from plugins.nl2s import db as dbmod
+        execute_fn = dbmod.execute
+    user = json.dumps({"历史SQL": old_sql[:900], "规则": rule_text},
+                      ensure_ascii=False)
+    try:
+        reply = chat_fn([{"role": "system", "content": FIX_SYSTEM},
+                         {"role": "user", "content": user}])
+        data = _parse_json(reply) or {}
+        new_sql = str(data.get("sql") or "").strip()
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "changed": False, "sql": "", "rows": [],
+                "row_count": 0, "error": "改写失败：%s" % e}
+    if not new_sql:
+        return {"ok": False, "changed": False, "sql": "", "rows": [],
+                "row_count": 0, "error": "改写结果为空"}
+    try:
+        from plugins.nl2s import guard
+        sql2, err = guard.guard_sql(new_sql, max_rows)
+        if err:
+            return {"ok": False, "changed": False, "sql": "", "rows": [],
+                    "row_count": 0, "error": "修复 SQL 未过安全校验：%s" % err}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "changed": False, "sql": "", "rows": [],
+                "row_count": 0, "error": "安全校验异常：%s" % e}
+    try:
+        rows, cols, ex = execute_fn(sql2, db, max_rows)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "changed": False, "sql": "", "rows": [],
+                "row_count": 0, "error": "执行异常：%s" % e}
+    if ex:
+        return {"ok": False, "changed": False, "sql": sql2, "rows": [],
+                "row_count": 0, "error": "执行报错：%s" % str(ex)[:160]}
+    rows = rows or []
+    return {"ok": True, "changed": bool(rows), "sql": sql2, "rows": rows[:5],
+            "row_count": len(rows), "error": ""}
 
 
 def rebuild_plan(db, schema, index_tables, semantics):

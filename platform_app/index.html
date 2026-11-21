@@ -1136,9 +1136,19 @@ function card(k,v,s,color){
   return '<div class="card"><div class="k">'+esc(k)+'</div><div class="v"'+(color?' style="color:'+color+'"':"")+'>'+esc(v)+'</div><div class="s">'+esc(s||"")+"</div></div>";
 }
 async function loadDashboard(){
+  // 知识审批与知识库面板的数据先取（渲染放在 h 构建之后，避免 TDZ）
+  const knP=api("/api/learning/pending").catch(function(){return {items:[]};});
+  const ksP=api("/api/knowledge/stats").catch(function(){return {items:[]};});
   const s=await api("/api/stats/summary?days=30");
   const qs=await api("/api/stats/questions?days=30");
-  const kn=await api("/api/learning/pending").catch(function(){return {items:[]};});
+  const kn=await knP, ks=await ksP;
+  let h='<div class="cards">'+
+    card("总调用",s.total||0,"近 "+(s.days||30)+" 天")+
+    card("成功率",(s.success_rate||0)+"%",(s.ok||0)+" 次成功",(s.success_rate||0)>=90?"#12865a":"#b26b00")+
+    card("平均耗时",((s.avg_ms||0)/1000).toFixed(1)+"s","主 LLM 平均 "+(s.avg_hops||0)+" 跳")+
+    card("平均 prompt",s.avg_prompt||0,"字符")+
+  "</div>";
+  // —— 知识审批面板（自学习候选）——
   if(kn.items&&kn.items.length){
     let k='<div class="panel"><h3>知识审批 <span class="sub">自学习候选，boss/ops 决定是否入库</span></h3><table><tbody>';
     kn.items.forEach(function(c){
@@ -1152,9 +1162,7 @@ async function loadDashboard(){
     k+='</tbody></table></div>';
     h+=k;
   }
-
-  // 知识库（向量块）状态 + 重建入口
-  const ks=await api("/api/knowledge/stats").catch(function(){return {items:[]};});
+  // —— 知识库（向量块）状态 + 重建入口 ——
   const by={};
   (ks.items||[]).forEach(function(x){
     if(x.kind==="error") return;
@@ -1162,7 +1170,7 @@ async function loadDashboard(){
     by[x.db_name].n+=x.n; by[x.db_name].nv+=x.no_vec||0;
   });
   const canRebuild=(PERM&&PERM.role==="boss")||(PERM&&PERM.role==="ops");
-  let kv='<div class="panel"><h3>知识库（向量块）<span class="sub">结构/口径/规则；导入时自动生成，也可手动重建</span></h3>';
+  let kv='<div class="panel"><h3>知识库（向量块）<span class="sub">结构/口径/规则；导入或重建时生成</span></h3>';
   const dbs=Object.keys(by);
   if(!dbs.length){
     kv+='<div class="sub">还没有知识块。导入 Excel，或对已有库点「重建」。</div>';
@@ -1176,12 +1184,6 @@ async function loadDashboard(){
     kv+='</tbody></table></div>';
   }
   h+=kv;
-  let h='<div class="cards">'+
-    card("总调用",s.total||0,"近 "+(s.days||30)+" 天")+
-    card("成功率",(s.success_rate||0)+"%",(s.ok||0)+" 次成功",(s.success_rate||0)>=90?"#12865a":"#b26b00")+
-    card("平均耗时",((s.avg_ms||0)/1000).toFixed(1)+"s","主 LLM 平均 "+(s.avg_hops||0)+" 跳")+
-    card("平均 prompt",s.avg_prompt||0,"字符")+
-  "</div>";
   h+='<div class="panel"><h3>插件使用分布</h3><table><thead><tr><th>插件</th><th>次数</th><th>成功</th><th>平均耗时</th></tr></thead><tbody>';
   (s.by_plugin||[]).forEach(function(p){
     h+="<tr><td><code>"+esc(p.plugin)+"</code></td><td>"+p.n+"</td><td>"+(p.ok||0)+"</td><td>"+((p.avg_ms||0)/1000).toFixed(1)+"s</td></tr>";

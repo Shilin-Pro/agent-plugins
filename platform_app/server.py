@@ -1794,6 +1794,20 @@ class Handler(BaseHTTPRequestHandler):
             ev = {"question": prev["question"], "sql": prev["sql"],
                   "db": prev["db"], "rows": prev["rows"],
                   "correction": text, "history": [], "clarify_question": ""}
+            # 用户说答案不对 → 同 SQL 的缓存 pattern 立即暂停命中，
+            # 否则下一个近似问题还是 4ms 返回同一个错答案（实测截图）。
+            # 暂停是可逆的（审批通过替换 SQL 时自动清 stale）。
+            try:
+                pat, how = CACHE.lookup_by_sql(prev["sql"], prev["db"])
+                if pat:
+                    CACHE.invalidate(pat["id"], "用户纠正")
+                    ev["pattern_id"] = pat["id"]
+                    ev["pattern_question"] = pat.get("question") or ""
+                    STORE.add_audit(sid, "learning", "cache_suppress",
+                                    {"pattern": pat["id"],
+                                     "reason": "用户纠正"}, True, "", 0, user=user)
+            except Exception as e:  # noqa: BLE001  暂停失败不影响纠错
+                ev["suppress_error"] = str(e)[:120]
             card_id = STORE.learning_start(sid, prev["db"], prev["question"],
                                            prev["sql"], "other", ev,
                                            created_by=(user or {}).get("id"))
@@ -1835,6 +1849,25 @@ class Handler(BaseHTTPRequestHandler):
             ev["tables"] = out["card"].get("tables") or []
             ev["columns"] = out["card"].get("columns") or []
             status = "pending"
+            # ---- 自我纠正：按候选规则改写历史 SQL 并重跑 ----
+            fix = learnmod.attempt_fix(
+                ev.get("sql") or card["sql_text"], out["card"]["text"],
+                card["db_name"], self._learning_chat_fn(), None)
+            out["fix"] = {"ok": fix["ok"], "error": fix["error"],
+                          "row_count": fix["row_count"]}
+            if fix["ok"] and fix["sql"]:
+                ev["fixed_sql"] = fix["sql"]
+                ev["fixed_rows"] = fix["rows"]
+                preview = "".join(
+                    "<tr>" + "".join("<td>%s</td>" % esc(str(v))
+                                     for v in (r or {}).values()) + "</tr>"
+                    for r in fix["rows"][:5])
+                out["reply"] += (
+                    "\n\n<b>已按规则改写并重新执行</b>（共 %d 行，预览前 5 行）：\n"
+                    '<table class="tbl-mini"><tbody>%s</tbody></table>'
+                    % (fix["row_count"], preview))
+            elif fix["error"]:
+                out["reply"] += "\n\n（自动改写未成功：%s——规则已记录，人工复核后生效。）" % fix["error"]
             conflict = 1 if out["card"].get("kind") == "metric" else 0
             STORE.learning_update(card_id, status=status, rounds=rounds,
                                   kind=out["card"].get("kind") or "rule",
@@ -1935,6 +1968,20 @@ class Handler(BaseHTTPRequestHandler):
 
         STORE.learning_update(card_id, status="confirmed",
                               updated_by=(user or {}).get("id"))
+        # 自我纠正产出过修正 SQL → 顺手替换缓存 pattern（清 stale + verified）
+        replaced = 0
+        if ev.get("fixed_sql") and ev.get("pattern_id"):
+            try:
+                from platform_app.qcache import sql_fingerprint
+                STORE.set_pattern_sql(int(ev["pattern_id"]), ev["fixed_sql"],
+                                      sql_fingerprint(ev["fixed_sql"]),
+                                      verified=True)
+                replaced = 1
+            except Exception as e:  # noqa: BLE001
+                STORE.add_audit(None, "learning", "pattern_replace_fail",
+                                {"card": card_id, "pattern": ev.get("pattern_id")},
+                                False, str(e)[:160], 0, user=user,
+                                error_code="PATTERN_REPLACE_FAILED")
         STORE.add_audit(None, "learning", "approve",
                         {"card": card_id, "kind": kind, "db": db},
                         not chunk_err,
@@ -1942,7 +1989,8 @@ class Handler(BaseHTTPRequestHandler):
                         else chunk_err,
                         0, user=user,
                         error_code="" if not chunk_err else "KB_WRITE_FAILED")
-        out = {"ok": not chunk_err, "decision": "approve", "chunk_stat": stat}
+        out = {"ok": not chunk_err, "decision": "approve", "chunk_stat": stat,
+               "pattern_replaced": replaced}
         if chunk_err:
             out["error"] = ("审批已确认，但写入向量库失败：%s（规则文本在 _rules 状态里保留）"
                             % chunk_err)

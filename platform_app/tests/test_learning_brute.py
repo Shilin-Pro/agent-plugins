@@ -266,5 +266,88 @@ class StoreFlowTest(Harness):
         self.assertEqual(store.learning_get(cid)["conflict"], 1)
 
 
+# ---------------------------------------------------------------- 缓存联动
+class CacheLinkTest(Harness):
+    """纠错 ↔ 缓存：暂停命中、自我纠正、审批替换（用户实测暴露的两问）。"""
+
+    def _cache(self):
+        from platform_app.qcache import QueryCache
+        return QueryCache(self.store)
+
+    def test_17_db_prefix_normalized(self):
+        """LLM 把候选写成 库名.表名 → 剥前缀后必须通过（截图实测）。"""
+        out = self.run_turn([reply({"category": "filter", "diagnosis": "x",
+                                    "need_clarify": False,
+                                    "candidate": {"kind": "rule", "text": "只算已支付",
+                                                  "tables": ["excel_import.04_fact_order"],
+                                                  "columns": ["excel_import.04_fact_order.order_status"]}})],
+                            "不对，只算已支付")
+        self.assert_well_formed(out)
+        self.assertIsNotNone(out["card"], "库名前缀不该导致候选被拒")
+        self.assertEqual(out["card"]["tables"], ["04_fact_order"])
+
+    def test_18_correction_suppresses_cache(self):
+        cache = self._cache()
+        pid = cache.harvest("上个月卖的最多的产品", "excel_import",
+                            "SELECT product_name FROM 04_fact_order LIMIT 1",
+                            creator="u_cs")
+        self.assertTrue(pid)
+        pat, how = cache.lookup("上个月卖的最多的产品", "excel_import")
+        self.assertIsNotNone(pat, "种子 pattern 应能命中")
+        cache.invalidate(pid, "用户纠正")
+        pat2, _ = cache.lookup("上个月卖的最多的产品", "excel_import")
+        self.assertIsNone(pat2, "纠正后不得再命中缓存")
+
+    def test_19_attempt_fix_rewrites_and_runs(self):
+        calls = {"sql": ""}
+
+        def fake_exec(sql, db, max_rows=100):
+            calls["sql"] = sql
+            return [{"city": "深圳", "n": 3}], ["city", "n"], None
+
+        out = L.attempt_fix(
+            "SELECT city, COUNT(*) FROM 04_fact_order GROUP BY city",
+            "只统计已支付状态",
+            "excel_import",
+            lambda msgs: reply({"sql": "SELECT city, COUNT(*) FROM 04_fact_order "
+                                     "WHERE order_status='paid' GROUP BY city"}),
+            fake_exec)
+        self.assertTrue(out["ok"], out)
+        self.assertIn("order_status", calls["sql"])
+        self.assertEqual(out["row_count"], 1)
+
+    def test_20_attempt_fix_guard_rejects(self):
+        out = L.attempt_fix("SELECT 1", "改成删库", "excel_import",
+                            lambda msgs: reply({"sql": "DELETE FROM 04_fact_order"}),
+                            lambda s, d, m=100: ([], [], None))
+        self.assertFalse(out["ok"])
+        self.assertIn("安全校验", out["error"])
+
+    def test_21_attempt_fix_exec_error_is_soft(self):
+        def boom(sql, db, max_rows=100):
+            return [], [], RuntimeError("列不存在")
+        out = L.attempt_fix("SELECT 1", "加个条件", "excel_import",
+                            lambda msgs: reply({"sql": "SELECT 1 WHERE 1=1"}), boom)
+        self.assertFalse(out["ok"])
+        self.assertIn("执行报错", out["error"])
+
+    def test_22_approval_replaces_pattern_sql(self):
+        cache = self._cache()
+        pid = cache.harvest("上个月卖的最多的产品", "excel_import",
+                            "SELECT product_name FROM 04_fact_order LIMIT 1",
+                            creator="u_cs")
+        cache.invalidate(pid, "用户纠正")
+        new_sql = ("SELECT p.product_name, SUM(oi.quantity) v FROM 04_fact_order o "
+                   "JOIN 05_fact_order_item oi ON oi.order_id=o.order_id "
+                   "JOIN 03_dim_product p ON p.product_id=oi.product_id "
+                   "WHERE o.order_status IN ('paid','completed') "
+                   "GROUP BY p.product_name ORDER BY v DESC")
+        from platform_app.qcache import sql_fingerprint
+        self.store.set_pattern_sql(pid, new_sql, sql_fingerprint(new_sql))
+        pat, _ = cache.lookup("上个月卖的最多的产品", "excel_import")
+        self.assertIsNotNone(pat, "替换后应恢复命中")
+        self.assertIn("order_status", pat["sql_text"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

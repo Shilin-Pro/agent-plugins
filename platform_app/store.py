@@ -394,6 +394,14 @@ class Store(object):
             return out
 
     # ---------------- 知识卡（自学习） ----------------
+    def set_pattern_sql(self, pid, sql_text, sql_fp, verified=True):
+        """审批通过后用修正 SQL 替换缓存 pattern（清 stale，标记 verified）。"""
+        with self._lock, self._conn() as c:
+            c.execute(
+                "UPDATE query_pattern SET sql_text=?, sql_fp=?, stale=0,"
+                " verified=?, last_used=? WHERE id=?",
+                (sql_text, sql_fp, 1 if verified else 0, time.time(), pid))
+
     def learning_start(self, sid, db, question, sql_text, category,
                        evidence, created_by):
         now = time.time()
