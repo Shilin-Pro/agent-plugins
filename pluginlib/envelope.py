@@ -15,6 +15,11 @@ ERRORS = {
     "NO_SCHEMA_FOUND": "检索不到相关表",
     "TIMEOUT": "执行超时",
     "BUSY": "并发已满，请稍后重试",
+    "LLM_UNAVAILABLE": "AI 服务不可用（熔断或未配置）",
+    "KB_UNAVAILABLE": "知识库不可用（向量服务或存储异常）",
+    "PLUGIN_UNAVAILABLE": "插件当前不可用",
+    "UNKNOWN_TOOL": "模型选择了不存在的工具",
+    "PREVIEW_FAILED": "写操作预演失败",
     # 写操作相关（dml 用）
     "TEMPLATE_UNSAFE": "模板 SQL 不合格，拒绝执行",
     "AFFECTED_MISMATCH": "影响行数与预期不符，已回滚",

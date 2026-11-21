@@ -1,9 +1,9 @@
 {
   "name": "kb",
   "version": "1.0.0",
-  "summary": "企业知识库：导入 md/txt/csv 文档，检索问答带引用溯源（纯本地 Ollama 向量，文档不出内网）",
-  "when_to_use": "用户问制度/流程/说明文档类知识（「报销流程是什么」）时用 search；用户要把**文档导入知识库**（「把 xx.md 导入知识库」）时用 ingest——注意这与 e2s 的「导入 Excel 建表」是两回事",
-  "when_not_to_use": "查业务数据（订单/销售额）用 nl2s；改业务数据用 dml；导入 Excel 建表灌数用 e2s",
+  "summary": "企业文档知识库：导入 md/txt/csv，检索问答带引用溯源（本地向量，不出内网）",
+  "when_to_use": "问制度/流程/说明文档时检索；把文档导入知识库时用 ingest。",
+  "when_not_to_use": "查业务数据用 nl2s；改数据用 dml；导入 Excel 建表用 e2s。",
   "params": {
     "mode": {
       "type": "string",
@@ -30,7 +30,13 @@
       "type": "integer",
       "required": false,
       "default": 4,
-      "desc": "mode=search：返回的父段落数量"
+      "max": 20,
+      "desc": "mode=search：返回的父段落数量（上限 20）"
     }
-  }
+  },
+  "returns": "mode=search: hits[{ref,title,parent,children,score,via}]；ingest: doc_id/chunks；status: docs/chunks/embedded",
+  "examples": [
+    {"params": {"mode": "search", "question": "报销流程是什么"}},
+    {"params": {"mode": "ingest", "path": "data/uploads/员工差旅报销制度.md"}}
+  ]
 }

@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "summary": "把 Excel/CSV 导入 MySQL 建表灌数，并生成给 nl2s 用的 catalog。",
   "when_to_use": "用户给了表格文件要入库、要建表、要看表结构时用这个。",
-  "when_not_to_use": "用户问数据、要指标、要 SQL 时用 nl2s，不要用这个。；把文档导入知识库（文档检索）用 kb，e2s 只做 Excel/CSV → MySQL 建表灌数，不要接\"导入知识库\"这类请求",
+  "when_not_to_use": "问数据/指标用 nl2s；把文档导入知识库用 kb。",
   "params": {
     "path": {
       "type": "string",
@@ -32,13 +32,13 @@
   "examples": [
     {
       "params": {
-        "path": "E:/data/orders.xlsx",
+        "path": "data/uploads/orders.xlsx",
         "db": "sales"
       }
     },
     {
       "params": {
-        "path": "E:/data/csv_dir",
+        "path": "data/uploads/2026-01",
         "db": "sales",
         "mode": "inspect"
       }

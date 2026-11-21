@@ -312,6 +312,13 @@ def _run_impl(params, ctx, t0):
         raise E2SError("BAD_PARAMS", "mode 只能是 inspect 或 import（收到 %r）" % mode,
                        "传 mode=inspect 或 mode=import")
 
+    # 审计 P0 #2：契约 ctx.dry_run=True 必须是「预演」，不能建库/DROP/灌数。
+    # 统一成与 mode=inspect 完全相同的路径：不连数据库、只返回结构。
+    dry_run = bool((ctx or {}).get("dry_run"))
+    if dry_run and mode != "inspect":
+        mode = "inspect"
+        trace("ctx.dry_run=True：按 inspect 模式预演，不写库")
+
     db = str(params.get("db") or "").strip()
     if not db:
         raise E2SError("BAD_PARAMS", "db 不能为空", "传目标数据库名，例如 db=demo")
@@ -325,7 +332,6 @@ def _run_impl(params, ctx, t0):
                        "换一个合法的表名，例如 orders")
 
     catalog_dir = (ctx or {}).get("catalog_dir") or _paths.DEFAULT_CATALOG_DIR
-    dry_run = bool((ctx or {}).get("dry_run"))
 
     # ---- 1. 定位文件 ----
     files, unsupported, missing, rejected = resolve_inputs(params.get("path"))

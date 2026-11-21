@@ -187,7 +187,12 @@ def _run(params, ctx):
                     plugin=PLUGIN, version=VERSION, elapsed_ms=0)
 
     if mode == "status":
-        st = KBStore().stats()
+        # 审计 P1 #10：每次 KBStore 新建 SQLite 连接，用完必须 close（含异常路径）。
+        store = KBStore()
+        try:
+            st = store.stats()
+        finally:
+            store.close()
         return _ok({
             "docs": st["docs"], "chunks": st["chunks"], "embedded": st["embedded"],
             "titles": st["titles"],
@@ -211,17 +216,20 @@ def _run(params, ctx):
         store = KBStore()
         results, skipped = [], 0
         total_chunks = 0
-        for fp in files:
-            res, ferr = _ingest_one(store, fp, params.get("title"),
-                                    embedder.embed, t0, timeout_s)
-            if ferr:
-                code, msg = ferr
-                return fail(code, msg, plugin=PLUGIN, version=VERSION,
-                            elapsed_ms=_ms(t0))
-            total_chunks += res.get("chunks") or 0
-            if res.get("skipped"):
-                skipped += 1
-            results.append(res)
+        try:
+            for fp in files:
+                res, ferr = _ingest_one(store, fp, params.get("title"),
+                                        embedder.embed, t0, timeout_s)
+                if ferr:
+                    code, msg = ferr
+                    return fail(code, msg, plugin=PLUGIN, version=VERSION,
+                                elapsed_ms=_ms(t0))
+                total_chunks += res.get("chunks") or 0
+                if res.get("skipped"):
+                    skipped += 1
+                results.append(res)
+        finally:
+            store.close()
         return _ok({
             "files": len(files), "docs": len(results) - skipped,
             "chunks": total_chunks, "skipped": skipped,
@@ -237,25 +245,28 @@ def _run(params, ctx):
     top_k = params.get("top_k") or 4
     store = KBStore()
     try:
-        hits = retriever.search(question, store, top_k=top_k)
-    except embedder.EmbedError as e:
-        return fail("KB_UNAVAILABLE",
-                    "检索时向量化失败（本机 Ollama 异常）：%s" % str(e)[:150],
-                    "稍后重试；库里有向量时检索依赖本机 Ollama",
-                    plugin=PLUGIN, version=VERSION, elapsed_ms=_ms(t0))
-    if not hits:
-        return fail("NO_SCHEMA_FOUND",
-                    "知识库里没有与「%s」相关的内容%s"
-                    % (question[:40],
-                       "" if store.stats()["chunks"] else "（知识库还是空的，先导入文档）"),
-                    "换个说法；或用 kb mode=ingest 导入相关文档",
-                    plugin=PLUGIN, version=VERSION, elapsed_ms=_ms(t0))
-    return _ok({
-        "path": "kb",
-        "hits": hits,
-        "refs": [h["ref"] for h in hits],
-        "top_k": len(hits),
-    }, t0, **{})
+        try:
+            hits = retriever.search(question, store, top_k=top_k)
+        except embedder.EmbedError as e:
+            return fail("KB_UNAVAILABLE",
+                        "检索时向量化失败（本机 Ollama 异常）：%s" % str(e)[:150],
+                        "稍后重试；库里有向量时检索依赖本机 Ollama",
+                        plugin=PLUGIN, version=VERSION, elapsed_ms=_ms(t0))
+        if not hits:
+            return fail("NO_SCHEMA_FOUND",
+                        "知识库里没有与「%s」相关的内容%s"
+                        % (question[:40],
+                           "" if store.stats()["chunks"] else "（知识库还是空的，先导入文档）"),
+                        "换个说法；或用 kb mode=ingest 导入相关文档",
+                        plugin=PLUGIN, version=VERSION, elapsed_ms=_ms(t0))
+        return _ok({
+            "path": "kb",
+            "hits": hits,
+            "refs": [h["ref"] for h in hits],
+            "top_k": len(hits),
+        }, t0, **{})
+    finally:
+        store.close()
 
 
 def _ms(t0):
