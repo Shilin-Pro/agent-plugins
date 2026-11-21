@@ -1,6 +1,10 @@
 # agent-plugins —— e2s / nl2s / dml 独立插件 + 主 LLM 调度器
 
 > 一句话：四个能力插件（e2s/nl2s/dml/kb）各自能独立跑，主 LLM 只读它们的 manifest 做调度。
+>
+> `e2s` 不暴露给主 LLM（manifest 里 `"expose_to_llm": false`）：它的 `path`
+> 必须是 `data/uploads` 下的真实文件，对话里给不出来，留在 tools 里只占预算。
+> 导入走网页「导入 Excel」，页面按名字直连 dispatch，不经过模型。
 > 读走 nl2s（自由 SQL，只读），写走 dml（固化模板，参数绑定）。
 
 ## 架构

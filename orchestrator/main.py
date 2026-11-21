@@ -169,6 +169,21 @@ def known_dbs(catalog_dir=None):
     return tuple(sorted(x for x in out if x))
 
 
+def llm_manifests(manifests):
+    """去掉「只给页面/脚本直连」的插件，只留能进 LLM 工具清单的。
+
+    为什么要有这个开关：e2s 的 path 参数是 data/uploads 下的真实文件路径，
+    用户在对话里根本给不出来——模型看到这个工具只会做两件事：
+    编一个不存在的路径，或者占着 tools token 预算不放。
+    页面（platform_app）导入功能是直接按名字 dispatch 的，
+    不经过模型，所以把它从工具清单里摘掉不影响任何功能。
+
+    约定：manifest 里写 "expose_to_llm": false 即不进工具清单。
+    """
+    return {k: v for k, v in (manifests or {}).items()
+            if v.get("expose_to_llm") is not False}
+
+
 def _scan_plugins(plugins_root=None):
     """一次扫描同时拿到 manifests / problems / warnings。
 
@@ -255,6 +270,13 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
         manifests = {k: v for k, v in manifests.items() if k in allow}
         if dropped:
             tr.add("权限裁剪", 0, 0, "隐藏无权限插件：%s" % "、".join(sorted(dropped)))
+    # 再摘掉"页面直连"的插件。顺序放在权限裁剪之后：
+    # 前者是"你没权限"，后者是"模型不需要知道"，两件事不能混成一条日志。
+    hidden = [k for k, v in manifests.items() if v.get("expose_to_llm") is False]
+    if hidden:
+        manifests = llm_manifests(manifests)
+        tr.add("工具清单", 0, 0, "不暴露给模型：%s（由页面直连）"
+               % "、".join(sorted(hidden)))
     tr.add("registry scan", int((time.time() - t) * 1000), 0,
            "发现 %d 个插件%s%s" % (
                len(manifests),
@@ -606,14 +628,19 @@ def print_result(r, trace, verbose=True):
 
 def cmd_check(plugins_root=None, measure=False):
     manifests, problems, warnings = _scan_plugins(plugins_root)
-    tools, info = router.build_tools(manifests)
+    # 预算必须按"模型实际看到的清单"算：拿全量算会把 e2s 也算进去，
+    # 报出来的 tools token 比真实请求大，调预算时会误判。
+    visible = llm_manifests(manifests)
+    hidden = sorted(set(manifests) - set(visible))
+    tools, info = router.build_tools(visible)
     out = {"plugins_root": plugins_root or paths.PLUGINS_ROOT,
            "plugins": {n: {"version": m.get("version"), "summary": m.get("summary")}
                        for n, m in manifests.items()},
+           "llm_hidden": hidden,
            "problems": problems, "manifest_warnings": warnings,
            "tools_info": info,
            "decision_prompt_est_tokens": tokens.estimate_json(
-               router.decision_messages("示例指令", manifests, tools))}
+               router.decision_messages("示例指令", visible, tools))}
     if not manifests:
         out["tools_budget_measured"] = {"ok": False, "error": "没有插件，无需测量"}
         print(json.dumps(out, ensure_ascii=False, indent=2))
@@ -621,7 +648,7 @@ def cmd_check(plugins_root=None, measure=False):
     out["llm"] = router.llm.config_summary()
     if measure:
         out["tools_budget_measured"] = tokens.measure_tools_budget(
-            router.decision_messages("示例指令", manifests, tools), tools)
+            router.decision_messages("示例指令", visible, tools), tools)
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0 if manifests else 1
 

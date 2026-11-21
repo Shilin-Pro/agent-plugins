@@ -46,6 +46,7 @@ SUITES = [
     ("orchestrator.tests.test_contract_conformance", "契约一致性（CLI/预算/分层）", "offline"),
     ("orchestrator.tests.test_router", "意图路由", "offline"),
     ("orchestrator.tests.test_dispatch", "进程内分发", "offline"),
+    ("orchestrator.tests.test_tool_visibility", "工具清单·哪些插件给模型看", "offline"),
     ("orchestrator.tests.test_llm_breaker", "LLM 熔断与降级", "offline"),
     ("orchestrator.tests.test_llm_payload", "LLM 请求体·官方/网关分流", "offline"),
     ("orchestrator.tests.test_degraded", "降级模式·零 LLM 兜底", "offline"),

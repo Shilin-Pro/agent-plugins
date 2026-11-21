@@ -4,6 +4,7 @@
   "summary": "把 Excel/CSV 导入 MySQL 建表灌数，并生成给 nl2s 用的 catalog。",
   "when_to_use": "用户给了表格文件要入库、要建表、要看表结构时用这个。",
   "when_not_to_use": "问数据/指标用 nl2s；把文档导入知识库用 kb。",
+  "expose_to_llm": false,
   "params": {
     "path": {
       "type": "string",
