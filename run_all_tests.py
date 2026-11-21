@@ -38,6 +38,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 SUITES = [
     ("platform_app.tests.selftest_cache_version", "缓存·数据版本与角色隔离", "offline"),
     ("platform_app.tests.selftest_cache_match", "缓存·三层匹配", "offline"),
+    ("platform_app.tests.selftest_gate_persist", "确认闸门·落库与幂等", "offline"),
     ("plugins.dml.tests.test_dml", "DML 写操作", "offline"),
     ("orchestrator.tests.test_registry", "插件注册表", "offline"),
     ("orchestrator.tests.test_router", "意图路由", "offline"),
@@ -47,6 +48,7 @@ SUITES = [
     ("plugins.nl2s.tests.selftest_prompt", "prompt 拼装·主表必选", "offline"),
     ("plugins.nl2s.tests.selftest_faq", "FAQ+RAG 口径知识层", "offline"),
     ("plugins.nl2s.tests.selftest_empty_repair", "空结果修复回路", "offline"),
+    ("plugins.nl2s.tests.selftest_eval_compare", "评测器·结果比对口径", "offline"),
     ("plugins.kb.tests.selftest_kb", "知识库插件", "offline"),
     ("tests.team.test_platform_smoke", "团队验收·平台冒烟与知识库问答", "offline"),
     ("tests.team.test_cache_time", "团队验收·缓存时间隔离", "offline"),
@@ -69,6 +71,7 @@ SUITES = [
 
     ("plugins.nl2s.tests.acceptance", "契约验收 4 项", "llm"),
     ("plugins.nl2s.tests.eval_e2e", "端到端 12 题", "llm"),
+    ("plugins.nl2s.tests.eval_nl2s_accuracy", "自由 NL2SQL 执行准确率 22 题", "llm"),
 ]
 
 

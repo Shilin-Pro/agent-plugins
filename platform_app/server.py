@@ -45,7 +45,8 @@ from platform_app import transcript  # noqa: E402
 
 DATA_DIR = os.path.join(ROOT, "data", "platform")
 STORE = storemod.Store(os.path.join(DATA_DIR, "platform.db"))
-GATE = gatemod.Gate()
+# 闸门落库：待确认项写 confirm_task 表，服务重启不丢（原先只在进程内存里）
+GATE = gatemod.Gate(STORE)
 CACHE = qcache.QueryCache(STORE)
 
 # ---------------------------------------------------------------- 接入层护栏
@@ -1033,14 +1034,19 @@ def do_confirm(pid, sid=None, user=None):
     if user is not None and not _owns_pending(p, user):
         return {"ok": False, "denied": True,
                 "error": "这条待确认操作不属于你，无法代为确认"}
-    p = GATE.pop(pid)
+    # 原子抢占：PENDING -> EXECUTING。
+    # 必须先抢再执行：两个人同时点「确认」时，只有 rowcount==1 的那个往下走，
+    # 另一个拿到 ALREADY_EXECUTING，不会把同一条写操作执行两遍（幂等）。
+    # 校验放在抢占之前，是为了"无权限"不消耗掉这条确认（换个人仍可处理）。
+    p, why = GATE.claim(pid, by=(user or {}).get("id"))
     if not p:
-        return {"ok": False, "error": "待确认请求不存在或已过期"}
+        return {"ok": False, "error": why or "待确认请求不存在或已过期"}
     operator = (user or {}).get("id") or p.get("operator") or ""
     t0 = time.time()
     try:
         rec = orch._find_record(opaths.PLUGINS_ROOT, p["plugin"])
         if rec is None:
+            GATE.finish(pid, False, "插件不可用")
             return {"ok": False, "error": "插件不可用"}
         params = dict(p["params"])
         params["dry_run"] = False          # 人工确认后才是真写
@@ -1099,11 +1105,15 @@ def do_confirm(pid, sid=None, user=None):
                         "write:" + str((p["params"].get("params") or {}).get("task") or ""),
                         p.get("question") or "", ok, err,
                         int((time.time() - t0) * 1000))
+        # 结束状态必须落：否则这条确认永远停在 EXECUTING，
+        # 重试会被 claim() 判成"正在执行中"，变成一条永远处理不了的僵尸记录。
+        GATE.finish(pid, ok, err or ("affected=%s" % (env.get("data") or {}).get("affected")))
         return {"ok": ok, "answer": answer, "envelope": env}
     except Exception as e:  # noqa: BLE001
         STORE.add_audit(p["session_id"], p["plugin"], "write_confirmed",
                         p["params"], False, str(e)[:500],
                         int((time.time() - t0) * 1000), operator=operator)
+        GATE.finish(pid, False, "%s: %s" % (type(e).__name__, str(e)[:300]))
         return {"ok": False, "error": str(e)}
 
 
@@ -1120,9 +1130,11 @@ def do_cancel(pid, user=None):
     if user is not None and not _owns_pending(p, user):
         return {"ok": False, "denied": True,
                 "error": "这条待确认操作不属于你，无法代为取消"}
-    p = GATE.pop(pid)
+    # 取消同样走原子状态迁移：正在执行（EXECUTING）的不能被取消掉，
+    # 否则会出现"前端显示已取消、数据库其实写成功了"的假象。
+    p, why = GATE.cancel(pid, by=(user or {}).get("id"))
     if not p:
-        return {"ok": False, "error": "待确认请求不存在或已过期"}
+        return {"ok": False, "error": why or "待确认请求不存在或已过期"}
     STORE.add_message(p["session_id"], "assistant", "已取消这次写操作，数据库未改动。",
                       {"cancelled": True})
     STORE.add_audit(p["session_id"], p["plugin"], "write_cancelled",

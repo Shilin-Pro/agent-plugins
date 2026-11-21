@@ -180,6 +180,30 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_turn_id ON turn_trace(turn_id);
 CREATE INDEX IF NOT EXISTS idx_turn_sess ON turn_trace(session_id, turn_seq);
 CREATE INDEX IF NOT EXISTS idx_turn_time ON turn_trace(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_turn_status ON turn_trace(status);
+
+-- v7: 待确认写操作（落库）。
+-- 以前 gate.Gate 只在进程内存里放 dict，服务重启就丢：用户看到确认卡片，
+-- 服务重启后点「确认」得到"不存在或已过期"，而数据库其实一次都没写。
+-- 状态机：PENDING -> EXECUTING -> SUCCEEDED/FAILED；PENDING -> CANCELLED/EXPIRED。
+-- 用 status 做条件更新来"抢占"，保证同一个 pid 只能被执行一次（幂等）。
+CREATE TABLE IF NOT EXISTS confirm_task (
+  id TEXT PRIMARY KEY,
+  session_id TEXT,
+  plugin TEXT NOT NULL,
+  question TEXT,
+  params TEXT NOT NULL,
+  preview TEXT,
+  operator TEXT,
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  created_at REAL NOT NULL,
+  expires_at REAL NOT NULL,
+  confirmed_by TEXT,
+  started_at REAL,
+  finished_at REAL,
+  result TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ct_status ON confirm_task(status, expires_at);
+CREATE INDEX IF NOT EXISTS idx_ct_sess ON confirm_task(session_id, created_at DESC);
 """
 
 
@@ -247,6 +271,26 @@ def _migrate_unique_scope(conn):
             "建议清理 query_pattern 重复行后重启\n" % (type(e).__name__, e))
 
 
+def _confirm_row(r):
+    """把 confirm_task 的一行转成 dict，并把 JSON 字段还原。
+
+    对外保持和旧 Gate 队列一致的结构（id/session_id/plugin/question/
+    params/preview/operator/created_at），server.py 与前端不用改字段名。
+    """
+    if r is None:
+        return None
+    d = dict(r)
+    for k in ("params", "preview", "result"):
+        v = d.get(k)
+        if isinstance(v, str) and v:
+            try:
+                d[k] = json.loads(v)
+            except (ValueError, TypeError):
+                pass
+    d["expires_in"] = max(0, int((d.get("expires_at") or 0) - time.time()))
+    return d
+
+
 class Store(object):
     def __init__(self, path):
         self.path = path
@@ -262,6 +306,7 @@ class Store(object):
         self._seed_users()
         self.prune_audit()
         self.prune_turn_traces()
+        self.prune_confirm()
 
     # ---------- 连接 ----------
     def _conn(self):
@@ -518,6 +563,120 @@ class Store(object):
             rows = c.execute("SELECT * FROM audit ORDER BY id DESC LIMIT ?",
                              (limit,)).fetchall()
         return [dict(r) for r in rows]
+
+    # ---------- 待确认写操作（confirm_task） ----------
+    # 这一组方法的共同原则：**状态迁移必须带旧状态条件**。
+    # "先 SELECT 判断是不是 PENDING，再 UPDATE" 会在并发下双执行：
+    # 两个请求同时读到 PENDING，都通过判断，都执行一次写操作。
+    # 所以一次性写成 UPDATE ... WHERE status='PENDING'，用 rowcount==1 当抢到锁。
+    def put_confirm(self, task):
+        with self._lock, self._conn() as c:
+            c.execute(
+                "INSERT INTO confirm_task"
+                " (id,session_id,plugin,question,params,preview,operator,status,"
+                "  created_at,expires_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (task["id"], task.get("session_id"), task["plugin"],
+                 task.get("question") or "",
+                 json.dumps(task.get("params") or {}, ensure_ascii=False),
+                 (json.dumps(task.get("preview"), ensure_ascii=False)
+                  if task.get("preview") is not None else None),
+                 task.get("operator"), task.get("status") or "PENDING",
+                 task["created_at"], task["expires_at"]))
+
+    def get_confirm(self, pid):
+        with self._lock, self._conn() as c:
+            r = c.execute("SELECT * FROM confirm_task WHERE id=?", (pid,)).fetchone()
+        return _confirm_row(r)
+
+    def claim_confirm(self, pid, by=None):
+        """PENDING -> EXECUTING。返回 (task, "") 或 (None, 原因)。
+
+        原因取值：NOT_FOUND / EXPIRED / ALREADY_<状态>。
+        调用方据此给出"已过期""已被处理"这类准确提示，
+        而不是笼统的"不存在或已过期"（审计里分不清是哪种）。
+        """
+        now = time.time()
+        with self._lock, self._conn() as c:
+            cur = c.execute(
+                "UPDATE confirm_task SET status='EXECUTING', started_at=?, confirmed_by=?"
+                " WHERE id=? AND status='PENDING' AND expires_at>?",
+                (now, by, pid, now))
+            if cur.rowcount == 1:
+                r = c.execute("SELECT * FROM confirm_task WHERE id=?", (pid,)).fetchone()
+                return _confirm_row(r), ""
+            r = c.execute("SELECT * FROM confirm_task WHERE id=?", (pid,)).fetchone()
+            if r is None:
+                return None, "NOT_FOUND"
+            if r["status"] == "PENDING" and (r["expires_at"] or 0) <= now:
+                c.execute("UPDATE confirm_task SET status='EXPIRED', finished_at=?"
+                          " WHERE id=? AND status='PENDING'", (now, pid))
+                return None, "EXPIRED"
+            return None, "ALREADY_" + str(r["status"])
+
+    def cancel_confirm(self, pid, by=None):
+        """PENDING -> CANCELLED。返回 (task, "") 或 (None, 原因)。"""
+        now = time.time()
+        with self._lock, self._conn() as c:
+            cur = c.execute(
+                "UPDATE confirm_task SET status='CANCELLED', finished_at=?, confirmed_by=?"
+                " WHERE id=? AND status='PENDING'", (now, by, pid))
+            if cur.rowcount != 1:
+                r = c.execute("SELECT status FROM confirm_task WHERE id=?",
+                              (pid,)).fetchone()
+                return None, ("NOT_FOUND" if r is None
+                              else "ALREADY_" + str(r["status"]))
+            r = c.execute("SELECT * FROM confirm_task WHERE id=?", (pid,)).fetchone()
+            return _confirm_row(r), ""
+
+    def finish_confirm(self, pid, ok, detail=""):
+        """EXECUTING -> SUCCEEDED / FAILED。失败也要落状态，否则永远卡在 EXECUTING。"""
+        now = time.time()
+        with self._lock, self._conn() as c:
+            c.execute(
+                "UPDATE confirm_task SET status=?, finished_at=?, result=?"
+                " WHERE id=? AND status='EXECUTING'",
+                ("SUCCEEDED" if ok else "FAILED", now, str(detail or "")[:1000], pid))
+
+    def list_confirm(self, sid=None, status="PENDING", live_only=True, limit=100):
+        q = "SELECT * FROM confirm_task WHERE status=?"
+        args = [status]
+        if sid:
+            q += " AND session_id=?"
+            args.append(sid)
+        if live_only:
+            q += " AND expires_at>?"
+            args.append(time.time())
+        q += " ORDER BY created_at ASC LIMIT ?"
+        args.append(int(limit))
+        with self._lock, self._conn() as c:
+            rows = c.execute(q, tuple(args)).fetchall()
+        return [_confirm_row(r) for r in rows]
+
+    def expire_confirm(self, now=None):
+        """把所有过期的 PENDING 标成 EXPIRED。返回处理条数。"""
+        now = now or time.time()
+        with self._lock, self._conn() as c:
+            cur = c.execute(
+                "UPDATE confirm_task SET status='EXPIRED', finished_at=?"
+                " WHERE status='PENDING' AND expires_at<=?", (now, now))
+            return cur.rowcount or 0
+
+    def prune_confirm(self, keep_days=7):
+        """已结束的确认任务只留一段时间。PENDING 永不清理——那是活数据。"""
+        try:
+            keep = int(os.environ.get("CONFIRM_KEEP_DAYS") or keep_days)
+        except (TypeError, ValueError):
+            keep = keep_days
+        if keep <= 0:
+            return 0
+        cutoff = time.time() - keep * 86400
+        with self._lock, self._conn() as c:
+            cur = c.execute(
+                "DELETE FROM confirm_task WHERE status<>'PENDING' AND created_at<?",
+                (cutoff,))
+            return cur.rowcount or 0
+
     # ---------- 用户 / 角色 ----------
     def list_users(self):
         """只返回展示用字段。**不含 password_hash**，避免顺手序列化出去。"""
