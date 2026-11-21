@@ -66,7 +66,7 @@ UPDATE {db}.04_fact_order
 | 2 | **影响行数校验** —— affected 必须等于 expect_affected，否则回滚 |
 | 3 | **审计表 `_dml_audit`** —— 成功和失败都留痕 |
 
-## 现有模板（5 个）
+## 现有模板（8 个）
 
 | 模板 | SET | WHERE（含乐观锁）|
 |---|---|---|
@@ -75,6 +75,36 @@ UPDATE {db}.04_fact_order
 | `order_amount_adjust` | 优惠额增减 + 重算应付 | order_id + **优惠额=预期** + **状态=paid** |
 | `order_remark_append` | 备注追加（不覆盖）| order_id + 未删除 |
 | `customer_level_set` | 会员等级 | customer_id + **等级=预期** |
+| `product_receive` | 状态=on_sale + 库存增加 | product_id + **当前必须 producing** |
+| `product_sell` | 状态 + 库存扣减 | product_id + **当前必须 on_sale** + **库内 `stock_qty >= :sell_qty`** |
+| `product_restock` | 库存增加 | product_id + **当前必须 on_sale** |
+
+### 超卖防护在库内判定
+
+`product_sell` 的库存充足性由数据库自己判断，**不依赖调用方传库存下限**（审计 P0 #5）：
+
+```sql
+UPDATE `{db}`.`03_dim_product`
+   SET status = :to_status, stock_qty = stock_qty - :sell_qty
+ WHERE product_id = :product_id
+   AND status = :expect_status
+   AND stock_qty >= :sell_qty          -- 库内值判定：库存不足则 affected=0
+```
+
+以前 `min_stock` 是外部必填参数，传 0 就能把库存扣成负数；
+现在 `sell_qty` 超过真实库存时 `affected=0`，由「影响行数校验」回滚并报 `AFFECTED_MISMATCH`
+（预演时 `would_affect=0`）。
+
+## 参数与库名安全
+
+- **整数参数严格校验**：`order_id=3001.9`、`order_id=true` 直接 `BAD_PARAMS`，
+  绝不 `int()` 静默截断成 3001 / 1（审计 P0 #4）。
+- **库名白名单**：设置环境变量 `DML_ALLOWED_DBS`（分号或逗号分隔）后，
+  只允许操作白名单内的业务库，连库之前就拒绝；默认空 = 不限制（兼容旧行为）。
+
+  ```powershell
+  $env:DML_ALLOWED_DBS = "excel_import;demo_aftersale"
+  ```
 
 ## 后期补模板：三步
 

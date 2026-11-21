@@ -70,11 +70,27 @@ def _validate_params(spec, params):
         v = params[name]
         t = d.get("type", "string")
         if t == "integer":
-            if isinstance(v, bool) or not isinstance(v, int):
-                try:
-                    v = int(v)
-                except (TypeError, ValueError):
-                    raise DmlError("BAD_PARAMS", "参数 %s 必须是整数" % name)
+            # 审计 P0 #4：int(3001.9)=3001、int(True)=1 会静默写错行。
+            # 整数参数必须真的是整数：布尔、非整型浮点、带小数的字符串一律拒绝。
+            if isinstance(v, bool):
+                raise DmlError("BAD_PARAMS",
+                               "参数 %s 必须是整数（不接受布尔值 %r）" % (name, v),
+                               "传整数，例如 %s=3001" % name)
+            if isinstance(v, float):
+                if not v.is_integer():
+                    raise DmlError("BAD_PARAMS",
+                                   "参数 %s 必须是整数（不接受小数 %r）" % (name, v),
+                                   "传整数，例如 %s=3001" % name)
+                v = int(v)
+            elif isinstance(v, int):
+                pass
+            else:
+                s = str(v).strip()
+                if not re.fullmatch(r"[+-]?\d+", s):
+                    raise DmlError("BAD_PARAMS",
+                                   "参数 %s 必须是整数（收到 %r）" % (name, v),
+                                   "传整数，例如 %s=3001" % name)
+                v = int(s)
         elif t == "number":
             try:
                 v = float(v)
@@ -120,12 +136,39 @@ def _check_sql(sql, spec):
     return True
 
 
+def allowed_dbs():
+    """DML_ALLOWED_DBS 配置的业务库白名单；未配置返回 None（保持向后兼容）。
+
+    格式：分号或逗号分隔，例如 `excel_import;demo_aftersale`。
+    默认空 = 不限制（老行为）；配置后只允许白名单内的库，
+    防止 LLM 选错库把同名表写到别的业务库（审计 P0 #4）。
+    """
+    raw = (os.environ.get("DML_ALLOWED_DBS") or "").strip()
+    if not raw:
+        return None
+    return [x.strip() for x in raw.replace(",", ";").split(";") if x.strip()]
+
+
+def check_db_allowed(db):
+    """库名白名单校验；配置了 DML_ALLOWED_DBS 才生效。"""
+    allow = allowed_dbs()
+    if allow is None:
+        return True
+    if db not in allow:
+        raise DmlError(
+            "BAD_PARAMS",
+            "库 %r 不在允许清单内（DML_ALLOWED_DBS=%s）" % (db, ";".join(allow)),
+            "只能操作白名单内的业务库；需要放开时改 DML_ALLOWED_DBS")
+    return True
+
+
 def _render(sql_tpl, db):
     body = sql_tpl.replace("{db}", "")
     if "{" in body or "}" in body:
         raise DmlError("TEMPLATE_UNSAFE", "模板只允许 {db} 占位符")
     if not re.fullmatch(r"[A-Za-z0-9_\u4e00-\u9fff]+", db or ""):
         raise DmlError("BAD_PARAMS", "非法库名: %r" % db)
+    check_db_allowed(db)
     return sql_tpl.replace("{db}", db)
 
 

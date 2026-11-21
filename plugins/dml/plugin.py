@@ -19,7 +19,8 @@ import excel2mysql as core  # noqa: E402
 from pluginlib import envelope, validate  # noqa: E402
 from plugins.dml import executor as ex  # noqa: E402
 
-MANIFEST = json.load(open(os.path.join(_HERE, "manifest.json"), encoding="utf-8"))
+with open(os.path.join(_HERE, "manifest.json"), encoding="utf-8") as _mf:
+    MANIFEST = json.load(_mf)
 REG_PATH = os.path.join(_HERE, "registries", "tasks.json")
 
 
@@ -63,6 +64,14 @@ def _run(params, ctx):
     reg = _registry()
     known = reg.get("tasks") or {}
 
+    # 审计 P0 #4：配置了 DML_ALLOWED_DBS 时，连库之前就拒绝非白名单库。
+    # 放在 make_engine 之前，避免先连上目标库再报错。
+    try:
+        ex.check_db_allowed(db)
+    except ex.DmlError as e:
+        return envelope.fail(e.code, e.message, e.hint,
+                             plugin="dml", version=MANIFEST["version"])
+
     # 别名归一化：主 LLM 可能说「发货」「订单号」「当前状态」
     from plugins.dml import alias as aliasmod
     task2, terr = aliasmod.normalize_task(task, known)
@@ -82,25 +91,32 @@ def _run(params, ctx):
                              "检查 MYSQL_* 配置", plugin="dml",
                              version=MANIFEST["version"])
 
+    # 审计 P1 #10：连接池必须显式释放（异常路径也要），不能靠 GC。
     try:
-        r = ex.execute(db, task, spec, tparams, engine, dry_run=bool(dry_run))
-    except ex.DmlError as e:
-        return envelope.fail(e.code, e.message, e.hint,
-                             plugin="dml", version=MANIFEST["version"])
-    except Exception as e:  # noqa: BLE001
-        return envelope.fail("INTERNAL", "%s: %s" % (type(e).__name__, e),
-                             plugin="dml", version=MANIFEST["version"])
+        try:
+            r = ex.execute(db, task, spec, tparams, engine, dry_run=bool(dry_run))
+        except ex.DmlError as e:
+            return envelope.fail(e.code, e.message, e.hint,
+                                 plugin="dml", version=MANIFEST["version"])
+        except Exception as e:  # noqa: BLE001
+            return envelope.fail("INTERNAL", "%s: %s" % (type(e).__name__, e),
+                                 plugin="dml", version=MANIFEST["version"])
 
-    if dry_run:
-        r["note"] = "这是预演，未写库。确认无误后传 dry_run=false 执行。"
-    r["resolved_task"] = task
-    if dropped:
-        r["dropped_params"] = dropped
-    if overridden:
-        r["overridden_params"] = overridden
-    if fuzzy:
-        r["fuzzy_params"] = fuzzy
-    return envelope.ok(r, plugin="dml", version=MANIFEST["version"])
+        if dry_run:
+            r["note"] = "这是预演，未写库。确认无误后传 dry_run=false 执行。"
+        r["resolved_task"] = task
+        if dropped:
+            r["dropped_params"] = dropped
+        if overridden:
+            r["overridden_params"] = overridden
+        if fuzzy:
+            r["fuzzy_params"] = fuzzy
+        return envelope.ok(r, plugin="dml", version=MANIFEST["version"])
+    finally:
+        try:
+            engine.dispose()
+        except Exception:  # noqa: BLE001  dispose 失败不能掩盖业务结果
+            pass
 
 
 run = validate.guarded(MANIFEST, _run)
