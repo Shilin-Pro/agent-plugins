@@ -58,6 +58,8 @@ SUITES = [
     ("plugins.nl2s.tests.selftest_columns", "执行前校验·表名/别名/列名", "offline"),
     ("plugins.nl2s.tests.selftest_eval_compare", "评测器·结果比对口径", "offline"),
     ("plugins.kb.tests.selftest_kb", "知识库插件", "offline"),
+    ("plugins.e2s.tests.test_rules", "规则生成与双重复核", "offline"),
+    ("tests.unit.test_schema_store", "schema 知识块存储", "offline"),
     ("tests.team.test_platform_smoke", "团队验收·平台冒烟与知识库问答", "offline"),
     ("tests.team.test_cache_time", "团队验收·缓存时间隔离", "offline"),
     ("tests.team.test_login_simple", "团队验收·登录简化", "offline"),

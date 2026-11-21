@@ -885,6 +885,20 @@ async function importCommit(ack){
       if(data.catalog_path){
         h+='<div class="imp-hint">查询目录：'+esc(data.catalog_path)+'</div>';
       }
+      const rl=data.rules||{};
+      if(rl.kept){
+        h+='<div class="imp-hint">已生成 <b>'+rl.kept+'</b> 条本库规则'
+          +(rl.dropped?'（审核剔除 '+rl.dropped+' 条）':'（全部通过审核）')+'</div>';
+      }
+      const kn=data.knowledge||{};
+      if(kn.ok){
+        h+='<div class="imp-hint">知识块 <b>'+kn.chunks+'</b> 块已入向量库'
+          +'（新写入 '+(kn.inserted||0)+'，跳过 '+(kn.skipped||0)+'，'
+          +'向量化 '+(kn.embedded||0)+'）</div>';
+      }else if(kn.error){
+        h+='<div class="imp-warn">知识块未入向量库：'+esc(kn.error)
+          +'<div class="imp-hint">数据与目录已正常写入，只是语义检索暂不可用（会退回关键词匹配）</div></div>';
+      }
       const withDdl=tabs.filter(function(t){return t.ddl;});
       withDdl.forEach(function(t){
         h+='<details class="imp-ddl"><summary>'+esc(t.name)+' 的建表 SQL</summary>'

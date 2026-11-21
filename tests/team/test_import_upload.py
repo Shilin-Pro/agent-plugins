@@ -334,7 +334,7 @@ class ImportUploadTest(unittest.TestCase):
         st, body = _raw_post(self.base + "/api/import/upload?name=ok.csv",
                              b"a\n1\n", {"Cookie": ck, "Origin": self.base})
         self.assertEqual(st, 200, body)
-        self._remember(body.get("path"))
+        self._remember_batch(body["batch"])
 
         st, body = _raw_post(self.base + "/api/import/upload?name=evil.csv",
                              b"a\n1\n",

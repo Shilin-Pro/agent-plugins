@@ -1713,7 +1713,11 @@ class Handler(BaseHTTPRequestHandler):
                 tabs.append(t2)
             out["data"] = {"tables": tabs,
                            "failed_files": d.get("failed_files") or [],
-                           "catalog_path": d.get("catalog_path") or ""}
+                           "catalog_path": d.get("catalog_path") or "",
+                           # 知识建设结果：块数/向量数、规则生成与审核结果
+                           "knowledge": d.get("knowledge") or {},
+                           "rules": d.get("rules") or {},
+                           "rules_path": d.get("rules_path") or ""}
             # 「路由到 SQL 生成知识库」不能只看 e2s 说写成功了——
             # 用 nl2s 自己的 loader 回读一次：它读得到，才说明生成 SQL 时真能用上。
             # （e2s 写 data/catalog/<db>，nl2s 从同一个根读；两边目录必须一致。）
