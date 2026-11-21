@@ -2,6 +2,7 @@
 data/platform/*.db
 data/platform/*.db-shm
 data/platform/*.db-wal
+data/transcripts/
 orchestrator/runs/
 _uploads/
 *.log
@@ -36,3 +37,22 @@ data/platform/*.bak*
 platform_app/tests/_tmp/
 selftest_cache_*/
 tmp*/
+
+# 用例自动生成的临时知识库目录（每次跑测试产生一份 kb.sqlite 副本，可再生成）
+# 2026-11-21 核实：这些目录内只有 kb.sqlite / kb_fake.sqlite / empty_kb.sqlite，
+# 无人工测试数据，故只忽略不删除（审计建议：先确认真实源码没被误忽略）
+kb_test_*/
+team_kb_*/
+team_platform_*/
+team_cache_*/
+
+# 知识库运行时索引（由 data/faq 与上传文档重建，不入库）
+data/kb/*.sqlite
+data/kb/*.sqlite-shm
+data/kb/*.sqlite-wal
+
+# 运行时上传落地区（e2s 的 E2S_ALLOWED_ROOTS 默认指向这里）
+# 保留占位符与样例制度文档：test_kb_confirm 引用了该路径，新克隆要能跑
+data/uploads/*
+!data/uploads/.gitkeep
+!data/uploads/员工差旅报销制度.md
