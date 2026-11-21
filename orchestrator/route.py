@@ -212,7 +212,7 @@ def pick_plugin(text, manifests, default_db=None):
 def _route_write(t):
     """写操作规则。全部要求"目标值 + 当前值"都能从句子里确定。"""
     # --- 加备注：模板没有乐观锁，order_id + remark 可完全确定
-    m = re.search(r"订单\s*[#号]?\s*(\d{3,})\s*(?:追加|添加|加)?\s*备注\s*[:：]?\s*(.+)$", t)
+    m = re.search(r"订单\s*[#号]?\s*(\d{3,})\s*(?:追加|添加|加(?:个|条)?)?\s*备注\s*[:：]?\s*(.+)$", t)
     if m:
         remark = m.group(2).strip(" 。；;")
         if remark and len(remark) <= 60:
@@ -269,7 +269,18 @@ def fill_params(plugin, text, manifest, hit=None, default_db=None):
     t = text or ""
 
     if plugin == "nl2s":
-        params.setdefault("question", t)
+        # 问句里显式带的库名（「excel_import 库里…」）只是定位上下文：
+        # db 参数已经单独传了，**不要**再把它留在 question 里——指标匹配器
+        # 会把英文库名当成"说不清的实体"而拒绝，于是静默落到 LLM 路径
+        # （2026-11-21 QA D5 同源缺陷）。
+        q = t
+        db_hint = params.get("db") or extract_db(t, default_db)
+        if db_hint:
+            cleaned = re.sub(r"%s\s*(?:数据库|库)[里内中]?\s*"
+                             % re.escape(db_hint), "", q).strip()
+            if cleaned:
+                q = cleaned
+        params["question"] = q
         params.setdefault("max_rows", 100)
     params["db"] = params.get("db") or extract_db(t, default_db)
     if plugin == "e2s":

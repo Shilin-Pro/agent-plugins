@@ -9,8 +9,8 @@
    |
    v
 +-------------------------------+
-| hop1  主 LLM 决策              |  看 manifest 摘要（158 token），不看表结构
-|       tools = 2 个插件         |  决定：调谁 / 不调 / 参数怎么填
+| hop1  主 LLM 决策              |  看 manifest 摘要（4 插件约 412 token，按插件数动态预算），不看表结构
+|       tools = 4 个插件         |  决定：调谁 / 不调 / 参数怎么填
 +-------------------------------+
    |
    v
@@ -71,12 +71,16 @@ cd E:\dify实战\agent-plugins
 
 ### tools 预算
 
+> 2026-11-21 更新：插件已从 2 个增加到 4 个（e2s/nl2s/dml/kb）。
+> 预算改为「300 基础 + 每多 1 个插件 60」，4 插件 = 420 token；
+> 实测 `--check` 见 `tools_info`（tier / est_tokens / within_budget）。
+
 | 项 | 值 |
 |---|---|
-| 插件数 | 2（e2s / nl2s）|
-| tools token | **158**（预算 300）|
-| 瘦身档位 | name_only |
-| 决策 prompt | 461~521 字符 |
+| 插件数 | 4（e2s / nl2s / dml / kb）|
+| tools token | 实测见 `python -m orchestrator.main --check`（4 插件约 400 上下，预算 420）|
+| 瘦身档位 | 超预算时逐档瘦身（full → no_not → short_when → params_only → name_only）|
+| 决策 prompt | 约 750 token（含 tools）|
 
 ### 三条端到端（实测）
 
@@ -89,8 +93,8 @@ cd E:\dify实战\agent-plugins
 ### 各跳耗时构成（查数链路）
 
 ```
-registry scan      6ms   发现 2 个插件
-tools build        0ms   158 token / 预算 300
+registry scan      6ms   发现 4 个插件
+tools build        0ms   约 400 token / 预算 420（4 插件）
 决策 hop1       3684ms   function_call → nl2s（模型 2848ms）
 分发 nl2s       8751ms   subprocess，退出码 0
 总结 hop2       3254ms   plugin.data → 回答
@@ -121,7 +125,7 @@ tools build        0ms   158 token / 预算 300
 | `json` | 降级 JSON 决策 |
 | `none` | 未调插件，直接答 |
 
-**本机实测：DeepSeek-V4.1-Flash 原生 function calling 可用**，未触发降级。
+**本机实测：DeepSeek V4.1 Flash（deepseek-flash） 原生 function calling 可用**，未触发降级。
 
 ## 约束
 

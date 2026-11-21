@@ -7,8 +7,10 @@ ORCH_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(ORCH_DIR)                  # agent-plugins/
 WORKSPACE = os.path.dirname(PROJECT_ROOT)                  # 工作区根
 PLUGINS_ROOT = os.path.join(PROJECT_ROOT, "plugins")
-DATA_DIR = os.path.join(PROJECT_ROOT, "data")
-CATALOG_DIR = os.path.join(DATA_DIR, "catalog")
+DATA_DIR = os.environ.get("AGENT_DATA_DIR") or os.path.join(PROJECT_ROOT, "data")
+# CATALOG_DIR 允许环境变量覆盖（README/.env.example 承诺过；以前只硬编码，
+# 导致 orchestrator 与 nl2s 插件读到不同 catalog —— 2026-11-21 契约审查 C-12）。
+CATALOG_DIR = os.environ.get("CATALOG_DIR") or os.path.join(DATA_DIR, "catalog")
 RUNS_DIR = os.path.join(ORCH_DIR, "runs")
 
 # excel2mysql 复用目录（core._call_llm / .env 从这里来）

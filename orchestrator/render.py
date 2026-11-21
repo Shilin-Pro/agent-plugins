@@ -130,4 +130,15 @@ def build_answer(query, plugin, envelope, with_sql=True):
         parts.append("```")
         parts.append("</details>")
 
+    # 截断透明（审计 P0-4）：结果被 max_rows 截断时必须让用户看见，
+    # 否则"共 2 行"会被当成"全量就 2 行"——比报错更误导。
+    if data.get("truncated"):
+        limit = data.get("row_limit")
+        try:
+            limit = int(limit)
+        except (TypeError, ValueError):
+            limit = len(rows)
+        parts.append("")
+        parts.append("_（结果已截断，仅展示前 %d 行）_" % limit)
+
     return "\n".join(parts)

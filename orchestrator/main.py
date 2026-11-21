@@ -143,12 +143,21 @@ def known_dbs(catalog_dir=None):
     平台层（server._known_dbs）会传 allowed_dbs 来纠正，但 CLI 不传，
     于是 CLI 里只能得到"catalog 里没有 order_db"——对用户毫无用处。
     这里在编排层自己算一份，两条入口行为一致。
+
+    2026-11-21 契约审查 P0-2：这里以前 `from plugins.nl2s import metrics`，
+    等于编排层直接读插件源码（违反契约「主 LLM 只读 manifest」）。现在改成
+    **纯文件扫描**：语义层目录按 `SEMANTICS_DIR`（默认 data/semantics）取
+    `<db>.json` 文件名，catalog 目录取子目录名。语义层与 catalog 都是契约
+    §7 公开的数据交换格式，不需要 import 任何插件。
     """
     out = set()
+    sem_dir = (os.environ.get("SEMANTICS_DIR")
+               or os.path.join(paths.DATA_DIR, "semantics"))
     try:
-        from plugins.nl2s import metrics as metricmod
-        out |= set(metricmod.list_dbs())
-    except Exception:  # noqa: BLE001
+        for fn in os.listdir(sem_dir):
+            if fn.endswith(".json") and not fn.startswith("_"):
+                out.add(fn[:-5])
+    except OSError:
         pass
     base = catalog_dir or paths.CATALOG_DIR
     try:
@@ -158,6 +167,46 @@ def known_dbs(catalog_dir=None):
     except OSError:
         pass
     return tuple(sorted(x for x in out if x))
+
+
+def _scan_plugins(plugins_root=None):
+    """一次扫描同时拿到 manifests / problems / warnings。
+
+    不直接用 registry.load() 是为了让 manifest 长度告警（warnings）也能
+    暴露到 --check 和轨迹里——load() 只返回好/坏，warning 会被丢掉。
+    """
+    recs = registry.discover(plugins_root)
+    manifests, problems, warnings = {}, [], []
+    for rec in recs.values():
+        if rec.ok:
+            manifests[rec.name] = rec.manifest
+            if rec.warnings:
+                warnings.append({"name": rec.name, "warnings": list(rec.warnings)})
+        else:
+            problems.append(rec.to_dict())
+    return manifests, problems, warnings
+
+
+def _llm_unavailable(result, tr, exc):
+    """模型不可用（余额不足/网络/熔断）时的统一降级结果，绝不把栈抛给调用方。
+
+    2026-11-21 实测：LLM 账户余额不足（HTTP 402）时，决策/总结/失败处置
+    任一处都会抛 LLMError；平台层有兜底，但 CLI/脚本调用会直接崩。
+    这里统一回复"现在还能用什么"，并如实标记 error=LLM_UNAVAILABLE。
+    """
+    msg = ("AI 服务暂时不可用：%s\n\n"
+           "仍然可用：\n"
+           "- 指标速查（如「本月销售额」「各城市订单数」，0 LLM）\n"
+           "- 已缓存的问题\n"
+           "- 固定写操作模板（仍需人工确认）\n\n"
+           "服务恢复后重试；批量场景可设 PLATFORM_DEGRADED=1 走降级模式。" % exc)
+    result["answer"] = msg
+    result["error"] = "LLM_UNAVAILABLE"
+    result["llm_hops"] = 0
+    tr.add("LLM 降级", 0, 0, str(exc)[:160])
+    tr.add("完成", 0, 0, "模型不可用，返回降级话术")
+    result["trace"] = tr
+    return result
 
 
 def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
@@ -199,7 +248,7 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
 
     # ---- 0. 发现插件
     t = time.time()
-    manifests, problems = registry.load(plugins_root)
+    manifests, problems, warnings = _scan_plugins(plugins_root)
     if only_plugins is not None:
         allow = set(only_plugins)
         dropped = [k for k in manifests if k not in allow]
@@ -207,9 +256,12 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
         if dropped:
             tr.add("权限裁剪", 0, 0, "隐藏无权限插件：%s" % "、".join(sorted(dropped)))
     tr.add("registry scan", int((time.time() - t) * 1000), 0,
-           "发现 %d 个插件%s" % (len(manifests),
-                            ("，%d 个异常" % len(problems)) if problems else ""))
-    result["registry"] = {"plugins": sorted(manifests), "problems": problems}
+           "发现 %d 个插件%s%s" % (
+               len(manifests),
+               ("，%d 个异常" % len(problems)) if problems else "",
+               ("，%d 个 manifest 告警" % len(warnings)) if warnings else ""))
+    result["registry"] = {"plugins": sorted(manifests), "problems": problems,
+                          "warnings": warnings}
 
     if not manifests:
         tr.add("决策", 0, 1, "没有可用插件，直接回答")
@@ -299,8 +351,11 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
             # 模型看到这条提示后下一轮能自己改对，而不是反过来问用户"库叫什么"。
             return _with_db_hint(env, dbs), info
 
-        res = agent_loop.run(query, manifests, tools=tools, history=history,
-                             execute=_exec, timeout_s=timeout_s, trace=tr)
+        try:
+            res = agent_loop.run(query, manifests, tools=tools, history=history,
+                                 execute=_exec, timeout_s=timeout_s, trace=tr)
+        except router.LLMError as e:
+            return _llm_unavailable(result, tr, e)
         for s in res.get("steps") or []:
             tr.add("步骤 %d · %s" % (s.get("step"), s.get("plugin") or "-"),
                    s.get("elapsed_ms") or 0, 0,
@@ -314,8 +369,11 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
         result["trace"] = tr
         return result
     else:
-        d = router.decide(query, manifests, tools, prefer_native=use_native,
-                          history=history)
+        try:
+            d = router.decide(query, manifests, tools, prefer_native=use_native,
+                              history=history)
+        except router.LLMError as e:
+            return _llm_unavailable(result, tr, e)
         tr.add("决策 hop1", int((time.time() - t) * 1000), 1,
                "%s → %s（模型 %dms, prompt %d 字符）"
                % (d.hop, d.plugin or d.action, d.llm_ms, d.prompt_chars))
@@ -431,7 +489,10 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
             return result
 
         t = time.time()
-        answer, sinfo = router.summarize(query, d.plugin, env, history=history)
+        try:
+            answer, sinfo = router.summarize(query, d.plugin, env, history=history)
+        except router.LLMError as e:
+            return _llm_unavailable(result, tr, e)
         tr.add("总结 hop2", int((time.time() - t) * 1000), 2,
                "plugin.data → 回答（模型 %dms, prompt %d 字符）"
                % (sinfo["llm_ms"], sinfo["prompt_chars"]))
@@ -455,7 +516,10 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
         return result
 
     t = time.time()
-    f = router.handle_failure(query, d.plugin, d.params, env)
+    try:
+        f = router.handle_failure(query, d.plugin, d.params, env)
+    except router.LLMError as e:
+        return _llm_unavailable(result, tr, e)
     tr.add("失败处置 hop2", int((time.time() - t) * 1000), 2,
            "error 原样回传后模型选择：%s（模型 %dms）" % (f["action"], f["llm_ms"]))
     result["llm_hops"] = 2
@@ -541,12 +605,13 @@ def print_result(r, trace, verbose=True):
 
 
 def cmd_check(plugins_root=None, measure=False):
-    manifests, problems = registry.load(plugins_root)
+    manifests, problems, warnings = _scan_plugins(plugins_root)
     tools, info = router.build_tools(manifests)
     out = {"plugins_root": plugins_root or paths.PLUGINS_ROOT,
            "plugins": {n: {"version": m.get("version"), "summary": m.get("summary")}
                        for n, m in manifests.items()},
-           "problems": problems, "tools_info": info,
+           "problems": problems, "manifest_warnings": warnings,
+           "tools_info": info,
            "decision_prompt_est_tokens": tokens.estimate_json(
                router.decision_messages("示例指令", manifests, tools))}
     if not manifests:
@@ -589,9 +654,28 @@ def main(argv=None):
         return cmd_check(args.plugins_root, measure=args.measure_budget)
 
     def run_once(q):
-        r = handle(q, plugins_root=args.plugins_root, timeout_s=args.timeout,
-                   dry_run=args.dry_run, allow_retry=not args.no_retry,
-                   use_native=not args.no_native_tools)
+        try:
+            r = handle(q, plugins_root=args.plugins_root, timeout_s=args.timeout,
+                       dry_run=args.dry_run, allow_retry=not args.no_retry,
+                       use_native=not args.no_native_tools)
+        except router.LLMError as e:
+            # 2026-11-21 实测：LLM 账户余额不足（HTTP 402）时 CLI 直接抛栈。
+            # 平台侧有降级话术，CLI 也必须给人话——用户要的是"现在还能用什么"。
+            msg = ("AI 服务暂时不可用（%s）。\n\n"
+                   "仍然可用：\n"
+                   "- 指标速查：如「本月销售额」「各城市订单数」（0 LLM）\n"
+                   "- 已缓存的问题\n"
+                   "- 固定写操作模板（仍会要求确认）\n\n"
+                   "服务恢复后重试；或设 `PLATFORM_DEGRADED=1` / 用平台降级模式。" % e)
+            if args.json:
+                emit(json.dumps({"ok": False, "answer": msg,
+                                 "error": "LLM_UNAVAILABLE"},
+                                ensure_ascii=False, indent=2))
+            elif args.quiet:
+                emit(msg)
+            else:
+                emit(msg)
+            return None
         tr = r["trace"]
         r_out = {k: v for k, v in r.items() if k != "trace"}
         r_out["timings"] = tr.rows
@@ -605,8 +689,8 @@ def main(argv=None):
         return r
 
     if args.query:
-        run_once(args.query)
-        return 0
+        r = run_once(args.query)
+        return 0 if r is not None else 1
 
     if args.interactive or (not args.query and sys.stdin.isatty()):
         print("orchestrator 交互模式（:quit 退出，:status 看预算）")

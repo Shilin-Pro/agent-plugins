@@ -25,7 +25,25 @@ except ImportError:  # 允许直接跑
 
 LLMError = llm.LLMError      # 绑定异常类：测试里 router.llm 会被替换，异常类不能跟着丢
 
-TOOL_TOKEN_BUDGET = 300      # 契约：tools 定义总 token < 300
+TOOL_TOKEN_BUDGET = 300      # 契约 §8 基础预算：2 个插件时 300 token
+# 每多 1 个插件加 60 token（4 插件 = 420）。单插件预算会随插件数增长，
+# 但**不是无限**：预算上限 = 300 + 60*(n-2)，n<=2 时就是 300。
+TOOL_BUDGET_PER_EXTRA_PLUGIN = 60
+
+
+def token_budget(plugin_count):
+    """按插件数算 tools token 预算（契约 §8，2026-11-21 修订）。
+
+    2 插件 300；每多 1 个插件 +60。插件数 <=2 时仍是 300（不缩水）。
+    """
+    try:
+        n = int(plugin_count)
+    except (TypeError, ValueError):
+        n = 2
+    extra = max(0, n - 2)
+    return TOOL_TOKEN_BUDGET + TOOL_BUDGET_PER_EXTRA_PLUGIN * extra
+
+
 # 总结阶段从 data 里剥掉的键：这些不是"结果行"，带上只会污染总结/多烧 token
 SUMMARY_STRIP_KEYS = ("sql", "generated_sql", "rewritten_sql", "query", "code",
                       "python", "history", "trace", "debug", "raw", "prompt",
@@ -58,6 +76,11 @@ TIERS = (
     ("short_when", dict(with_not=False, desc_limit=20, summary_limit=40)),
     ("params_only", dict(with_not=False, desc_limit=20, summary_limit=30,
                          params_only=True)),
+    # desc_only（2026-11-21 契约审查 P0-1）：name + 30 字摘要，参数只留类型。
+    # 4 插件约 412 token，落在动态预算 420 内——比 name_only 的"描述全空"强，
+    # 又比 params_only 的 718 省一半。模型至少能按摘要选插件。
+    ("desc_only", dict(with_not=False, desc_limit=0, summary_limit=30,
+                       params_only=True, params_bare=True)),
     ("name_only", dict(with_not=False, desc_limit=0, summary_limit=0,
                        params_only=True)),
 )
@@ -104,23 +127,39 @@ def _tool_from_manifest(m, with_not=True, desc_limit=100, summary_limit=60):
     }
 
 
-def build_tools(manifests, budget=TOOL_TOKEN_BUDGET):
+def build_tools(manifests, budget=None):
     """manifest 摘要 → OpenAI tools。总 token 超预算时分级瘦身。
+
+    budget 不传时按插件数动态算（见 token_budget）：基础 300 给 2 个插件，
+    每多一个 +60。这样第 4 个插件（kb）不会把档位压到 description 全空的
+    name_only（2026-11-21 契约审查 P0-1）。
 
     返回 (tools, info)。info 记录瘦身档位与估算 token，便于审计。
     """
     names = sorted(manifests)
+    base_budget = TOOL_TOKEN_BUDGET
+    if budget is None:
+        budget = token_budget(len(names))
     tiers = TIERS
     chosen, est = None, None
     for tier_name, kw in tiers:
         kw = dict(kw)          # TIERS 是模块级常量，不能就地 pop
         summary_limit = kw.pop("summary_limit", 60)
         params_only = kw.pop("params_only", False)
+        params_bare = kw.pop("params_bare", False)
         tools = []
         for n in names:
             m = manifests[n]
             if params_only:
                 desc = _one_line(m.get("summary"), summary_limit) if summary_limit else ""
+                if params_bare:
+                    props = {k: {"type": (v or {}).get("type", "string")}
+                             for k, v in (m.get("params") or {}).items()}
+                else:
+                    props = {k: {"type": (v or {}).get("type", "string"),
+                                 "description": _one_line((v or {}).get("desc", ""), 24)}
+                             if summary_limit else {"type": (v or {}).get("type", "string")}
+                             for k, v in (m.get("params") or {}).items()}
                 tools.append({
                     "type": "function",
                     "function": {
@@ -128,10 +167,7 @@ def build_tools(manifests, budget=TOOL_TOKEN_BUDGET):
                         "description": desc,
                         "parameters": {
                             "type": "object",
-                            "properties": {k: {"type": (v or {}).get("type", "string"),
-                                               "description": _one_line((v or {}).get("desc", ""), 24)}
-                                           if summary_limit else {"type": (v or {}).get("type", "string")}
-                                           for k, v in (m.get("params") or {}).items()},
+                            "properties": props,
                             "required": [k for k, v in (m.get("params") or {}).items()
                                          if isinstance(v, dict) and v.get("required")],
                         },
@@ -145,6 +181,9 @@ def build_tools(manifests, budget=TOOL_TOKEN_BUDGET):
             break
     tier_name, tools, est = chosen
     return tools, {"tier": tier_name, "est_tokens": est, "budget": budget,
+                   "base_budget": base_budget,
+                   "per_extra_plugin": TOOL_BUDGET_PER_EXTRA_PLUGIN,
+                   "plugin_count": len(names),
                    "within_budget": est <= budget, "plugins": names,
                    "tool_chars": len(json.dumps(tools, ensure_ascii=False))}
 

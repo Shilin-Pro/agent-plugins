@@ -41,7 +41,8 @@ class TestBuildTools(unittest.TestCase):
 
     def test_tier_names(self):
         self.assertEqual(set(router.TIER_NAMES), {"full", "no_not", "short_when",
-                                                  "params_only", "name_only"})
+                                                  "params_only", "desc_only",
+                                                  "name_only"})
 
     def test_degrades_when_over_budget(self):
         """5 个假插件塞 300 token 预算：必然降级，但每个插件都必须还在。"""
