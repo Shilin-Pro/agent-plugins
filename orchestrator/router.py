@@ -550,6 +550,22 @@ def decide(query, manifests, tools=None, prefer_native=True, history=None):
 
 # ---------------------------------------------------------------- hop2
 
+def parse_tool_call(msg, manifests):
+    """把一条 assistant 消息解析成 Decision；不是工具调用就返回 None。
+
+    给 agent loop 复用：hop1 和循环必须用**同一套**参数校正逻辑
+    （_coerce_params 会补默认值、剔掉模型编的参数）。
+    两套解析口径会带来"单跳能调、多步调不动"这种极难排查的差异。
+
+    返回的 Decision 里 action 可能是 "call"（正常）或 "answer"
+    （模型选了不存在的插件，reason 会写明），由调用方决定怎么处置。
+    """
+    d = Decision()
+    if not _apply_tool_calls(d, msg, manifests):
+        return None
+    return d
+
+
 def summarize(query, plugin, envelope, timeout=90, history=None):
     """hop2：拿插件 data 做总结/分析。返回 (text, info)。"""
     msgs = summary_messages(query, plugin, envelope, history=history)

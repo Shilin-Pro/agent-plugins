@@ -46,6 +46,7 @@ SUITES = [
     ("orchestrator.tests.test_dispatch", "进程内分发", "offline"),
     ("orchestrator.tests.test_llm_breaker", "LLM 熔断与降级", "offline"),
     ("orchestrator.tests.test_degraded", "降级模式·零 LLM 兜底", "offline"),
+    ("orchestrator.tests.test_agent_loop", "工具循环·预算与失败传递", "offline"),
     ("plugins.nl2s.semantics_lint", "语义配置对账 lint", "offline"),
     ("plugins.nl2s.tests.selftest_prompt", "prompt 拼装·主表必选", "offline"),
     ("plugins.nl2s.tests.selftest_faq", "FAQ+RAG 口径知识层", "offline"),

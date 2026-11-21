@@ -14,12 +14,14 @@
 """
 import argparse
 import json
+import os
 import sys
 import time
 
 try:
-    from . import dispatch, paths, registry, render, route, router, tokens
+    from . import agent_loop, dispatch, paths, registry, render, route, router, tokens
 except ImportError:  # 允许 python orchestrator/main.py 直接跑
+    import agent_loop  # type: ignore
     import dispatch  # type: ignore
     import paths  # type: ignore
     import registry  # type: ignore
@@ -96,10 +98,72 @@ def _find_record(plugins_root, name):
     return None
 
 
+_MULTI_STEP_RE = None
+
+
+def looks_multi_step(query):
+    """问题是不是"要分几步做"。
+
+    为什么需要：规则路由是**贪心**的——看到「订单数」就判成单次查询（置信度 0.9），
+    把「先看各城市订单数，再告诉我最多的那个城市的退款总额」整句吞掉，
+    结果只答了半句。实测就是这么错的。
+    开循环时，这类问句必须先让给循环；关循环时行为不变。
+    """
+    global _MULTI_STEP_RE
+    if _MULTI_STEP_RE is None:
+        import re
+        _MULTI_STEP_RE = re.compile(
+            r"先.{0,20}再|然后再|接着|随后|分别|对比|比较|以及再|之后再"
+            r"|第一步|第二步|两个问题|并且告诉")
+    return bool(_MULTI_STEP_RE.search(query or ""))
+
+
+def _with_db_hint(env, dbs):
+    """NO_SCHEMA_FOUND 时把可用库清单写进 hint。
+
+    为什么需要：模型臆造 `order_db` 后，插件原生提示只有"检查 db 参数名"，
+    等于让模型继续猜。给出真实库名后，失败处置那一跳（或循环的下一步）
+    才有机会改对——实测模型看到清单会主动换成 excel_import。
+    """
+    if not isinstance(env, dict) or env.get("ok") or not dbs:
+        return env
+    e = dict(env.get("error") or {})
+    if e.get("code") != "NO_SCHEMA_FOUND":
+        return env
+    e["hint"] = "可用库：%s。请从中选择一个重试。" % "、".join(list(dbs)[:6])
+    out = dict(env)
+    out["error"] = e
+    return out
+
+
+def known_dbs(catalog_dir=None):
+    """可用库清单：语义层配置 + catalog 子目录。
+
+    为什么要有：模型几乎一定会把「订单」臆造成 `order_db`。
+    平台层（server._known_dbs）会传 allowed_dbs 来纠正，但 CLI 不传，
+    于是 CLI 里只能得到"catalog 里没有 order_db"——对用户毫无用处。
+    这里在编排层自己算一份，两条入口行为一致。
+    """
+    out = set()
+    try:
+        from plugins.nl2s import metrics as metricmod
+        out |= set(metricmod.list_dbs())
+    except Exception:  # noqa: BLE001
+        pass
+    base = catalog_dir or paths.CATALOG_DIR
+    try:
+        for name in os.listdir(base):
+            if os.path.isdir(os.path.join(base, name)):
+                out.add(name)
+    except OSError:
+        pass
+    return tuple(sorted(x for x in out if x))
+
+
 def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
            allow_retry=True, use_native=True, trace=None, verbose=False,
            only_plugins=None, history=None, inproc=False, default_db=None,
-           rule_router=True, allowed_dbs=None, degraded=False):
+           rule_router=True, allowed_dbs=None, degraded=False, use_loop=None):
     """跑完一次调度，返回完整轨迹 dict。
 
     only_plugins: 只允许这些插件（角色权限用）。
@@ -121,6 +185,11 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
     规则没命中就直接告诉用户"当前降级、这类问题答不了"，
     而不是发出去等 60 秒超时再失败——用户要的是快速明确，不是干等。
     能答的：高频指标（语义层）、已缓存问题、固定写操作模板。
+
+    use_loop: 走预算受限的工具循环（见 agent_loop.py）。None 表示读
+    ORCH_AGENT_LOOP 环境变量。规则未命中才进循环，降级模式下强制不走。
+    循环与固定两跳是**互斥**的两条路：循环里已经包含"决策→执行→再决策"，
+    再叠一层 hop2 总结会重复调用模型。
     """
     tr = trace or Trace()
     result = {"query": query, "answer": "", "llm_hops": 0,
@@ -162,7 +231,16 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
     # 两个入口都产出同一个 Decision，后续分发/总结逻辑完全不变。
     t = time.time()
     d = None
-    if rule_router and (not history or degraded):
+    # 平台会传 allowed_dbs（已按角色裁剪）；CLI 不传。不传时用本地可用库兜底——
+    # 否则模型臆造 order_db 后，CLI 只能回一句"没有这个库"，而服务端能自动纠正。
+    # 行为一致性比"少读几个文件"重要：同一个问题在 CLI 和网页上应当同样能答。
+    if allowed_dbs is None:
+        allowed_dbs = known_dbs()
+    loop_on = agent_loop.enabled() if use_loop is None else bool(use_loop)
+    # 多步问句不交给规则路由：它是贪心的，会把「先查A再算B」吞成一次查询，
+    # 只答半句还答得像模像样（实测踩过）。降级模式下没有循环，仍然交给规则。
+    multi = loop_on and not degraded and looks_multi_step(query)
+    if rule_router and (not history or degraded) and not multi:
         # 有历史时（追问）不走规则：规则看不到上文，容易把「那广州呢」判成闲聊。
         # 但降级模式下必须放宽：规则是唯一不花钱的路，
         # 误判的代价（回一句"没听懂"）远小于"明明有模型限制却答不了"。
@@ -183,6 +261,56 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
             "- 固定的写操作模板（仍需人工确认）\n\n"
             "换一个更标准的问法，或等服务恢复后再问。")
         tr.add("完成", 0, 0, "降级模式，LLM 跳数 = 0")
+        result["trace"] = tr
+        return result
+    elif loop_on:
+        # 规则没命中（或本来就是多步问句）→ 进工具循环。这里**不**再走 router.decide：
+        # 循环的第一次决策与 hop1 是同一件事，重复调用等于白烧一次。
+        cap = agent_loop.config()["max_steps"]
+        dbs = tuple(allowed_dbs or ())
+        tr.add("决策 循环", int((time.time() - t) * 1000), 0,
+               "%s，进入工具循环（上限 %d 步，可用库 %d 个）"
+               % ("多步问句" if multi else "规则未命中", cap, len(dbs)))
+
+        def _exec(name, params):
+            """执行一个工具。权限/库名回退在这里统一处理，循环本身不管业务规则。"""
+            rec = _find_record(plugins_root, name)
+            if rec is None or not rec.ok:
+                return ({"ok": False,
+                         "error": {"code": "PLUGIN_UNAVAILABLE",
+                                   "message": "插件 %s 当前不可用" % name,
+                                   "hint": "换一个工具，或检查插件目录"}}, {})
+            p = dict(params or {})
+            # 与单跳路径同一套库名回退：模型会臆造 order_db，必须在执行前修正。
+            # allowed_dbs 由平台传入；CLI 没传时用编排层自己算的清单补齐，
+            # 否则 CLI 下这个纠正完全失效（实测：模型臆造 order_db 直接报 NO_SCHEMA）。
+            if name in ("nl2s", "dml"):
+                known = allowed_dbs or dbs
+                db_now = str(p.get("db") or "").strip()
+                if not db_now or (known and db_now not in known):
+                    cand = default_db or (known[0] if len(known) == 1 else "")
+                    if cand and (not known or cand in known):
+                        p["db"] = cand
+                        tr.add("库名回退", 0, 0, "%s → %s"
+                               % (db_now or "<empty>", cand))
+            env, info = dispatch.run(rec, p, timeout_s=timeout_s, dry_run=dry_run,
+                                     plugins_root=plugins_root, inproc=inproc)
+            # 库名还是不对时，把可用库清单塞进提示——循环的价值就在于
+            # 模型看到这条提示后下一轮能自己改对，而不是反过来问用户"库叫什么"。
+            return _with_db_hint(env, dbs), info
+
+        res = agent_loop.run(query, manifests, tools=tools, history=history,
+                             execute=_exec, timeout_s=timeout_s, trace=tr)
+        for s in res.get("steps") or []:
+            tr.add("步骤 %d · %s" % (s.get("step"), s.get("plugin") or "-"),
+                   s.get("elapsed_ms") or 0, 0,
+                   ("返回 %s 行" % s.get("row_count")) if s.get("ok")
+                   else (s.get("error") or "失败"))
+        result.update({k: res.get(k) for k in
+                       ("answer", "plugin", "envelope", "raw_envelope",
+                        "llm_hops", "usage", "steps", "stopped_by", "loop")})
+        tr.add("完成", 0, 0, "循环结束（%s），LLM 调用 %d 次"
+               % (res.get("stopped_by"), res.get("llm_calls") or 0))
         result["trace"] = tr
         return result
     else:
@@ -234,6 +362,7 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
     env, dinfo = dispatch.run(record, d.params, timeout_s=timeout_s,
                              dry_run=dry_run, plugins_root=plugins_root,
                              inproc=inproc)
+    env = _with_db_hint(env, allowed_dbs)
     tr.add("分发 %s" % d.plugin, int((time.time() - t) * 1000), 0,
            "退出码 %s，%s" % (dinfo.get("exit_code"), dinfo.get("source")))
     result["dispatch"] = dinfo
