@@ -1,6 +1,6 @@
 # agent-plugins —— e2s / nl2s / dml 独立插件 + 主 LLM 调度器
 
-> 一句话：三个能力插件各自能独立跑，主 LLM 只读它们的 manifest 做调度。
+> 一句话：四个能力插件（e2s/nl2s/dml/kb）各自能独立跑，主 LLM 只读它们的 manifest 做调度。
 > 读走 nl2s（自由 SQL，只读），写走 dml（固化模板，参数绑定）。
 
 ## 架构
@@ -70,9 +70,16 @@ cd E:\dify实战\agent-plugins
 | `CATALOG_DIR` | catalog 根目录 | `agent-plugins/data/catalog` |
 | `AGENT_ROOT` | 插件包根（只在测试里用） | 按 `__file__` 推导 |
 | `NL2S_DB_USER` / `NL2S_DB_PASSWORD` | 查数用的**只读**账号 | 回退到 `MYSQL_*`（仅本地演示） |
+| `LLM_API_KEY` / `LLM_API_BASE` / `LLM_MODEL` | 真实 LLM 配置（**在 `excel2mysql/.env`，不在本目录**） | DeepSeek 官方 `https://api.deepseek.com` / `deepseek-flash`（V4.1 Flash）；可用同名环境变量临时覆盖 |
 | `PLATFORM_DEFAULT_PASSWORD` | 平台账号口令（env/.env；缺省首次随机生成并落盘） | 无公开默认值 |
 | `PLATFORM_DEMO_LOGIN` | 本机演示快捷登录（点角色直接进，仅 loopback） | `1`（对外部署设 `0`） |
 | `PLATFORM_PORT` | 平台端口 | `8800` |
+
+> 2026-11-21 已把真实 LLM 从 SiliconFlow 切到 **DeepSeek 官方 API**：
+> `LLM_API_BASE=https://api.deepseek.com`、`LLM_MODEL=deepseek-flash`。
+> 请求体按官方文档拼：思考开关是 `thinking.type`，不发 `enable_thinking` / `top_k` / `seed`。
+> 配置源优先级：系统环境变量 > `excel2mysql/.env` > `环境变量.txt` > 代码默认值
+> （注意 `环境变量.txt` 里如果单独一行写了 key，会覆盖 `.env` 里的 key）。
 
 **查数必须走只读账号。** 建账号的最小授权：
 
@@ -100,7 +107,7 @@ GRANT SELECT ON excel_import.* TO 'bi_ro'@'127.0.0.1';
 
 | 指标 | 实测 | 预算 |
 |---|---|---|
-| tools token（2 插件）| **158** | 300 |
+| tools token（4 插件，2026-11-21 动态预算）| 约 412 | 300+60×(n-2)=420 |
 | 决策 prompt | 461~637 字符 | — |
 | 选表耗时 | 平均 0.5ms，最慢 5.6ms | 200ms |
 | 选表 Top3 命中 | **14/14 = 100%** | — |
@@ -348,17 +355,35 @@ Markdown/JSONL 导出；失败轮次保留 SQL/错误码/纠错次数/模型版�
 
 ## 测试
 
+**唯一入口是 `run_all_tests.py`（本文不写死用例数，数字以它输出为准）**：
+
 ```powershell
 $PY = "E:\dify实战\excel2mysql\.venv\Scripts\python.exe"
 cd E:\dify实战\agent-plugins
 
-& $PY -m plugins.dml.tests.test_dml          # 17 项：模板校验/参数/预演/写入/乐观锁
-& $PY -m plugins.dml.lint                    # 模板静态校验
-& $PY -m plugins.nl2s.tests.selftest_guard   # 29 项：SQL 安全白名单
-& $PY -m plugins.nl2s.tests.selftest_selector # 14 题选表
-& $PY -m orchestrator.tests.test_router      # 24 项
-& $PY -m orchestrator.tests.test_dispatch    # 9 项
-& $PY -m orchestrator.tests.test_registry    # 5 项
+& $PY run_all_tests.py                 # offline 组：不连库、不调 LLM，秒级
+& $PY run_all_tests.py --db            # + 真实 MySQL 组
+& $PY run_all_tests.py --all           # + 真实 LLM 组（有费用，验收才跑）
+& $PY run_all_tests.py --json results/test_report.json   # 机器可读报告
 ```
+
+单套件也能单独跑（排障用），例：
+
+```powershell
+& $PY -m plugins.dml.tests.test_dml          # 模板校验/参数/预演/写入/乐观锁
+& $PY -m plugins.dml.lint                    # 模板静态校验
+& $PY -m plugins.nl2s.tests.selftest_guard   # SQL 安全白名单
+& $PY -m orchestrator.tests.test_contract_conformance  # 契约一致性（CLI/预算/分层）
+& $PY -m tests.team.test_platform_p0_fixes   # 平台鉴权/缓存/审计/会话回归
+```
+
+> 2026-11-21 验收：offline + db 全组通过（含新增的契约一致性与平台 P0 回归）。
+> 历史文档里"7 个套件 / 29 项 / 24 项 / 46 条"等数字已过时，不要再用作文档验收基线。
+
+## 继续扩充功能
+
+新增插件/指标/业务库/API 前先读 [docs/扩展新功能模块.md](docs/扩展新功能模块.md)：
+里面写了扩展点、必须同步修改的文件、以及当前**已知耦合热点**（不读会踩坑）。
+
 
 全部实测通过（7 个套件，失败 0）。
