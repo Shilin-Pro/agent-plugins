@@ -65,6 +65,10 @@ class Harness(unittest.TestCase):
     def vec_cleanup(self):
         self.vec.close()
 
+    def _cache(self):
+        from platform_app.qcache import QueryCache
+        return QueryCache(self.store)
+
     # ---------- 工具 ----------
     def state(self, corr, hist=None):
         return {"question": "各城市订单数", "db": "excel_import",
@@ -270,10 +274,6 @@ class StoreFlowTest(Harness):
 class CacheLinkTest(Harness):
     """纠错 ↔ 缓存：暂停命中、自我纠正、审批替换（用户实测暴露的两问）。"""
 
-    def _cache(self):
-        from platform_app.qcache import QueryCache
-        return QueryCache(self.store)
-
     def test_17_db_prefix_normalized(self):
         """LLM 把候选写成 库名.表名 → 剥前缀后必须通过（截图实测）。"""
         out = self.run_turn([reply({"category": "filter", "diagnosis": "x",
@@ -347,6 +347,52 @@ class CacheLinkTest(Harness):
         pat, _ = cache.lookup("上个月卖的最多的产品", "excel_import")
         self.assertIsNotNone(pat, "替换后应恢复命中")
         self.assertIn("order_status", pat["sql_text"])
+
+
+class FamilySuppressTest(Harness):
+    """表族暂停：换个问法命中的是另一条 pattern，只按指纹挡不住（用户实测）。"""
+
+    SQL_A = ("SELECT p.product_name, SUM(oi.quantity) v FROM 04_fact_order o "
+             "JOIN 05_fact_order_item oi ON oi.order_id=o.order_id "
+             "JOIN 03_dim_product p ON p.product_id=oi.product_id "
+             "GROUP BY p.product_name ORDER BY v DESC LIMIT 1")
+    SQL_B = ("SELECT p.product_name, SUM(oi.quantity) v FROM 04_fact_order o "
+             "JOIN 05_fact_order_item oi ON oi.order_id=o.order_id "
+             "JOIN 03_dim_product p ON p.product_id=oi.product_id "
+             "WHERE o.order_status IN ('paid','completed') "
+             "GROUP BY p.product_name")
+
+    def test_23_family_suppress_same_tables(self):
+        cache = self._cache()
+        pid_a = cache.harvest("上个月卖的最多的产品", "excel_import",
+                              self.SQL_A, creator="u_cs")
+        pid_b = cache.harvest("上个月卖出了什么产品", "excel_import",
+                              self.SQL_B, creator="u_cs")
+        self.assertTrue(pid_a and pid_b and pid_a != pid_b)
+
+        suppressed = L.suppress_cache_family(cache, self.store,
+                                             self.SQL_A, "excel_import")
+        self.assertIn(pid_a, suppressed, "同指纹必须暂停")
+        self.assertIn(pid_b, suppressed, "同表族必须一并暂停（换个问法命中的是它）")
+
+        for q in ("上个月卖的最多的产品", "上个月卖出了什么产品",
+                  "最近什么产品卖的最多"):
+            pat, _ = cache.lookup(q, "excel_import")
+            self.assertIsNone(pat, "整族暂停后 %s 仍命中缓存" % q)
+
+    def test_24_other_db_unaffected(self):
+        cache = self._cache()
+        pid_other = cache.harvest("每个城市的订单数", "demo_aftersale",
+                                  "SELECT city, COUNT(*) FROM orders GROUP BY city",
+                                  creator="u_cs")
+        L.suppress_cache_family(cache, self.store, self.SQL_A, "excel_import")
+        pat, _ = cache.lookup("每个城市的订单数", "demo_aftersale")
+        self.assertIsNotNone(pat, "其它库不该被误伤")
+
+    def test_25_tables_from_pattern_formats(self):
+        self.assertEqual(L.tables_from_pattern("a,b"), {"a", "b"})
+        self.assertEqual(L.tables_from_pattern('["a","b"]'), {"a", "b"})
+        self.assertEqual(L.tables_from_pattern(None), set())
 
 
 if __name__ == "__main__":

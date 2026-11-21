@@ -247,6 +247,66 @@ def attempt_fix(old_sql, rule_text, db, chat_fn, execute_fn, max_rows=100):
             "row_count": len(rows), "error": ""}
 
 
+def tables_from_pattern(v):
+    """pattern 的 tables 列可能是 "a,b" / JSON 数组 / 单名——都能解。"""
+    if not v:
+        return set()
+    if isinstance(v, (list, tuple, set)):
+        return {str(x) for x in v}
+    s = str(v).strip()
+    try:
+        j = json.loads(s)
+        if isinstance(j, list):
+            return {str(x) for x in j}
+    except ValueError:
+        pass
+    return {x.strip() for x in s.split(",") if x.strip()}
+
+
+def suppress_cache_family(cache, store, sql, db, reason="用户纠正"):
+    """纠错时暂停相关缓存：同 SQL 指纹 + **同表族**（问法变体不会共用指纹）。
+
+    为什么不能只按指纹：用户实测——纠正「上个月卖的最多的产品」后，
+    换个问法「上个月卖出了什么产品」命中的是另一条相似 pattern，
+    错答案 2ms 又回来了。口径错误往往是一族的 pattern 共有的，
+    所以按「表族有交集」整族暂停；审批通过替换 SQL 时再按需恢复。
+    返回被暂停的 pattern_id 列表。
+    """
+    from platform_app.qcache import _tables_of
+    suppressed = []
+    bad = set()
+    try:
+        pat, _how = cache.lookup_by_sql(sql, db)
+        if pat:
+            cache.invalidate(pat["id"], reason)
+            suppressed.append(pat["id"])
+            bad = tables_from_pattern(pat.get("tables")) or _tables_of(sql)
+        else:
+            bad = _tables_of(sql)
+    except Exception:  # noqa: BLE001
+        bad = _tables_of(sql)
+    if not bad:
+        return suppressed
+    try:
+        rows = store.list_query_patterns(db, include_stale=True)
+    except Exception:  # noqa: BLE001
+        return suppressed
+    for p in rows:
+        try:
+            pid = p["id"]
+        except (KeyError, TypeError):
+            continue
+        if pid in suppressed:
+            continue
+        if p.get("stale"):
+            continue
+        pt = tables_from_pattern(p.get("tables"))
+        if pt & bad:
+            cache.invalidate(pid, reason)
+            suppressed.append(pid)
+    return suppressed
+
+
 def rebuild_plan(db, schema, index_tables, semantics):
     """把「现有 catalog 索引 + 实时结构」组装成知识块。
 

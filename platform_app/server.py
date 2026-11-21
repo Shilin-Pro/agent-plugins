@@ -1770,11 +1770,20 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def _last_sql_answer(self, sid):
-        for m in STORE.recent_messages(sid, limit=6, role="assistant"):
+        """最近一条数据回答 + 它的问题原文（meta 没存 question，往前找 user 消息）。"""
+        msgs = STORE.recent_messages(sid, limit=12)
+        q = ""
+        for i, m in enumerate(msgs):
             meta = m.get("meta") or {}
-            if meta.get("sql"):
-                return {"question": "", "sql": meta["sql"], "db": meta.get("db") or "",
-                        "rows": [{"rows": meta.get("row_count") or 0}]}
+            if not meta.get("sql"):
+                continue
+            # msgs 新→旧；在这条 assistant 之后（更新的）消息里找最近的用户输入
+            for newer in msgs[:i]:
+                if newer.get("role") == "user" and (newer.get("content") or "").strip():
+                    q = newer["content"].strip()
+                    break
+            return {"question": q, "sql": meta["sql"], "db": meta.get("db") or "",
+                    "rows": [{"rows": meta.get("row_count") or 0}]}
         return None
 
     def _learning_chat_fn(self):
@@ -1794,17 +1803,17 @@ class Handler(BaseHTTPRequestHandler):
             ev = {"question": prev["question"], "sql": prev["sql"],
                   "db": prev["db"], "rows": prev["rows"],
                   "correction": text, "history": [], "clarify_question": ""}
-            # 用户说答案不对 → 同 SQL 的缓存 pattern 立即暂停命中，
-            # 否则下一个近似问题还是 4ms 返回同一个错答案（实测截图）。
-            # 暂停是可逆的（审批通过替换 SQL 时自动清 stale）。
+            # 用户说答案不对 → 相关缓存立即暂停命中：同 SQL 指纹 + 同表族
+            # （换个问法命中的是另一条 pattern，只按指纹暂停挡不住——实测）。
+            # 暂停可逆：审批通过替换 SQL 时自动清 stale。
             try:
-                pat, how = CACHE.lookup_by_sql(prev["sql"], prev["db"])
-                if pat:
-                    CACHE.invalidate(pat["id"], "用户纠正")
-                    ev["pattern_id"] = pat["id"]
-                    ev["pattern_question"] = pat.get("question") or ""
+                suppressed = learnmod.suppress_cache_family(
+                    CACHE, STORE, prev["sql"], prev["db"], reason="用户纠正")
+                ev["pattern_id"] = suppressed[0] if suppressed else None
+                ev["suppressed"] = suppressed
+                if suppressed:
                     STORE.add_audit(sid, "learning", "cache_suppress",
-                                    {"pattern": pat["id"],
+                                    {"patterns": suppressed,
                                      "reason": "用户纠正"}, True, "", 0, user=user)
             except Exception as e:  # noqa: BLE001  暂停失败不影响纠错
                 ev["suppress_error"] = str(e)[:120]
@@ -1894,6 +1903,9 @@ class Handler(BaseHTTPRequestHandler):
                                 0, user=user)
 
         reply = out.get("reply") or "这条纠错已记录，待人工补充口径。"
+        if ev.get("suppressed"):
+            reply += ("\n\n（已暂停 %d 条相关缓存，同类问题会重新生成而不是返回旧答案；"
+                      "审批通过后用修正 SQL 恢复。）" % len(ev["suppressed"]))
         STORE.add_message(sid, "assistant", reply,
                           {"learning_card": card_id, "kind": "learning",
                            "learning_status": status})
