@@ -109,12 +109,16 @@ def run_suite(mod, label, timeout_s=900, python=None):
             count_line = s
     ok = (rc == 0 and not fails)
 
-    # eval_e2e 自己的门槛是「12 题里过 8 题即 exit 0」，太宽松，这里收紧为全过
-    m = re.search(r"执行成功:\s*(\d+)/(\d+)", out)
-    if m:
-        succ, n = int(m.group(1)), int(m.group(2))
-        ok = ok and succ == n
-        count_line = "执行成功 %d/%d" % (succ, n)
+    # eval_e2e 自己的门槛是「12 题里过 8 题即 exit 0」，太宽松，这里收紧为全过。
+    # **只对 eval_e2e 生效**：像 eval_nl2s_accuracy 这类套件自带门槛与退出码
+    # （执行失败已计入准确率，门槛 90%），它打印的"执行成功"只是信息行，
+    # 不能被这里二次解释成"必须 100%"，否则两套口径互相打架。
+    if mod.endswith("eval_e2e"):
+        m = re.search(r"执行成功:\s*(\d+)/(\d+)", out)
+        if m:
+            succ, n = int(m.group(1)), int(m.group(2))
+            ok = ok and succ == n
+            count_line = "执行成功 %d/%d" % (succ, n)
     # 口径符合率单独看：SQL 能跑 ≠ 答对
     m2 = re.search(r"口径符合:\s*(\d+)/(\d+)", out)
     if m2:

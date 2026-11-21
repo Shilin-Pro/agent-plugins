@@ -45,13 +45,18 @@ SQL 由配置模板拼出来，100% 覆盖/准确是设计使然。
    `refund_qty` 列，也可能是退货单关联的 `quantity`），本题集无法判定谁对，
    靠题面写清口径来规避——第一版曾收过这类题，实测制造假阴性，已替换。
 3. 演示库只有 20 单，部分题（复购客户数）期望值退化为 0，区分度低，已更换问法。
+4. **同一份代码跑两次可能差 1 题**：nl2s 走 core._call_llm，已设 temperature=0 /
+   top_p=1 / top_k=1 / seed=42，但云端服务会做负载均衡、浮点累加顺序不同、
+   模型版本也可能悄悄更新，做不到 100% 复现（core.py 的注释里已写明）。
+   实测同一版本两次跑出 90.9% 与 95.5%。所以门槛**不能贴着基线设**：
+   默认 0.85（22 题里掉 2 题才失败），而不是 0.9（掉 1 题就红，属随机抖动）。
 
 跑法：
     python -m plugins.nl2s.tests.eval_nl2s_accuracy
     python -m plugins.nl2s.tests.eval_nl2s_accuracy --only 支付 --json out.json
     python -m plugins.nl2s.tests.eval_nl2s_accuracy --min-acc 0.9
 
-退出码：结果正确率 < min-acc（默认 0.9）返回 1。
+退出码：结果正确率 < min-acc（默认 0.85）返回 1。
     执行失败本身就算"不正确"，所以只有一个门槛、一个数字，
     不搞"跑通率"和"正确率"两套真相。
 """
@@ -401,9 +406,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", default="", help="只跑题面包含该子串的题")
     ap.add_argument("--json", default="", help="结果写入指定 JSON")
-    ap.add_argument("--min-acc", type=float, default=0.9,
-                    help="结果正确率门槛，默认 0.9（初始基线 90.9%%，"
-                         "再掉一题就会失败；调高到 1.0 即要求全对）")
+    ap.add_argument("--min-acc", type=float, default=0.85,
+                    help="结果正确率门槛，默认 0.85。云模型有 ±1 题抖动，"
+                         "贴着基线（90.9%%~95.5%%）设门槛会随机失败；"
+                         "0.85 等于掉 2 题才判失败。要求全对传 1.0")
     args = ap.parse_args()
 
     cases = [q for q in QUESTIONS if args.only in q[0]] if args.only else QUESTIONS
@@ -438,7 +444,10 @@ def main():
     print("=" * 92)
     print("执行成功: %d/%d" % (exec_ok, n))
     print("形状一致: %d/%d = %.1f%%" % (shape_ok, n, shape_ok * 100.0 / n))
-    print("结果正确: %d/%d = %.1f%%   <- execution accuracy" % (value_ok, n, value_ok * 100.0 / n))
+    acc = value_ok * 100.0 / n
+    # 这一行带"率"和"%"：run_all_tests 的汇总表会把它当成本套件的计数行显示出来，
+    # 否则汇总里只剩一个 rc=0，看不出准确率是多少。
+    print("结果正确率: %.1f%%（%d/%d）   <- execution accuracy" % (acc, value_ok, n))
     if metric_path:
         # 本题集是用来测「自由 LLM 路径」的；命中指标快路径说明题目被语义层覆盖了，
         # 这样的题对本评测没有区分度，应该换掉。
@@ -458,7 +467,6 @@ def main():
         print("单题耗时: P50 %dms  P95 %dms"
               % (latency[len(latency) // 2], latency[min(len(latency) - 1, int(len(latency) * 0.95))]))
 
-    acc = value_ok * 100.0 / n
     out = args.json or os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                     "eval_accuracy_result.json")
     if out:
