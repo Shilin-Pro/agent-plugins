@@ -56,6 +56,34 @@ def fix_stdio():
             pass
 
 
+def read_env_value(name):
+    """读 agent-plugins/.env 里的单个配置（环境变量优先）。
+
+    为什么单独读：平台/插件是通过 `python -m` 起的，os.environ 里未必有 .env
+    的内容。e2s 的 ALLOWED_ROOTS 这类"必须配对"的开关不能靠调用方记得 export。
+    """
+    if os.environ.get(name):
+        return os.environ[name]
+    p = os.path.join(AGENT_ROOT, ".env")
+    try:
+        with open(p, encoding="utf-8-sig", errors="replace") as f:
+            for raw in f:
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                elif ":" in line:
+                    k, v = line.split(":", 1)
+                else:
+                    continue
+                if k.strip() == name:
+                    return v.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return ""
+
+
 def load_core():
     """import excel2mysql 核心模块；找不到就抛 ImportError（由 run() 转成信封）。"""
     global _core

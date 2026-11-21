@@ -97,7 +97,9 @@ CREATE TABLE IF NOT EXISTS query_pattern (
   data_version TEXT,              -- catalog 版本：重新导入后旧模式自动失效
   scope TEXT                      -- 角色范围：避免跨角色复用别人沉淀的 SQL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_qp ON query_pattern(question_norm, db);
+-- 唯一键必须带 scope：同一句问题在不同角色下可能是不同的口径（行级权限前必须收口）。
+-- 老库是 (question_norm, db)，_migrate 会重建这个索引。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_qp ON query_pattern(question_norm, db, scope);
 -- 注意：idx_qp_fp 不能放这里。
 -- 老库里 query_pattern 没有 sql_fp 列，CREATE INDEX 会在 _migrate 补列之前就报错
 -- （实测踩过：no such column: sql_fp，服务直接起不来）。
@@ -143,6 +145,41 @@ CREATE TABLE IF NOT EXISTS web_session (
 );
 CREATE INDEX IF NOT EXISTS idx_ws_user ON web_session(user_id);
 CREATE INDEX IF NOT EXISTS idx_ws_exp ON web_session(expires_at);
+
+-- v6: 会话轮次轨迹（热库）。失败轮次也要留 SQL/错误码/模型版本，供排障与审计。
+CREATE TABLE IF NOT EXISTS turn_trace (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  turn_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  turn_seq INTEGER NOT NULL DEFAULT 0,
+  trace_id TEXT,
+  user_id TEXT,
+  role TEXT,
+  status TEXT NOT NULL,
+  plugin TEXT,
+  action TEXT,
+  question TEXT,
+  llm_text TEXT,
+  decision TEXT,
+  params TEXT,
+  sql_text TEXT,
+  sql_source TEXT,
+  row_count INTEGER DEFAULT 0,
+  error_code TEXT,
+  error_detail TEXT,
+  repair_attempts INTEGER DEFAULT 0,
+  llm_hops INTEGER DEFAULT 0,
+  model TEXT,
+  prompt_chars INTEGER DEFAULT 0,
+  elapsed_ms INTEGER DEFAULT 0,
+  history_hash TEXT,
+  answer TEXT,
+  created_at REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_turn_id ON turn_trace(turn_id);
+CREATE INDEX IF NOT EXISTS idx_turn_sess ON turn_trace(session_id, turn_seq);
+CREATE INDEX IF NOT EXISTS idx_turn_time ON turn_trace(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_turn_status ON turn_trace(status);
 """
 
 
@@ -172,27 +209,97 @@ def _migrate(conn):
         conn.execute("CREATE INDEX IF NOT EXISTS idx_qp_fp ON query_pattern(sql_fp)")
     except Exception:
         pass
+    _migrate_unique_scope(conn)
+
+
+def _migrate_unique_scope(conn):
+    """把 query_pattern 的唯一键从 (question_norm, db) 换成 (question_norm, db, scope)。
+
+    为什么要换：唯一键不含 scope 时，同一句问题不同角色会互相覆盖——
+    当前表现为缓存命中率抖动，一旦加行级权限就变成越权（审计 P1 #11）。
+
+    老库已有同名索引，`CREATE ... IF NOT EXISTS` 不会改定义，必须先 DROP。
+    DROP 后如果历史数据里已有 (norm, db, scope) 重复行，唯一索引建不起来；
+    这时退化成非唯一索引，应用层的 harvest 仍会先查重，不会立刻产生脏数据，
+    但要在日志里明确告警。
+    """
+    try:
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='index' AND name='uq_qp'"
+        ).fetchone()
+        cur = (row["sql"] if row is not None else "") or ""
+        if "scope" in cur:
+            return
+        conn.execute("DROP INDEX IF EXISTS uq_qp")
+        conn.execute(
+            "CREATE UNIQUE INDEX uq_qp ON query_pattern(question_norm, db, scope)")
+    except Exception as e:  # noqa: BLE001
+        try:
+            conn.execute("DROP INDEX IF EXISTS uq_qp")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS uq_qp ON query_pattern"
+                "(question_norm, db, scope)")
+        except Exception:
+            pass
+        import sys
+        sys.stderr.write(
+            "[store] uq_qp 唯一索引重建失败（%s: %s），已退化为普通索引；"
+            "建议清理 query_pattern 重复行后重启\n" % (type(e).__name__, e))
 
 
 class Store(object):
     def __init__(self, path):
         self.path = path
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        self._lock = threading.Lock()
+        # 一把锁串行化所有读写：SQLite 单写者，多连接并不会更快，
+        # 只会多出「database is locked」和连接/FD 开销（审计 P1 #10）。
+        self._lock = threading.RLock()
+        self._conn_obj = None
 
-        with self._conn() as c:
+        with self._lock, self._conn() as c:
             c.executescript(SCHEMA)
             _migrate(c)
         self._seed_users()
+        self.prune_audit()
+        self.prune_turn_traces()
+
+    # ---------- 连接 ----------
+    def _conn(self):
+        """复用一个长连接（check_same_thread=False + 锁）。
+
+        改之前每个方法都 sqlite3.connect() 新建连接、每次连接执行一次
+        `PRAGMA journal_mode=WAL`（WAL 本身有代价），一个页面 5~6 个接口就是
+        5~6 次连接 + 5~6 次写。并发稍高必然 locked。
+        现在：进程内一个连接，`busy_timeout` 兜底锁等待，读写都走 self._lock。
+        """
+        if self._conn_obj is None:
+            conn = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA busy_timeout=30000")
+            self._conn_obj = conn
+        return self._conn_obj
+
+    def close(self):
+        with self._lock:
+            if self._conn_obj is not None:
+                try:
+                    self._conn_obj.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._conn_obj = None
 
     def _seed_users(self):
         """首次启动灌入默认角色。
 
-        以前没有登录系统，靠前端选身份；现在每个账号都有口令（PBKDF2 哈希），
-        默认口令来自 PLATFORM_DEFAULT_PASSWORD，部署前必须改掉。
+        口令来自 auth.initial_password()：
+        环境变量 / .env 配置 -> 用配置；没有配置 -> 随机生成并落盘。
+        绝不使用固定的 `demo1234`（公开默认值 + boss 写权限 = 直接接管）。
         """
         from . import auth
-        pwd_hash = auth.hash_password(auth.default_password())
+        pwd, source = auth.initial_password(os.path.dirname(self.path))
+        pwd_hash = auth.hash_password(pwd)
         users = [
             ("u_boss", "张总", "管理层", "boss"),
             ("u_analyst", "李分析", "数据分析部", "analyst"),
@@ -208,12 +315,20 @@ class Store(object):
                 c.execute(
                     "UPDATE users SET password_hash=? WHERE id=? "
                     "AND (password_hash IS NULL OR password_hash='')", (pwd_hash, uid))
-
-    def _conn(self):
-        conn = sqlite3.connect(self.path, timeout=10)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        return conn
+        if source != "env":
+            import sys
+            if auth.is_weak_password(pwd):
+                sys.stderr.write(
+                    "\n[安全告警] 平台口令是弱口令 %r。请立刻在 .env 配置 "
+                    "PLATFORM_DEFAULT_PASSWORD=<强口令> 并执行 "
+                    "`python -m platform_app.server --reset-passwords`\n\n" % pwd)
+            else:
+                sys.stderr.write(
+                    "[platform] 初始口令已生成：%s\n"
+                    "           四个演示账号共用此口令；改口令：在 .env 配 "
+                    "PLATFORM_DEFAULT_PASSWORD 后执行 "
+                    "`python -m platform_app.server --reset-passwords`\n"
+                    % os.path.join(os.path.dirname(self.path), "initial_password.txt"))
 
     # ---------- 会话 ----------
     def create_session(self, title="", user_id=None):
@@ -235,7 +350,7 @@ class Store(object):
             args.append(user_id)
         sql += " ORDER BY s.updated_at DESC LIMIT ?"
         args.append(limit)
-        with self._conn() as c:
+        with self._lock, self._conn() as c:
             rows = c.execute(sql, args).fetchall()
         return [dict(r) for r in rows]
 
@@ -247,13 +362,19 @@ class Store(object):
     def delete_session(self, sid):
         with self._lock, self._conn() as c:
             c.execute("DELETE FROM messages WHERE session_id=?", (sid,))
+            c.execute("DELETE FROM turn_trace WHERE session_id=?", (sid,))
             c.execute("DELETE FROM sessions WHERE id=?", (sid,))
+
+    def get_session(self, sid):
+        with self._lock, self._conn() as c:
+            r = c.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone()
+        return dict(r) if r else None
 
     def session_owner(self, sid):
         """会话归属。返回 None 表示不存在或老数据（升级前没有 user_id）。"""
         if not sid:
             return None
-        with self._conn() as c:
+        with self._lock, self._conn() as c:
             r = c.execute("SELECT user_id FROM sessions WHERE id=?", (sid,)).fetchone()
         return (r["user_id"] if r else None)
 
@@ -269,7 +390,7 @@ class Store(object):
             return cur.lastrowid
 
     def list_messages(self, sid, limit=200):
-        with self._conn() as c:
+        with self._lock, self._conn() as c:
             rows = c.execute(
                 "SELECT * FROM messages WHERE session_id=? ORDER BY id LIMIT ?",
                 (sid, limit)).fetchall()
@@ -283,39 +404,182 @@ class Store(object):
             out.append(d)
         return out
 
+    # ---------- 轮次轨迹（会话记录） ----------
+    _TRACE_FIELDS = (
+        "turn_id", "session_id", "turn_seq", "trace_id", "user_id", "role",
+        "status", "plugin", "action", "question", "llm_text", "decision",
+        "params", "sql_text", "sql_source", "row_count", "error_code",
+        "error_detail", "repair_attempts", "llm_hops", "model",
+        "prompt_chars", "elapsed_ms", "history_hash", "answer", "created_at",
+    )
+
+    def add_turn_trace(self, trace):
+        """写一条轮次轨迹；turn_seq 按 session 自增。返回 {id, turn_seq, turn_id}。"""
+        t = dict(trace or {})
+        now = time.time()
+        t["created_at"] = float(t.get("created_at") or now)
+        t.setdefault("turn_id", "tr_" + os.urandom(6).hex())
+        t.setdefault("turn_seq", 0)
+        t.setdefault("session_id", "")
+        t.setdefault("status", "ok")
+        with self._lock, self._conn() as c:
+            try:
+                row = c.execute(
+                    "SELECT COALESCE(MAX(turn_seq), 0) + 1 AS n FROM turn_trace "
+                    "WHERE session_id=?", (t["session_id"],)).fetchone()
+                t["turn_seq"] = int((row["n"] if row else 1) or 1)
+            except Exception:  # noqa: BLE001
+                t["turn_seq"] = 1
+            vals = [t.get(k) for k in self._TRACE_FIELDS]
+            try:
+                cur = c.execute(
+                    "INSERT INTO turn_trace (%s) VALUES (%s)"
+                    % (",".join(self._TRACE_FIELDS),
+                       ",".join("?" * len(self._TRACE_FIELDS))), vals)
+                return {"id": cur.lastrowid, "turn_seq": t["turn_seq"],
+                        "turn_id": t["turn_id"]}
+            except Exception:
+                # 同一 turn_id 重试：返回已有行，不重复写
+                r = c.execute("SELECT id,turn_seq,turn_id FROM turn_trace "
+                              "WHERE turn_id=?", (t["turn_id"],)).fetchone()
+                return dict(r) if r else None
+
+    def list_turn_traces(self, sid, limit=5000):
+        with self._lock, self._conn() as c:
+            rows = c.execute(
+                "SELECT * FROM turn_trace WHERE session_id=? "
+                "ORDER BY turn_seq, id LIMIT ?", (sid, int(limit))).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_turn_trace(self, turn_id):
+        with self._lock, self._conn() as c:
+            r = c.execute("SELECT * FROM turn_trace WHERE turn_id=?",
+                          (turn_id,)).fetchone()
+        return dict(r) if r else None
+
+    def prune_turn_traces(self, keep_days=90):
+        """清理过期热轨迹；JSONL 冷存档由 transcript.prune_archives 管。"""
+        try:
+            keep = int(os.environ.get("PLATFORM_TRANSCRIPT_KEEP_DAYS") or keep_days)
+        except (TypeError, ValueError):
+            keep = keep_days
+        if keep <= 0:
+            return 0
+        cutoff = time.time() - keep * 86400
+        with self._lock, self._conn() as c:
+            cur = c.execute("DELETE FROM turn_trace WHERE created_at<?", (cutoff,))
+            return cur.rowcount or 0
+
     # ---------- 审计 ----------
-    def add_audit(self, sid, plugin, action, params, ok, detail="", elapsed_ms=0):
+    def add_audit(self, sid, plugin, action, params, ok, detail="", elapsed_ms=0,
+                  operator=None):
+        """写审计。
+
+        operator 是"谁干的"——确认写操作时必须有，否则审计只能证明
+        "有人确认了"，证明不了是谁（审计 P2 #20）。
+        """
+        p = dict(params or {}) if isinstance(params, dict) else {"value": params}
+        if operator:
+            p["_operator"] = operator
         with self._lock, self._conn() as c:
             c.execute(
                 "INSERT INTO audit (session_id,plugin,action,params,ok,detail,elapsed_ms,created_at) "
                 "VALUES (?,?,?,?,?,?,?,?)",
-                (sid, plugin, action, json.dumps(params or {}, ensure_ascii=False),
+                (sid, plugin, action, json.dumps(p, ensure_ascii=False),
                  1 if ok else 0, (detail or "")[:2000], int(elapsed_ms or 0), time.time()))
 
+    def prune_audit(self, keep_days=180):
+        """审计表只增不删会拖慢查询，启动时按保留期清一次。
+
+        保留期用环境变量 AUDIT_KEEP_DAYS 覆盖（0 表示永不清理）。
+        """
+        try:
+            keep = int(os.environ.get("AUDIT_KEEP_DAYS") or keep_days)
+        except (TypeError, ValueError):
+            keep = keep_days
+        if keep <= 0:
+            return 0
+        cutoff = time.time() - keep * 86400
+        n = 0
+        with self._lock, self._conn() as c:
+            for table, col in (("audit", "created_at"), ("usage_log", "created_at"),
+                               ("cache_event", "created_at"), ("harvest_log", "created_at")):
+                try:
+                    cur = c.execute("DELETE FROM %s WHERE %s < ?" % (table, col),
+                                    (cutoff,))
+                    n += cur.rowcount or 0
+                except Exception:  # noqa: BLE001
+                    pass
+        return n
+
+
     def list_audit(self, limit=100):
-        with self._conn() as c:
+        with self._lock, self._conn() as c:
             rows = c.execute("SELECT * FROM audit ORDER BY id DESC LIMIT ?",
                              (limit,)).fetchall()
         return [dict(r) for r in rows]
     # ---------- 用户 / 角色 ----------
     def list_users(self):
         """只返回展示用字段。**不含 password_hash**，避免顺手序列化出去。"""
-        with self._conn() as c:
+        with self._lock, self._conn() as c:
             rows = c.execute(
                 "SELECT id,name,dept,role FROM users ORDER BY role").fetchall()
         return [dict(r) for r in rows]
 
     def get_user(self, uid):
-        with self._conn() as c:
+        with self._lock, self._conn() as c:
             r = c.execute(
                 "SELECT id,name,dept,role FROM users WHERE id=?", (uid,)).fetchone()
         return dict(r) if r else None
+
+    def set_password(self, uid, password):
+        """给单个账号设置新口令（用户自助改密用）。返回是否更新到行。"""
+        from . import auth
+        pwd = (password or "").strip()
+        if not pwd:
+            raise ValueError("口令不能为空")
+        h = auth.hash_password(pwd)
+        with self._lock, self._conn() as c:
+            cur = c.execute("UPDATE users SET password_hash=? WHERE id=?", (h, uid))
+            return (cur.rowcount or 0) > 0
+
+    def reset_passwords(self):
+        """把所有账号口令重置为配置里的 PLATFORM_DEFAULT_PASSWORD。
+
+        为什么需要这个入口：默认口令不再是公开的 demo1234，改成"环境变量或
+        随机生成"。已经跑起来的库，光改 .env 不会影响现有哈希，必须有个
+        显式的重置动作。运维语义清晰：改配置 -> 执行一次 -> 生效。
+        返回重置的账号数（不回传口令，避免它出现在日志/终端里）。
+        """
+        from . import auth
+        pwd = auth.default_password()
+        if not pwd:
+            raise RuntimeError(
+                "没有配置 PLATFORM_DEFAULT_PASSWORD（环境变量或 agent-plugins/.env），"
+                "拒绝把口令重置成随机值——那会让所有人都登不上。")
+        h = auth.hash_password(pwd)
+        with self._lock, self._conn() as c:
+            cur = c.execute("UPDATE users SET password_hash=?", (h,))
+            n = cur.rowcount or 0
+        return n
+
+    def configured_password_matches(self, uid="u_boss"):
+        """配置里的 PLATFORM_DEFAULT_PASSWORD 是否还能登录（启动自检）。
+
+        _seed_users 对已存在用户是 INSERT OR IGNORE：改 .env 不会更新旧哈希。
+        没有这个检查，表现是「服务起来了，但所有账号都 401」，很难第一眼定位。
+        """
+        from . import auth
+        pwd = auth.default_password()
+        if not pwd:
+            return False
+        return self.verify_login(uid, pwd) is not None
 
     # ---------- 登录与会话 ----------
     def verify_login(self, uid, password):
         """口令正确返回用户（不含哈希），否则 None。"""
         from . import auth
-        with self._conn() as c:
+        with self._lock, self._conn() as c:
             r = c.execute(
                 "SELECT id,name,dept,role,password_hash FROM users WHERE id=?",
                 (uid,)).fetchone()
@@ -340,17 +604,27 @@ class Store(object):
         return token
 
     def get_web_session(self, token):
-        """token 有效返回用户；过期/不存在返回 None。"""
+        """token 有效返回用户；过期/不存在返回 None。
+
+        last_seen 不再每个请求都写：一个页面 5~6 个接口就是 5~6 次写事务，
+        在 SQLite 单写者下会把并发上限压死（审计 P1 #10）。
+        改成「距上次更新超过 5 分钟才写」，够用且几乎不再产生写事务。
+        """
         if not token:
             return None
         now = time.time()
         with self._lock, self._conn() as c:
             r = c.execute(
-                "SELECT user_id,expires_at FROM web_session WHERE token=?",
+                "SELECT user_id,expires_at,last_seen FROM web_session WHERE token=?",
                 (token,)).fetchone()
             if not r or float(r["expires_at"]) < now:
                 return None
-            c.execute("UPDATE web_session SET last_seen=? WHERE token=?", (now, token))
+            try:
+                stale = (now - float(r["last_seen"] or 0)) > 300
+            except (TypeError, ValueError):
+                stale = True
+            if stale:
+                c.execute("UPDATE web_session SET last_seen=? WHERE token=?", (now, token))
             u = c.execute(
                 "SELECT id,name,dept,role FROM users WHERE id=?", (r["user_id"],)).fetchone()
         return dict(u) if u else None
@@ -379,7 +653,7 @@ class Store(object):
         """总览：调用次数、成功率、平均耗时、按插件/部门/角色分布。"""
         since = time.time() - days * 86400
         out = {}
-        with self._conn() as c:
+        with self._lock, self._conn() as c:
             out["total"] = c.execute(
                 "SELECT COUNT(*) FROM usage_log WHERE created_at>=?", (since,)).fetchone()[0]
             out["ok"] = c.execute(
@@ -412,7 +686,7 @@ class Store(object):
         用途不是"看看热闹"，而是找可以沉淀成固化查询的候选项。
         """
         since = time.time() - days * 86400
-        with self._conn() as c:
+        with self._lock, self._conn() as c:
             rows = c.execute(
                 "SELECT question, COUNT(*) n, SUM(ok) ok, AVG(elapsed_ms) avg_ms, "
                 "       MAX(created_at) last_at, MIN(plugin) plugin "
@@ -424,7 +698,7 @@ class Store(object):
     def failure_breakdown(self, days=30):
         """失败原因归类：直接指向该改哪里。"""
         since = time.time() - days * 86400
-        with self._conn() as c:
+        with self._lock, self._conn() as c:
             rows = c.execute(
                 "SELECT error_code, plugin, COUNT(*) n FROM usage_log "
                 "WHERE created_at>=? AND ok=0 GROUP BY error_code, plugin ORDER BY n DESC",
@@ -434,7 +708,7 @@ class Store(object):
     def intent_hotspots(self, days=30, limit=12):
         """意图热点：按关键词看大家在问什么类型的问题。"""
         since = time.time() - days * 86400
-        with self._conn() as c:
+        with self._lock, self._conn() as c:
             rows = c.execute(
                 "SELECT intent, COUNT(*) n, SUM(ok) ok FROM usage_log "
                 "WHERE created_at>=? AND intent<>'' GROUP BY intent ORDER BY n DESC LIMIT ?",
@@ -444,7 +718,7 @@ class Store(object):
     def write_audit(self, days=60, limit=200):
         """写操作审计：谁、什么时候、改了什么、成没成功。"""
         since = time.time() - days * 86400
-        with self._conn() as c:
+        with self._lock, self._conn() as c:
             rows = c.execute(
                 "SELECT * FROM audit WHERE created_at>=? AND action LIKE 'write%' "
                 "ORDER BY id DESC LIMIT ?", (since, limit)).fetchall()
@@ -460,7 +734,7 @@ class Store(object):
             return cur.lastrowid
 
     def list_saved_queries(self, limit=100):
-        with self._conn() as c:
+        with self._lock, self._conn() as c:
             rows = c.execute("SELECT * FROM saved_query ORDER BY id DESC LIMIT ?",
                              (limit,)).fetchall()
         return [dict(r) for r in rows]
@@ -472,10 +746,13 @@ class Store(object):
     def add_query_pattern(self, question, question_norm, db, sql_text,
                           tables, plugin, verified, creator, sql_fp="",
                           data_version="", scope=""):
-        """写入沉淀。同一 (question_norm, db) 已存在时**更新**而不是丢弃。
+        """写入沉淀。同一 (question_norm, db, scope) 已存在时**更新**而不是丢弃。
 
         为什么必须更新：重新导入数据后 catalog 版本变了，旧模式的 SQL 可能
         引用已删除的列。只跳过会让缓存永远停在旧版本；更新则让它跟着数据走。
+
+        为什么唯一键要带 scope：不带 scope 时同问题不同角色会互相覆盖，
+        加行级权限后就是越权（审计 P1 #11）。
         """
         with self._lock, self._conn() as c:
             try:
@@ -487,17 +764,17 @@ class Store(object):
                     (question, question_norm, db, sql_text,
                      json.dumps(tables or [], ensure_ascii=False),
                      plugin, 1 if verified else 0, creator, time.time(),
-                     time.time(), sql_fp, data_version, scope))
+                     time.time(), sql_fp, data_version, scope or ""))
                 return cur.lastrowid
             except sqlite3.IntegrityError:
                 row = c.execute(
                     "SELECT id,data_version,scope,sql_fp FROM query_pattern "
-                    "WHERE question_norm=? AND db=?", (question_norm, db)).fetchone()
+                    "WHERE question_norm=? AND db=? AND COALESCE(scope,'')=?",
+                    (question_norm, db, scope or "")).fetchone()
                 if not row:
                     return None
                 # 完全没变：算重复，返回 None（监控里记为 duplicate，不刷"成功"）
                 if ((row["data_version"] or "") == (data_version or "")
-                        and (row["scope"] or "") == (scope or "")
                         and (row["sql_fp"] or "") == (sql_fp or "")):
                     return None
                 c.execute(
@@ -506,7 +783,7 @@ class Store(object):
                     " stale=0 WHERE id=?",
                     (question, sql_text, json.dumps(tables or [], ensure_ascii=False),
                      plugin, 1 if verified else 0, creator, time.time(), sql_fp,
-                     data_version, scope, row["id"]))
+                     data_version, scope or "", row["id"]))
                 return row["id"]
 
     def list_query_patterns(self, db=None, include_stale=False, limit=500,
@@ -523,16 +800,59 @@ class Store(object):
             args.append(scope)
         sql += " ORDER BY hit_count DESC, id DESC LIMIT ?"
         args.append(limit)
-        with self._conn() as c:
+        with self._lock, self._conn() as c:
             rows = c.execute(sql, args).fetchall()
         return [dict(r) for r in rows]
 
-    def get_pattern_by_norm(self, norm, db):
-        with self._conn() as c:
-            r = c.execute(
-                "SELECT * FROM query_pattern WHERE question_norm=? AND db=?",
-                (norm, db)).fetchone()
+    def get_pattern_by_norm(self, norm, db, scope=None):
+        """按归一问题取模式。scope 给定时只认同角色（唯一键含 scope）。
+
+        scope=None 表示"不限角色"（旧调用方式），此时可能取到任意角色的一行——
+        只在展示/排查用，缓存命中路径必须传 scope。
+        """
+        with self._lock, self._conn() as c:
+            if scope is None:
+                r = c.execute(
+                    "SELECT * FROM query_pattern WHERE question_norm=? AND db=? "
+                    "ORDER BY id DESC LIMIT 1", (norm, db)).fetchone()
+            else:
+                r = c.execute(
+                    "SELECT * FROM query_pattern WHERE question_norm=? AND db=? "
+                    "AND COALESCE(scope,'')=? ORDER BY id DESC LIMIT 1",
+                    (norm, db, scope or "")).fetchone()
         return dict(r) if r else None
+
+    def find_sql_for_question(self, question_norm, db=None):
+        """从沉淀里找回某个问题的 SQL（供「一键沉淀」用）。
+
+        为什么改：以前 `_find_sql_for_question` 去 audit 里翻，可 audit 只存了
+        question、没存 SQL，函数因此恒返回 None，整个功能是死的（审计 P1 #8）。
+
+        数据源按可靠度：
+          1. query_pattern（已经有 SQL，最直接）
+          2. harvest_log -> pattern_id -> query_pattern（自动采集时的落点）
+        """
+        with self._lock, self._conn() as c:
+            if db:
+                r = c.execute(
+                    "SELECT sql_text,db FROM query_pattern WHERE question_norm=? AND db=? "
+                    "AND stale=0 ORDER BY success_count DESC, id DESC LIMIT 1",
+                    (question_norm, db)).fetchone()
+            else:
+                r = c.execute(
+                    "SELECT sql_text,db FROM query_pattern WHERE question_norm=? "
+                    "AND stale=0 ORDER BY success_count DESC, id DESC LIMIT 1",
+                    (question_norm,)).fetchone()
+            if r and r["sql_text"]:
+                return r["sql_text"], r["db"]
+            r = c.execute(
+                "SELECT q.sql_text, q.db FROM harvest_log h "
+                "JOIN query_pattern q ON q.id=h.pattern_id "
+                "WHERE h.question=? AND h.pattern_id IS NOT NULL "
+                "AND q.stale=0 ORDER BY h.id DESC LIMIT 1", (question_norm,)).fetchone()
+        if r and r["sql_text"]:
+            return r["sql_text"], r["db"]
+        return None, None
 
     def bump_pattern(self, pid, ok):
         with self._lock, self._conn() as c:
@@ -566,7 +886,7 @@ class Store(object):
 
     def cache_stats(self, days=30):
         since = time.time() - days * 86400
-        with self._conn() as c:
+        with self._lock, self._conn() as c:
             hits = c.execute(
                 "SELECT COUNT(*) FROM cache_event WHERE created_at>=?", (since,)).fetchone()[0]
             saved = c.execute(
@@ -587,7 +907,7 @@ class Store(object):
                 "hit_rate_note": "命中即跳过 LLM 决策+选表+生成"}
 
     def top_patterns(self, limit=20):
-        with self._conn() as c:
+        with self._lock, self._conn() as c:
             rows = c.execute(
                 "SELECT id,question,db,sql_text,tables,hit_count,success_count,"
                 " fail_count,verified,stale,last_used,sql_fp FROM query_pattern "
@@ -608,7 +928,7 @@ class Store(object):
     def harvest_stats(self, days=7):
         """采集成功率监控。"""
         since = time.time() - days * 86400
-        with self._conn() as c:
+        with self._lock, self._conn() as c:
             total = c.execute(
                 "SELECT COUNT(*) FROM harvest_log WHERE created_at>=?",
                 (since,)).fetchone()[0]

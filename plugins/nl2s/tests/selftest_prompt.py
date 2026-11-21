@@ -103,6 +103,50 @@ def main():
     except Exception as e:  # noqa: BLE001
         check("空表输入不崩", False, "%s: %s" % (type(e).__name__, e))
 
+    # ---------- 6. 父子分段（表级父段 + 字段级子段） ----------
+    from plugins.nl2s import colindex  # noqa: E402
+
+    doc = colindex.load_doc(CATALOG, DB, "04_fact_order")
+    check("解析：04_fact_order 有 16 个字段", doc and len(doc.columns) == 16,
+          "%d" % (len(doc.columns) if doc else -1))
+    check("解析：主键 order_id", doc and doc.pk == "order_id", doc.pk if doc else "")
+    check("解析：外键 customer_id→02_dim_customer",
+          doc and ("customer_id", "02_dim_customer") in doc.fks, str(doc.fks if doc else ""))
+    check("解析：channel 的枚举值被保留",
+          doc and any(c.name == "channel" and "app" in c.values for c in doc.columns))
+
+    must = set(doc.must_columns("最近30天每个渠道的应付金额")) if doc else set()
+    check("必选：主键/外键在 must 里", {"order_id", "customer_id"} <= must, str(sorted(must)))
+    check("必选：问时间时 order_time 在 must 里", "order_time" in must, str(sorted(must)))
+    check("必选：问题点名的 channel 在 must 里", "channel" in must, str(sorted(must)))
+
+    text, n = doc.render_for_budget("每个渠道的应付金额", 700)
+    check("渲染：不超预算", len(text) <= 700, "%d" % len(text))
+    check("渲染：相关字段带枚举值", "app" in text or "h5" in text)
+    check("渲染：父段列出全部字段名（防编造列）", "total_amount" in text)
+    check("渲染：至少给出 3 个完整字段块", n >= 3, "%d" % n)
+    small, n0 = doc.render_for_budget("每个渠道的应付金额", 120)
+    check("渲染：预算极小时不崩、不超限", len(small) <= 120 and n0 == 0, "%d/%d" % (len(small), n0))
+
+    # 多表题：切分应比"整表优先"保住更多表，且不超硬上限
+    d5, p5, m5 = build("每个快递公司的订单量")
+    check("多表题：prompt 不超硬上限", len(p5) <= prompt_builder.MAX_PROMPT_CHARS, "%d" % len(p5))
+    check("多表题：主表字段名齐全（含 express_company）", "express_company" in p5)
+    check("多表题：相关字段带枚举值（顺丰/中通）",
+          ("顺丰" in p5) or ("中通" in p5))
+    check("多表题：render_mode 记录在 meta 里",
+          m5.get("render_mode") in ("full", "colchunk", "compact"), str(m5.get("render_mode")))
+
+    # 开关：关掉后不得出现 colchunk
+    old = prompt_builder.COLUMN_CHUNKS
+    try:
+        prompt_builder.COLUMN_CHUNKS = False
+        _d, _p, m6 = build("每个快递公司的订单量")
+        check("开关关闭：不再使用 colchunk",
+              m6.get("render_mode") != "colchunk", str(m6.get("render_mode")))
+    finally:
+        prompt_builder.COLUMN_CHUNKS = old
+
     bad = [c for c in CASES if not c[1]]
     for name, ok, detail in CASES:
         print("%-4s %-46s %s" % ("OK" if ok else "FAIL", name, detail))

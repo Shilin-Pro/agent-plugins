@@ -70,7 +70,8 @@ cd E:\dify实战\agent-plugins
 | `CATALOG_DIR` | catalog 根目录 | `agent-plugins/data/catalog` |
 | `AGENT_ROOT` | 插件包根（只在测试里用） | 按 `__file__` 推导 |
 | `NL2S_DB_USER` / `NL2S_DB_PASSWORD` | 查数用的**只读**账号 | 回退到 `MYSQL_*`（仅本地演示） |
-| `PLATFORM_DEFAULT_PASSWORD` | 平台首次建库的演示口令 | `demo1234` |
+| `PLATFORM_DEFAULT_PASSWORD` | 平台账号口令（env/.env；缺省首次随机生成并落盘） | 无公开默认值 |
+| `PLATFORM_DEMO_LOGIN` | 本机演示快捷登录（点角色直接进，仅 loopback） | `1`（对外部署设 `0`） |
 | `PLATFORM_PORT` | 平台端口 | `8800` |
 
 **查数必须走只读账号。** 建账号的最小授权：
@@ -339,6 +340,11 @@ lint 会拦 10 类错误，实测 10/10 全拦住；插件每次加载模板也�
 
 已演练：`data/_drill/aftersale/`（售后工单，3 表）→ `data/semantics/demo_aftersale.json`
 （5 指标 / 6 维度），**代码改动 0 行**，工单量 12 / 平均处理时长 162.3 / 完结率 83.33%。
+
+## 会话记录
+
+设计见 [docs/会话记录设计.md](docs/会话记录设计.md)：每轮 `turn_trace` + JSONL 冷存档 +
+Markdown/JSONL 导出；失败轮次保留 SQL/错误码/纠错次数/模型版本，敏感字段脱敏。
 
 ## 测试
 

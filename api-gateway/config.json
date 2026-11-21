@@ -1,0 +1,14 @@
+{
+  "_comment": "演示配置。API Key 明文仅用于本地演示；生产必须移到环境变量或密钥管理服务，并启用 HTTPS。",
+  "api_keys": {
+    "dw_boss_2026_demo": "u_boss",
+    "dw_analyst_2026_demo": "u_analyst",
+    "dw_cs_2026_demo": "u_cs",
+    "dw_ops_2026_demo": "u_ops"
+  },
+  "backends": {
+    "platform": "127.0.0.1:8800",
+    "stock": "127.0.0.1:8801"
+  },
+  "cors_origins": ["*"]
+}

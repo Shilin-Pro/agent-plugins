@@ -15,21 +15,27 @@ import os
 import time
 
 from . import columns as colmod
+from . import empty_repair
+from . import faq as faqmod
 from . import guard, prompt_builder, selector
 from . import db as dbmod
 from . import metrics as metricmod
 from .compat import guarded, MANIFEST, ERRORS
 
 PLUGIN = "nl2s"
-VERSION = "1.0.0"
+VERSION = "1.2.0"
 
 DEFAULT_MAX_ROWS = 100
 SELECT_BUDGET_MS = 200       # 选表预算
-LLM_TIMEOUT_S = 60           # 单次 SQL 生成超时
+LLM_TIMEOUT_S = 90           # 单次 SQL 生成超时（V4.1 Flash 推理更长，60s 会超时）
 MAX_REPAIR = 1               # 纠错重试最多 1 次
 
 SQL_SYSTEM = ("你是严谨的 MySQL 分析师。只输出一条可执行的 SELECT 语句，"
-              "不解释、不寒暄、不使用 markdown 代码块。")
+              "不解释、不寒暄、不使用 markdown 代码块。"
+              "统计一级/二级分类时，必须用 WITH RECURSIVE 沿 parent_id 递归上卷到目标层级；"
+              "只 JOIN 一次 parent 会漏掉更深层子分类下的商品/订单。"
+              "相对时间（最近N天/上月/今年）必须以数据里对应时间列的 MAX 值为基准，"
+              "不要用 NOW()/CURDATE()/CURRENT_DATE()，否则历史数据会返回 0 行。")
 
 
 # ---------------------------------------------------------------- 环境
@@ -56,6 +62,16 @@ def _trace(ctx, msg):
 
 def _deadline_reached(t0, timeout_s):
     return (time.time() - t0) > max(1, int(timeout_s))
+
+
+def _allowed_dbs(db):
+    """SQL 允许访问的库：当前库 + NL2S_EXTRA_DBS。
+
+    以前 guard 是纯黑名单，`SELECT * FROM other_db.salary` 能直接通过
+    （只被补了个 LIMIT）——那是合法的读，只是读错了库（审计 P1 #4）。
+    """
+    extra = (os.environ.get("NL2S_EXTRA_DBS") or "").replace(",", ";")
+    return [db] + [x.strip() for x in extra.split(";") if x.strip()]
 
 
 # ---------------------------------------------------------------- 阶段 a
@@ -147,7 +163,8 @@ def _run(params, ctx):
     except Exception as e:  # noqa: BLE001  指标层异常绝不能影响主链路
         mres = {"skip": "指标层异常：%s: %s" % (type(e).__name__, e)}
     if mres and mres.get("sql"):
-        m_sql, m_err = guard.guard_sql(mres["sql"], max_rows)
+        m_sql, m_err = guard.guard_sql(mres["sql"], max_rows,
+                                        allowed_dbs=_allowed_dbs(db))
         if not m_err:
             m_rows, m_cols, m_ex = _execute_safe(m_sql, db, max_rows)
             if not m_ex:
@@ -202,10 +219,36 @@ def _run(params, ctx):
     if select_ms > SELECT_BUDGET_MS:
         _trace(ctx, "警告：选表耗时 %dms 超出 %dms 预算" % (select_ms, SELECT_BUDGET_MS))
 
+    # ---- 阶段 b0：FAQ+RAG 口径知识检索（v1.2.0 新增）
+    # 知识源 = e2s schema prompt 抽离的 FAQ（data/faq/<db>/*.md，faq_import 生成草稿）。
+    # 复合两层：FAQ 精确（变体子串命中，<1ms）+ RAG 语义（本地 bge-m3，不可用降级
+    # 纯关键词，绝不阻塞主链路）。命中转 glossary_hits 格式走现有注入通道，
+    # 与 selector 术语按 term 去重（glossary 优先，FAQ 纯增量）。
+    tf = time.time()
+    glossary_hits = list(detail.get("glossary") or [])
+    faq_info = {"layer": "off", "hits": [], "ms": 0, "detail": []}
+    if faqmod.enabled():
+        try:
+            faq_info = faqmod.lookup(
+                question, db,
+                exclude_terms=[str(h.get("term") or "") for h in glossary_hits])
+            if faq_info.get("hits"):
+                glossary_hits = glossary_hits + faq_info["hits"]
+        except Exception as e:  # noqa: BLE001  FAQ 层异常绝不影响主链路
+            faq_info = {"layer": "error", "hits": [], "ms": int((time.time() - tf) * 1000),
+                        "detail": [], "error": str(e)[:120]}
+    faq_ms = int((time.time() - tf) * 1000)
+    trace["stages"]["faq_ms"] = faq_ms
+    if faq_info.get("layer") not in ("empty", "disabled", "none", "off"):
+        trace["faq"] = {"layer": faq_info.get("layer"),
+                        "hits": len(faq_info.get("hits") or []),
+                        "ms": faq_info.get("ms"),
+                        "terms": [h.get("term") for h in (faq_info.get("hits") or [])]}
+
     # ---- 阶段 b：拼 prompt（只含选中的 1~3 张表）
     tb = time.time()
     prompt, pmeta = run_prompt(question, catalog_dir, db, tables,
-                               detail["glossary"], max_rows,
+                               glossary_hits, max_rows,
                                join_hints=detail.get("join_hints"))
     prompt_ms = int((time.time() - tb) * 1000)
     trace["stages"]["prompt_ms"] = prompt_ms
@@ -214,15 +257,28 @@ def _run(params, ctx):
     # ---- 阶段 c/0：模型是否可用
     if not dbmod.llm_available():
         return fail("INTERNAL", "未配置 LLM_API_KEY，无法生成 SQL",
-                    "在 excel2mysql\.env 里配置 LLM_API_KEY 后重试")
+                    "在 excel2mysql/.env 里配置 LLM_API_KEY 后重试")
 
     # ---- 生成 SQL
     try:
         sql, gen_ms = generate_sql(prompt, min(LLM_TIMEOUT_S, timeout_s))
     except Exception as e:  # noqa: BLE001
+        # 熔断开启时 core._call_llm 会秒抛（不再等满 60s 超时，审计 C7），
+        # 这时给调用方一个明确的「服务不可用」码，而不是笼统的 INTERNAL——
+        # 上层的失败处置（hop2）没 LLM 可用，需要靠这个码走纯规则分支。
+        if "熔断" in str(e):
+            return fail("LLM_UNAVAILABLE", "AI 服务熔断保护中：%s" % str(e)[:120],
+                        "稍等几十秒重试；指标速查（「本月销售额」等）不受影响")
         return fail("INTERNAL", "调用 LLM 失败：%s: %s" % (type(e).__name__, e),
                     "检查网络或 LLM_API_BASE 是否可达")
     trace["stages"]["gen_ms"] = gen_ms
+
+    # 预算在执行**前**就检查：两次 LLM 各 60s，最坏 120s+，
+    # 以前的检查放在执行后，等于没约束（审计 P2）。
+    if _deadline_reached(t0, timeout_s):
+        return _fail("TIMEOUT", "生成 SQL 已用尽 %ds 预算" % timeout_s,
+                     "缩小问题范围，或调高 ctx.timeout_s", t0,
+                     sql=(sql or "")[:500], **trace)
 
     if _is_no_sql(sql):
         return fail("NO_SCHEMA_FOUND",
@@ -232,7 +288,8 @@ def _run(params, ctx):
     # ---- 阶段 c：安全校验
     # 「最高的商品」这类极值问题收紧到 1 行：模型常写 LIMIT 100，等于没回答
     sql = guard.tighten_superlative(question, sql)
-    gsql, err = guard.guard_sql(sql, max_rows)
+    gsql, err = guard.guard_sql(sql, max_rows,
+                                allowed_dbs=_allowed_dbs(db))
     if err:
         trace["stages"]["guard"] = err
         return _fail("SQL_UNSAFE",
@@ -261,19 +318,21 @@ def _run(params, ctx):
     else:
         rows, cols, exec_error = _execute_safe(gsql, db, max_rows)
     repairs = 0
-    if exec_error and not dry_run:
+    if exec_error and not dry_run and not _deadline_reached(t0, timeout_s):
         repairs = 1
         trace["stages"]["repair"] = 1
+        remain = max(5, int(timeout_s - (time.time() - t0)))
         try:
             sql2, rep_ms = repair_sql(prompt, gsql, exec_error,
-                                      min(LLM_TIMEOUT_S, max(5, timeout_s)))
+                                      min(LLM_TIMEOUT_S, remain))
             trace["stages"]["repair_ms"] = rep_ms
         except Exception as e:  # noqa: BLE001
             trace["stages"]["repair_error"] = "%s: %s" % (type(e).__name__, e)
             sql2 = ""
         if sql2 and not _is_no_sql(sql2):
             sql2 = guard.tighten_superlative(question, sql2)
-            gsql2, err2 = guard.guard_sql(sql2, max_rows)
+            gsql2, err2 = guard.guard_sql(sql2, max_rows,
+                                          allowed_dbs=_allowed_dbs(db))
             if not err2:
                 rows2, cols2, exec_error2 = _execute_safe(gsql2, db, max_rows)
                 if not exec_error2:
@@ -284,6 +343,40 @@ def _run(params, ctx):
                 exec_error = "纠错后的 SQL 仍未通过安全校验：%s" % err2
         elif not exec_error:
             pass
+
+    # ---- 空结果修复 + 可疑全表总数质询（Dify V3 实体探测 × WrenAI 值画像，收窄版）
+    # 两个触发面（0~1 次 LLM，绝不做开放循环）：
+    #   a) SQL 合法但 0 行：确定性值画像匹配（catalog 取值 + DISTINCT 实查），
+    #      唯一命中直接改写字面量；匹配不出才给 LLM 重写一次（重新过 guard）。
+    #   b) SQL 里没有任何实体过滤条件、但问题剥掉指标词后还有实体词
+    #      （empty_repair.suspicious_total）→ 疑似"取值列找不到就丢条件"返回
+    #      全表总数冒充实体的数据 → LLM 质询：补条件 / NO_SQL / 确认全局统计。
+    # 不做开放 ReAct 循环——见 empty_repair.py 模块注释与 ARCHITECTURE-REVIEW 3.4。
+    empty_action = None
+    _suspect = (not exec_error and not dry_run
+                and empty_repair.suspicious_total(gsql, question, db))
+    if ((not exec_error and not rows) or _suspect) \
+            and repairs == 0 and not _deadline_reached(t0, timeout_s):
+        mode = "coverage" if rows else "empty"   # rows 非空必然是 _suspect 触发
+        try:
+            er = empty_repair.attempt(question, gsql, prompt, catalog_dir, db,
+                                      tables, t0, timeout_s, mode=mode)
+        except Exception as e:  # noqa: BLE001  修复回路异常绝不影响主链路
+            er = {"action": "error",
+                  "note": "空结果修复异常跳过：%s: %s" % (type(e).__name__, str(e)[:80])}
+        empty_action = er.get("action")
+        trace["stages"]["empty_repair"] = er.get("note") or empty_action
+        if empty_action == "no_such_entity":
+            rows, cols = [], []          # 诚实返回"没有"，不保留全表总数
+        elif er.get("sql"):
+            rows2, cols2, ex2 = _execute_safe(er["sql"], db, max_rows)
+            if not ex2:
+                gsql, rows, cols = er["sql"], rows2, cols2
+            elif mode == "coverage":
+                rows, cols = [], []      # 质询后的改写失败也不保留错误总数
+                trace["stages"]["empty_repair_rewrite_failed"] = str(ex2)[:150]
+            else:
+                trace["stages"]["empty_repair_rewrite_failed"] = str(ex2)[:150]
 
     if exec_error:
         return _fail("SQL_FAILED",
@@ -303,11 +396,14 @@ def _run(params, ctx):
         "columns": cols,
         "row_count": len(rows),
         "repairs": repairs,
+        "empty_repair": empty_action or "",
         "prompt_chars": pmeta["prompt_chars"],
         "select_ms": select_ms,
         "gen_ms": trace["stages"].get("gen_ms", 0),
         "fk_added": detail.get("fk_added", []),
         "adapted_rule": _glossary_hint(detail),
+        "faq_layer": faq_info.get("layer") or "",
+        "faq_terms": [h.get("term") for h in (faq_info.get("hits") or [])],
     }
     elapsed = int((time.time() - t0) * 1000)
     return _ok(data, elapsed, **trace)

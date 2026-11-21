@@ -1,0 +1,195 @@
+{
+ "generated_at": "2026-11-19 19:13:50",
+ "groups": [
+  "offline"
+ ],
+ "suites": [
+  {
+   "module": "platform_app.tests.selftest_cache_version",
+   "label": "缓存·数据版本与角色隔离",
+   "ok": true,
+   "rc": 0,
+   "seconds": 0.3,
+   "fail_count": 0,
+   "fails": [],
+   "count_line": "用例 11 条，失败 0 条",
+   "note": ""
+  },
+  {
+   "module": "platform_app.tests.selftest_cache_match",
+   "label": "缓存·三层匹配",
+   "ok": true,
+   "rc": 0,
+   "seconds": 0.2,
+   "fail_count": 0,
+   "fails": [],
+   "count_line": "用例 12 条，失败 0 条",
+   "note": ""
+  },
+  {
+   "module": "plugins.dml.tests.test_dml",
+   "label": "DML 写操作",
+   "ok": true,
+   "rc": 0,
+   "seconds": 1.7,
+   "fail_count": 0,
+   "fails": [],
+   "count_line": "Ran 17 tests in 0.633s",
+   "note": ""
+  },
+  {
+   "module": "orchestrator.tests.test_registry",
+   "label": "插件注册表",
+   "ok": true,
+   "rc": 0,
+   "seconds": 0.3,
+   "fail_count": 0,
+   "fails": [],
+   "count_line": "Ran 5 tests in 0.137s",
+   "note": ""
+  },
+  {
+   "module": "orchestrator.tests.test_router",
+   "label": "意图路由",
+   "ok": true,
+   "rc": 0,
+   "seconds": 0.3,
+   "fail_count": 0,
+   "fails": [],
+   "count_line": "Ran 26 tests in 0.034s",
+   "note": ""
+  },
+  {
+   "module": "orchestrator.tests.test_dispatch",
+   "label": "进程内分发",
+   "ok": true,
+   "rc": 0,
+   "seconds": 2.3,
+   "fail_count": 0,
+   "fails": [],
+   "count_line": "Ran 10 tests in 2.172s",
+   "note": ""
+  },
+  {
+   "module": "orchestrator.tests.test_llm_breaker",
+   "label": "LLM 熔断与降级",
+   "ok": true,
+   "rc": 0,
+   "seconds": 3.2,
+   "fail_count": 0,
+   "fails": [],
+   "count_line": "Ran 14 tests in 2.864s",
+   "note": ""
+  },
+  {
+   "module": "plugins.nl2s.semantics_lint",
+   "label": "语义配置对账 lint",
+   "ok": true,
+   "rc": 0,
+   "seconds": 0.1,
+   "fail_count": 0,
+   "fails": [],
+   "count_line": "",
+   "note": ""
+  },
+  {
+   "module": "plugins.nl2s.tests.selftest_prompt",
+   "label": "prompt 拼装·主表必选",
+   "ok": true,
+   "rc": 0,
+   "seconds": 0.2,
+   "fail_count": 0,
+   "fails": [],
+   "count_line": "用例 39 条，失败 0 条",
+   "note": ""
+  },
+  {
+   "module": "plugins.nl2s.tests.selftest_faq",
+   "label": "FAQ+RAG 口径知识层",
+   "ok": true,
+   "rc": 0,
+   "seconds": 1.3,
+   "fail_count": 0,
+   "fails": [],
+   "count_line": "",
+   "note": ""
+  },
+  {
+   "module": "plugins.nl2s.tests.selftest_empty_repair",
+   "label": "空结果修复回路",
+   "ok": true,
+   "rc": 0,
+   "seconds": 0.3,
+   "fail_count": 0,
+   "fails": [],
+   "count_line": "用例 45 条，失败 0 条",
+   "note": ""
+  },
+  {
+   "module": "plugins.kb.tests.selftest_kb",
+   "label": "知识库插件",
+   "ok": true,
+   "rc": 0,
+   "seconds": 0.7,
+   "fail_count": 0,
+   "fails": [],
+   "count_line": "用例 23 条，失败 0 条",
+   "note": ""
+  },
+  {
+   "module": "tests.team.test_platform_smoke",
+   "label": "团队验收·平台冒烟与知识库问答",
+   "ok": true,
+   "rc": 0,
+   "seconds": 1.7,
+   "fail_count": 0,
+   "fails": [],
+   "count_line": "Ran 8 tests in 1.475s",
+   "note": ""
+  },
+  {
+   "module": "tests.team.test_cache_time",
+   "label": "团队验收·缓存时间隔离",
+   "ok": true,
+   "rc": 0,
+   "seconds": 0.5,
+   "fail_count": 0,
+   "fails": [],
+   "count_line": "Ran 3 tests in 0.241s",
+   "note": ""
+  },
+  {
+   "module": "tests.team.test_kb_rbac",
+   "label": "团队验收·知识库权限",
+   "ok": true,
+   "rc": 0,
+   "seconds": 0.9,
+   "fail_count": 0,
+   "fails": [],
+   "count_line": "Ran 3 tests in 0.530s",
+   "note": ""
+  },
+  {
+   "module": "tests.team.test_kb_confirm",
+   "label": "团队验收·写确认卡片",
+   "ok": true,
+   "rc": 0,
+   "seconds": 0.7,
+   "fail_count": 0,
+   "fails": [],
+   "count_line": "Ran 1 test in 0.348s",
+   "note": ""
+  },
+  {
+   "module": "tests.team.test_gateway_contract",
+   "label": "团队验收·网关契约",
+   "ok": true,
+   "rc": 0,
+   "seconds": 1.5,
+   "fail_count": 0,
+   "fails": [],
+   "count_line": "Ran 6 tests in 1.224s",
+   "note": ""
+  }
+ ]
+}

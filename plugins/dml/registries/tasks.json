@@ -78,6 +78,48 @@
       },
       "guard": {"require_where": true, "require_state_check": true, "expect_affected": [1]},
       "audit": {"table": "_dml_audit", "op": "customer_level_set"}
+    },
+    "product_receive": {
+      "zh": "商品转待售",
+      "summary": "把商品从 producing 转为 on_sale 并入库。要求当前状态必须是 producing。",
+      "when_to_use": "用户说「商品入库」「转待售」「这件商品已到仓」时。",
+      "sql": "UPDATE `{db}`.`03_dim_product` SET status = :to_status, stock_qty = stock_qty + :add_qty WHERE product_id = :product_id AND status = :expect_status",
+      "params": {
+        "product_id": {"type": "integer", "required": true, "desc": "商品 ID"},
+        "to_status": {"type": "string", "required": true, "const": "on_sale", "set": true, "desc": "目标状态（模板锁定）"},
+        "add_qty": {"type": "integer", "required": true, "min": 1, "max": 10000, "set": true, "desc": "入仓库存数量，正数"},
+        "expect_status": {"type": "string", "required": true, "where": true, "desc": "预期当前状态（乐观锁），由前端/LLM 从查询结果填入"}
+      },
+      "guard": {"require_where": true, "require_state_check": true, "expect_affected": [1]},
+      "audit": {"table": "_dml_audit", "op": "product_receive"}
+    },
+    "product_sell": {
+      "zh": "商品售出扣库存",
+      "summary": "扣减商品库存，库存归零时转 sold。要求当前 on_sale 且库存充足。",
+      "when_to_use": "用户说「卖出商品」「扣库存」「这件卖了」时。",
+      "sql": "UPDATE `{db}`.`03_dim_product` SET status = :to_status, stock_qty = stock_qty - :sell_qty WHERE product_id = :product_id AND status = :expect_status AND stock_qty >= :min_stock",
+      "params": {
+        "product_id": {"type": "integer", "required": true, "desc": "商品 ID"},
+        "to_status": {"type": "string", "required": true, "enum": ["on_sale", "sold"], "set": true, "desc": "目标状态：还有库存填 on_sale，卖完填 sold"},
+        "sell_qty": {"type": "integer", "required": true, "min": 1, "max": 10000, "set": true, "desc": "售出数量，正数"},
+        "expect_status": {"type": "string", "required": true, "where": true, "desc": "预期当前状态（乐观锁），由前端/LLM 从查询结果填入"},
+        "min_stock": {"type": "integer", "required": true, "where": true, "desc": "库存下限，防止超卖"}
+      },
+      "guard": {"require_where": true, "require_state_check": true, "expect_affected": [1]},
+      "audit": {"table": "_dml_audit", "op": "product_sell"}
+    },
+    "product_restock": {
+      "zh": "商品补货",
+      "summary": "给在售商品补充库存。要求当前状态必须是 on_sale。",
+      "when_to_use": "用户说「补货」「加库存」时。",
+      "sql": "UPDATE `{db}`.`03_dim_product` SET stock_qty = stock_qty + :add_qty WHERE product_id = :product_id AND status = :expect_status",
+      "params": {
+        "product_id": {"type": "integer", "required": true, "desc": "商品 ID"},
+        "add_qty": {"type": "integer", "required": true, "min": 1, "max": 10000, "set": true, "desc": "补货数量，正数"},
+        "expect_status": {"type": "string", "required": true, "where": true, "desc": "预期当前状态（乐观锁），由前端/LLM 从查询结果填入"}
+      },
+      "guard": {"require_where": true, "require_state_check": true, "expect_affected": [1]},
+      "audit": {"table": "_dml_audit", "op": "product_restock"}
     }
   }
 }

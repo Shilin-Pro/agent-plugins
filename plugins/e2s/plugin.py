@@ -29,6 +29,46 @@ ALLOWED_EXTS = (".xlsx", ".xlsm", ".xls", ".csv", ".txt")
 EXCLUDE_NAMES = {"schema_prompt.txt"}
 
 
+# --------------------------------------------------------------------------
+# 导入边界（审计 P0 #1 / P1 #16）
+# --------------------------------------------------------------------------
+# e2s 是"本地文件 -> 数据库"的通道。不给边界的话，boss 一句"把 D 盘导一下"
+# 就能把本机任意目录的 csv/txt 读进库，再通过 nl2s 查出来 —— 等于文件读取后门。
+# 默认只允许 data/uploads（e2s 的工作目录），要放开必须显式配置。
+DEFAULT_UPLOAD_DIR = os.path.join(_paths.DEFAULT_DATA_DIR, "uploads")
+
+
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name) or default)
+    except (TypeError, ValueError):
+        return default
+
+
+MAX_FILES = max(1, _env_int("E2S_MAX_FILES", 20))
+MAX_FILE_MB = max(1, _env_int("E2S_MAX_FILE_MB", 50))
+MAX_TOTAL_MB = max(1, _env_int("E2S_MAX_TOTAL_MB", 200))
+
+
+def allowed_roots():
+    """允许导入的根目录列表（realpath）。"""
+    raw = (os.environ.get("E2S_ALLOWED_ROOTS") or "").strip()
+    if not raw:
+        raw = _paths.read_env_value("E2S_ALLOWED_ROOTS") or ""
+    parts = [x.strip().strip('"').strip("'") for x in
+             raw.replace("\n", ";").replace(",", ";").split(";")]
+    roots = [p for p in parts if p] or [DEFAULT_UPLOAD_DIR]
+    return [os.path.realpath(os.path.expanduser(p)) for p in roots]
+
+
+def _within_roots(path, roots):
+    rp = os.path.realpath(path)
+    for r in roots:
+        if rp == r or rp.startswith(r + os.sep):
+            return True
+    return False
+
+
 class E2SError(Exception):
     """带错误码的插件异常，run() 统一转信封。"""
 
@@ -68,7 +108,7 @@ def _fail(code, message, hint, elapsed_ms, **extra):
 # --------------------------------------------------------------------------
 # 路径解析
 # --------------------------------------------------------------------------
-def resolve_inputs(path):
+def resolve_inputs(path, roots=None):
     """把 path 展开成 [(绝对路径, 显示名)]。
 
     path 可以是：
@@ -77,6 +117,13 @@ def resolve_inputs(path):
       通配符              data/*.csv
       上面几种用 ; 或换行分隔
     找不到任何文件抛 FILE_NOT_FOUND；找到但不是支持格式抛 UNSUPPORTED_FORMAT。
+
+    边界（审计 P0 #1 / P1 #16）：
+      - 只允许 ALLOWED_ROOTS（默认 data/uploads）下的文件，按 realpath 判断，
+        符号链接逃不出去；
+      - 单次最多 MAX_FILES 个文件、单文件 MAX_FILE_MB、合计 MAX_TOTAL_MB；
+      - 越界的文件不静默跳过，进 rejected 一起返回，让调用方看得见。
+    返回 (found, unsupported, missing, rejected)。
     """
     raw = str(path or "").strip()
     if not raw:
@@ -87,17 +134,45 @@ def resolve_inputs(path):
     if not pats:
         raise E2SError("BAD_PARAMS", "path 不能为空", "传文件路径或目录路径")
 
-    found, seen, missing, unsupported = [], set(), [], []
+    roots = [os.path.realpath(os.path.expanduser(r))
+             for r in (roots if roots is not None else allowed_roots())]
+
+    found, seen, missing, unsupported, rejected = [], set(), [], [], []
+    total = [0]
+
+    def reject(p, reason):
+        rejected.append({"file": os.path.basename(p) or p, "reason": reason})
 
     def add(p):
         ap = os.path.abspath(p)
-        if ap in seen:
+        rp = os.path.realpath(ap)
+        if not _within_roots(rp, roots):
+            reject(ap, "路径不在允许目录内")
             return
-        seen.add(ap)
-        found.append((ap, os.path.basename(ap)))
+        if len(found) >= MAX_FILES:
+            reject(ap, "超过单次文件数上限 %d" % MAX_FILES)
+            return
+        try:
+            size = os.path.getsize(rp)
+        except OSError:
+            size = 0
+        if size > MAX_FILE_MB * 1024 * 1024:
+            reject(ap, "单文件超过 %dMB" % MAX_FILE_MB)
+            return
+        if total[0] + size > MAX_TOTAL_MB * 1024 * 1024:
+            reject(ap, "本次总大小超过 %dMB" % MAX_TOTAL_MB)
+            return
+        if rp in seen:
+            return
+        seen.add(rp)
+        total[0] += size
+        found.append((rp, os.path.basename(rp)))
 
     for pat in pats:
         if os.path.isdir(pat):
+            if not _within_roots(pat, roots):
+                reject(pat, "目录不在允许目录内")
+                continue
             for root, _dirs, files in os.walk(pat):
                 for fn in sorted(files):
                     if fn in EXCLUDE_NAMES:
@@ -110,6 +185,12 @@ def resolve_inputs(path):
             continue
 
         if any(ch in pat for ch in "*?["):
+            # 先卡静态前缀再 glob：否则 `C:/Users/**/*.csv` 会先把全盘扫一遍，
+            # 才轮到"路径不允许"的判断。
+            prefix = os.path.dirname(os.path.abspath(pat))
+            if not _within_roots(prefix, roots):
+                reject(pat, "通配符目录不在允许目录内")
+                continue
             hits = [p for p in glob.glob(pat, recursive=True) if os.path.isfile(p)]
             hits.sort()
             for p in hits:
@@ -131,6 +212,13 @@ def resolve_inputs(path):
         missing.append(pat)
 
     if not found:
+        if rejected:
+            raise E2SError(
+                "PATH_NOT_ALLOWED",
+                "路径被拒绝：%s"
+                % "；".join("%s(%s)" % (r["file"], r["reason"]) for r in rejected[:5]),
+                "允许的根目录：%s。需要放开时设 E2S_ALLOWED_ROOTS（分号分隔）"
+                % "、".join(roots))
         if unsupported:
             raise E2SError(
                 "UNSUPPORTED_FORMAT",
@@ -141,7 +229,7 @@ def resolve_inputs(path):
             "FILE_NOT_FOUND",
             "找不到文件或目录：%s" % "；".join(missing[:5]),
             "检查路径拼写；路径要用绝对路径，含空格时整条引起来")
-    return found, unsupported, missing
+    return found, unsupported, missing, rejected
 
 
 def parse_all(core, files, trace):
@@ -240,7 +328,7 @@ def _run_impl(params, ctx, t0):
     dry_run = bool((ctx or {}).get("dry_run"))
 
     # ---- 1. 定位文件 ----
-    files, unsupported, missing = resolve_inputs(params.get("path"))
+    files, unsupported, missing, rejected = resolve_inputs(params.get("path"))
     trace("找到 %d 个文件：%s" % (len(files), ", ".join(f[1] for f in files[:8])))
 
     try:
@@ -310,6 +398,8 @@ def _run_impl(params, ctx, t0):
                 "wrote_db": False}
         if unsupported:
             data["skipped_unsupported"] = unsupported
+        if rejected:
+            data["skipped_rejected"] = rejected
         return _ok(data, (time.time() - t0) * 1000, notes="inspect 模式未写库")
 
     # ---- 6. 建库 ----
@@ -369,6 +459,7 @@ def _run_impl(params, ctx, t0):
 
     # ---- 9. 汇总 ----
     total_rows = sum(c["rows"] for c in created)
+    all_failed = failed + db_failed
     data = {
         "db": db,
         "tables": created,
@@ -377,14 +468,22 @@ def _run_impl(params, ctx, t0):
         "catalog_md_count": len(cat_info.get("md_files") or []),
         "total_rows": total_rows,
         "source_files": [f[1] for f in files],
-        "failed_files": failed + db_failed,
+        "failed_files": all_failed,
         "mode": "import",
         "wrote_db": True,
+        # partial：有文件没导进去。以前这种情况照样 ok:true，
+        # 用户看到"导入成功"就以为全进来了（审计 P2 #24）。
+        "partial": bool(all_failed or rejected),
     }
+    if all_failed:
+        data["warnings"] = ["%d 个文件/表导入失败，明细见 failed_files"
+                            % len(all_failed)]
     if unsupported:
         data["skipped_unsupported"] = unsupported
     if missing:
         data["skipped_missing"] = missing
+    if rejected:
+        data["skipped_rejected"] = rejected
     if cat_info.get("error"):
         data["catalog_error"] = cat_info["error"]
 

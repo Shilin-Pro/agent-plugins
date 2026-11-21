@@ -184,6 +184,39 @@ class TestSummaryInput(unittest.TestCase):
         self.assertIn('"a": 1', user)
         self.assertNotIn("SELECT secret_col", user)
 
+    def test_summary_strips_diagnostic_fields(self):
+        # 2026-11-19：诊断字段喂给 hop2 会被原样复述进回答正文（用户截图实证）。
+        # 修复：SUMMARY_STRIP_KEYS 扩名单，模型根本看不到这些字段的值。
+        # 注：_shrink 会把被剥键名记进 _stripped_keys，键名出现在 prompt 属预期，
+        # 所以这里断言"结构上没有诊断键 + 值不泄露"，不做字面 assertNotIn。
+        env = {"ok": True,
+               "data": {"rows": [{"城市": "深圳"}], "row_count": 1,
+                        "table_used": ["04_fact_order"], "prompt_chars": 1916,
+                        "gen_ms": 2823, "empty_repair": "confirmed_global",
+                        "faq_terms": ["订单"]},
+               "meta": {"elapsed_ms": 5538, "plugin": "nl2s"}}
+        msgs = router.summary_messages("q", "nl2s", env)
+        user = [m for m in msgs if m["role"] == "user"][0]["content"]
+        self.assertIn("深圳", user)                       # 业务结果必须保留
+        body = json.loads(user.split("插件结果（JSON）：\n", 1)[1])
+        for bad in ("row_count", "table_used", "prompt_chars",
+                    "gen_ms", "empty_repair", "faq_terms"):
+            self.assertNotIn(bad, body["data"])           # 结构上已剥除
+        for val in ("1916", "2823", "confirmed_global", "04_fact_order", "订单"):
+            self.assertNotIn(val, user)                   # 值绝不泄露
+
+    def test_rule_summary_strips_diagnostics(self):
+        # 兜底正文同理：重试路径的 rule_summary 也不能把诊断字段倒给用户。
+        env = {"ok": True,
+               "data": {"rows": [{"a": 1}], "row_count": 1,
+                        "table_used": ["t1"], "prompt_chars": 99},
+               "meta": {"elapsed_ms": 7}}
+        s = router.rule_summary("q", "fakesql", env)
+        self.assertIn("fakesql", s)
+        self.assertIn("1 行", s)                          # rows 行数保留
+        for bad in ("row_count", "table_used", "prompt_chars"):
+            self.assertNotIn(bad, s)
+
     def test_rows_truncated(self):
         env = {"ok": True, "data": {"rows": [{"i": i} for i in range(500)]}, "meta": {}}
         shrunk = router._shrink(env["data"])

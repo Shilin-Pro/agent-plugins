@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import traceback
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -32,6 +33,7 @@ from orchestrator import main as orch  # noqa: E402
 from orchestrator import registry as oreg  # noqa: E402
 from orchestrator import paths as opaths  # noqa: E402
 from orchestrator import dispatch as odispatch  # noqa: E402
+from orchestrator import llm as ollm  # noqa: E402
 from platform_app import gate as gatemod  # noqa: E402
 from platform_app import rbac as rbacmod  # noqa: E402
 from platform_app import auth as authmod  # noqa: E402
@@ -39,11 +41,48 @@ from platform_app import qcache  # noqa: E402
 from platform_app import analysis as analysismod  # noqa: E402
 from platform_app import context as ctxmod  # noqa: E402
 from platform_app import store as storemod  # noqa: E402
+from platform_app import transcript  # noqa: E402
 
 DATA_DIR = os.path.join(ROOT, "data", "platform")
 STORE = storemod.Store(os.path.join(DATA_DIR, "platform.db"))
 GATE = gatemod.Gate()
 CACHE = qcache.QueryCache(STORE)
+
+# ---------------------------------------------------------------- 接入层护栏
+# 审计 P0 #3：以前是「同步阻塞 + 无限线程 + 无超时」。
+# 三个旋钮都可以按部署环境调，默认值面向"单机 + 内网"。
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name) or default)
+    except (TypeError, ValueError):
+        return default
+
+
+MAX_BODY_BYTES = max(64 * 1024, _env_int("PLATFORM_MAX_BODY_MB", 2) * 1024 * 1024)
+REQUEST_TIMEOUT_S = max(10, _env_int("PLATFORM_REQUEST_TIMEOUT", 180))
+MAX_WORKERS = max(2, _env_int("PLATFORM_MAX_WORKERS", 32))
+# 进程内模式省 1.3s，但没有崩溃隔离；留一个开关，出问题能立刻回退（审计 C4）。
+INPROC = (os.environ.get("PLATFORM_INPROC") or "1").strip().lower() not in (
+    "0", "false", "no", "off")
+
+LOGIN = authmod.LoginThrottle()
+
+# 决策兜底重跑的预算：每分钟最多 N 次，避免"每个请求都翻倍成本"。
+# 审计 P1 #13：以前无条件重跑一次完整编排（含一次 hop1 决策）。
+FALLBACK_BUDGET = max(0, _env_int("PLATFORM_FALLBACK_PER_MIN", 6))
+_FALLBACK = {"ts": [], "lock": threading.Lock()}
+
+
+def _fallback_allowed():
+    now = time.time()
+    with _FALLBACK["lock"]:
+        ts = [t for t in _FALLBACK["ts"] if now - t < 60]
+        if len(ts) >= FALLBACK_BUDGET:
+            _FALLBACK["ts"] = ts
+            return False
+        ts.append(now)
+        _FALLBACK["ts"] = ts
+        return True
 
 
 def _json_serial(obj):
@@ -58,14 +97,32 @@ def _json_serial(obj):
 
 
 def _preview_write(plugin, params):
-    """对写操作做预演（dml 默认 dry_run=true 就是预演）。"""
+    """写操作预演。
+
+    dml：默认 dry_run=true 就是预演。
+    e2s：dry_run 在分发层会直接短路（不真跑），拿不到任何信息；
+         所以真正有用的是 **mode=inspect**——解析文件、给表结构、不写库。
+         确认卡片上能看到"要建哪几张表、各多少行"，比一句"影响 N 行"更有用。
+    """
     try:
         rec = orch._find_record(opaths.PLUGINS_ROOT, plugin)
         if rec is None:
             return None
-        dry = dict(params)
-        dry["dry_run"] = True
-        env, info = odispatch.run(rec, dry, timeout_s=60,
+        probe = dict(params)
+        if plugin == "e2s":
+            probe["mode"] = "inspect"
+            env, info = odispatch.run(rec, probe, timeout_s=90,
+                                      plugins_root=opaths.PLUGINS_ROOT)
+            if env.get("ok"):
+                d = env.get("data") or {}
+                return {"mode": "inspect",
+                        "tables": [{"name": t.get("name"), "rows": t.get("rows"),
+                                    "cols": t.get("cols")} for t in (d.get("tables") or [])],
+                        "failed_files": d.get("failed_files") or [],
+                        "skipped_rejected": d.get("skipped_rejected") or []}
+            return {"error": env.get("error")}
+        probe["dry_run"] = True
+        env, info = odispatch.run(rec, probe, timeout_s=60,
                                   plugins_root=opaths.PLUGINS_ROOT)
         if env.get("ok"):
             return env.get("data")
@@ -111,6 +168,59 @@ READ_MARKERS = (
 )
 
 
+# 知识库直通：问题带强文档特征词时先试 kb 检索（0 LLM 决策）。
+# 实测踩过：hop1 决策对「报销流程是什么」这类制度问题会摇摆（有时直接回答
+# 不调工具），前置路由确定性命中，未命中再落回正常调度。
+KB_MARKERS = (
+    "制度", "流程", "规定", "政策", "标准", "手册", "指南", "办法", "细则",
+    "说明文档", "操作说明", "怎么办理", "如何申请", "申请条件", "审批要求",
+    "知识库", "文档",
+)
+
+
+def _try_kb_direct(sid, text, user, t0):
+    """强文档特征问题 → 直接 kb 检索。命中返回回复 dict，未命中返回 None。"""
+    t = (text or "").strip()
+    if not t or _looks_like_write(t):
+        return None
+    if not any(m in t for m in KB_MARKERS):
+        return None
+    # 直通也是插件调用，必须过和正常调度同一道权限层（BUG-003）。
+    # 以后按角色收紧 kb 时，这里不会成为旁路。
+    if "kb" not in rbacmod.allowed_plugins((user or {}).get("role")):
+        return None
+    try:
+        from plugins.kb import plugin as kbplugin
+        env = kbplugin.run({"mode": "search", "question": t, "top_k": 3},
+                           {"timeout_s": 40})
+    except Exception:  # noqa: BLE001  直通失败不影响主流程
+        return None
+    if not (env or {}).get("ok"):
+        return None                    # 库空/没命中 → 落回正常调度
+    hits = (env.get("data") or {}).get("hits") or []
+    if not hits:
+        return None
+
+    lines = []
+    for h in hits[:3]:
+        lines.append("**【%s】**（相关度 %.2f，引用 `%s`）\n\n%s"
+                     % (h["title"], h["score"], h["ref"], h["parent"][:400]))
+    body = "\n\n---\n\n".join(lines)
+    answer = ("_（知识库命中，未走 LLM 决策）_\n\n" + body
+              + "\n\n以上为知识库原文片段；需要我基于这些内容进一步解释可以直接追问。")
+    total_ms = int((time.time() - t0) * 1000)
+    STORE.add_message(sid, "assistant", answer,
+                      {"plugin": "kb", "kb_direct": True,
+                       "refs": [h["ref"] for h in hits[:3]],
+                       "total_ms": total_ms, "llm_hops": 0})
+    STORE.add_audit(sid, "kb", "kb_direct", {"question": text}, True,
+                    "前置路由命中 %d 条" % len(hits), total_ms)
+    STORE.log_usage(user, sid, "kb", "kb:direct", text, True,
+                    "", total_ms, 0, 0)
+    return {"ok": True, "answer": answer, "kb_direct": True,
+            "refs": [h["ref"] for h in hits[:3]]}
+
+
 def _looks_like_write(text):
     """判断是不是在要求写操作。
 
@@ -154,27 +264,17 @@ def _try_cache(sid, text, db_hint, user, t0):
     sql = pat.get("sql_text") or ""
     if not db or not sql:
         return None
-
-    # 直接执行存下来的 SQL（仍然过 nl2s 的 guard，安全不放松）
-    try:
-        from plugins.nl2s import guard as nlguard
-        gsql, err = nlguard.guard_sql(sql, 100)
-    except Exception:  # noqa: BLE001
-        gsql, err = sql, None
-    if err:
-        CACHE.invalidate(pat["id"], err)
+    # 库级权限必须在缓存路径上再查一次：命中就执行，不经过 LLM 决策
+    if not rbacmod.can_use_db((user or {}).get("role"), db):
         return None
 
+    # 直接执行存下来的 SQL（仍然过 nl2s 的 guard + 库白名单，安全不放松）
     t1 = time.time()
-    # 复用 nl2s 的执行层，而不是自己拼一套。
-    # 之前这里直接 core.make_engine + execute，少了三样东西：
-    #   1. SET SESSION TRANSACTION READ ONLY（只读保护）
-    #   2. json_safe() 的完整序列化（Decimal/date/bytes/dict）
-    #   3. 连接池复用（pool_pre_ping / pool_recycle）
     rows, cols, ex_err = None, None, None
     try:
-        from plugins.nl2s import db as nldb
-        rows, cols, ex_err = nldb.execute(gsql, db, 100)
+        from plugins.nl2s import api as nlapi
+        rows, cols, ex_err = nlapi.guard_and_execute(
+            sql, db, 100, extra_dbs=nlapi.extra_dbs())
     except Exception as e:  # noqa: BLE001
         ex_err = "%s: %s" % (type(e).__name__, e)
 
@@ -207,14 +307,16 @@ def _try_cache(sid, text, db_hint, user, t0):
                        "cache_hit": True, "matched_by": how,
                        "pattern_id": pat["id"], "row_count": len(rows or []),
                        "total_ms": total_ms, "saved_ms": saved_ms,
-                       "llm_hops": 0})
-    STORE.add_audit(sid, "cache", "cache_hit", {"question": text}, True,
+                       "llm_hops": 0, "db": db, "sql": sql})
+    # SQL 透出（排错用）：缓存命中的回答看不到 SQL，出问题时无从核对口径。
+    STORE.add_audit(sid, "cache", "cache_hit",
+                    {"question": text, "db": db, "sql": sql[:1000]}, True,
                     "命中 pattern#%s (%s)" % (pat["id"], how), total_ms)
     STORE.log_usage(user, sid, "cache", "cache:" + how, text, True, "",
                     total_ms, 0, 0)
     return {"ok": True, "answer": answer, "cache_hit": True,
             "matched_by": how, "rows": preview, "row_count": len(rows or []),
-            "saved_ms": saved_ms}
+            "saved_ms": saved_ms, "db": db, "sql": sql, "sql_source": "cache"}
 
 
 def _harvest_health_warning():
@@ -241,16 +343,70 @@ def _harvest_health_warning():
 DEFAULT_DB = os.environ.get("PLATFORM_DEFAULT_DB") or "excel_import"
 
 
-def _with_default_db(text):
+def _known_dbs():
+    """nl2s/dml 真正可用的库：语义层配置 + catalog 子目录。
+
+    LLM 会把「订单」臆造成 order_db；只补空 db 不够，未知库名必须回退，
+    否则插件直接报「catalog 中没有表索引」。
+    """
+    known = set()
+    try:
+        from plugins.nl2s import metrics as metricmod
+        known |= set(metricmod.list_dbs())
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        known |= {d for d in os.listdir(opaths.CATALOG_DIR)
+                  if os.path.isdir(os.path.join(opaths.CATALOG_DIR, d))}
+    except OSError:
+        pass
+    return known
+
+
+def _dbs_payload(role):
+    """库选择器数据源：直接扫描 MySQL 真实库 + catalog 配置状态标注。
+
+    旧实现按"每库一个子目录"读 CATALOG_DIR，但 catalog 实际是每库一个
+    .json 文件（见 metrics.list_dbs），接口永远返回空、前端下拉框只剩
+    「自动识别」，用户只能靠改问法带库名（2026-11-19 用户反馈）。
+
+    现在的语义：
+    - 主数据源 = SHOW DATABASES（排除系统库），服务器上有什么就列什么；
+    - configured 标注 catalog 语义层是否已配置——未配置的库选了也查不了
+      （nl2s 生成 SQL 依赖语义层），前端显示为禁用项，看得见、选不进坑；
+    - RBAC 过滤永远生效（缓存快路径同款检查，审计 C5）；
+    - MySQL 连不上时降级为 catalog 配置列表，接口永远有合理输出。
+    """
+    from plugins.nl2s import metrics as metricmod
+    from plugins.nl2s import api as nlapi
+    configured = set(metricmod.list_dbs())
+    live = nlapi.list_databases()
+    if not live:
+        live = sorted(configured)
+    items = [{"name": d, "configured": d in configured}
+             for d in live if rbacmod.can_use_db(role, d)]
+    return {"ok": True, "dbs": [x["name"] for x in items],
+            "items": items, "default": DEFAULT_DB}
+
+
+def _with_default_db(text, db=None):
     """用户没提库名时补一句默认库。
 
     实测：问「客户都在哪些城市」，主 LLM 会反问「请提供数据库名」而不是直接查。
     平台只有一两个业务库，默认库应该是配置，不该让用户每次都说。
+    db：前端库选择器选中的库（None=用全局 DEFAULT_DB）。
+
+    只对**数据类问题**加注释（实测踩过：无脑加会把「报销流程是什么」这类
+    文档问题带偏——决策 LLM 看到"默认库"就把制度问题当成查数直接回答了，
+    知识库插件反而没人理）。文档/闲聊问题不加，让 kb 正常被路由。
     """
+    db = (db or DEFAULT_DB or "").strip()
     t = text or ""
-    if "库" in t or DEFAULT_DB in t:
+    if "库" in t or db in t:
         return t
-    return "%s（默认库：%s）" % (t, DEFAULT_DB)
+    if not _looks_like_data_query(t):
+        return t
+    return "%s（默认库：%s）" % (t, db)
 
 
 # 待澄清的候选：sid -> {q, options, ts}
@@ -262,14 +418,13 @@ CLARIFY_TTL = 600
 def _answer_metric(sid, text, db, m, user, t0):
     """执行指标 SQL 并排版。失败返回 None，让上层回退到 LLM。"""
     try:
-        from plugins.nl2s import guard as nlguard
-        from plugins.nl2s import db as nldb
+        from plugins.nl2s import api as nlapi
         from orchestrator import render as rendermod
 
-        sql, err = nlguard.guard_sql(m["sql"], 100)
+        sql, err = nlapi.guard(m["sql"], 100, db=db, extra_dbs=nlapi.extra_dbs())
         if err:
             return None
-        rows, cols, ex = nldb.execute(sql, db, 100)
+        rows, cols, ex = nlapi.execute(sql, db, 100)
         if ex:
             return None
 
@@ -298,12 +453,14 @@ def _answer_metric(sid, text, db, m, user, t0):
                            "row_count": len(rows), "llm_hops": 0,
                            "total_ms": elapsed})
         STORE.add_audit(sid, "nl2s", "metric_answer",
-                        {"question": text, "db": db, "metric": m["metric"]},
+                        {"question": text, "db": db, "metric": m["metric"],
+                         "sql": sql[:1000]},
                         True, sql[:200], elapsed)
         STORE.log_usage(user, sid, "nl2s", "metric:" + m["metric"], text, True,
                         "", elapsed, 0, 0)
         return {"ok": True, "answer": answer, "plugin": "nl2s",
                 "path": "metric", "metric": m["metric"], "db": db,
+                "sql": sql, "sql_source": "metric",
                 "decision": {"action": "metric", "plugin": "nl2s",
                              "params": {"db": db, "question": text}},
                 "envelope": env, "llm_hops": 0, "direct_render": True}
@@ -359,6 +516,10 @@ def _try_metric(sid, text, user, t0):
         if "nl2s" not in rbacmod.allowed_plugins((user or {}).get("role")):
             return None
         cands = metricmod.candidates(text)
+        # 指标快路径也是"旁路"：命中就直接执行，不经过插件分发，
+        # 所以库级权限要在这里再查一次（审计 C5）。
+        cands = [c for c in cands
+                 if rbacmod.can_use_db((user or {}).get("role"), c.get("db"))]
         if not cands:
             return None
 
@@ -383,10 +544,23 @@ def _try_metric(sid, text, user, t0):
         return None
 
 
-def handle_chat(sid, text, user=None):
-    """核心：一条用户消息 → 权限裁剪 → 调度 → 回复。"""
+def handle_chat(sid, text, user=None, picked_db=None):
+    """核心：一条用户消息 → 权限裁剪 → 调度 → 回复。
+
+    picked_db：前端库选择器传来的库名（可为 None=自动识别）。
+    只影响 nl2s/dml 的 db 参数与决策提示；kb/e2s 不受它影响。
+    """
     t0 = time.time()
     user = user or {}
+    # 选择器传来的库名必须真实存在于 catalog（防注入任意文本进决策提示）。
+    # 注意 catalog 是每库一个 .json 文件（见 metrics.list_dbs），不能用
+    # isdir 遍历——以前这么写 valid 永远是空集，用户选的库在入口就被洗掉，
+    # LLM 只能反问「请提供 db 参数」（2026-11-19 用户截图实证）。
+    if picked_db:
+        picked_db = picked_db.strip()
+        from plugins.nl2s import metrics as _metricmod
+        if picked_db not in set(_metricmod.list_dbs()):
+            picked_db = None
     role = user.get("role") or "cs"
     STORE.add_message(sid, "user", text)
 
@@ -419,6 +593,12 @@ def handle_chat(sid, text, user=None):
     # 0.6 会话上下文：追问要结合上文改写，否则「那广州呢」脱离上下文无法理解。
     #     注意：改写只影响发给 LLM 的文本，不影响缓存匹配（缓存用原话）。
     history_msgs = STORE.list_messages(sid, limit=20)
+    # 把刚写入的「当前这句」从历史里去掉：它是 query 本身，不是上文。
+    # 否则 orchestrator 一看到非空 history 就禁用规则路由（实测多轮时
+    # 第二个数据问题会被 LLM 直接答成「缺少数据库信息」）。
+    if history_msgs and history_msgs[-1].get("role") == "user" \
+            and (history_msgs[-1].get("content") or "") == text:
+        history_msgs = history_msgs[:-1]
     ctx_history = ctxmod.build_history(history_msgs)
     llm_text = ctxmod.rewrite_followup(text, history_msgs)
     is_followup = (llm_text != text)
@@ -449,14 +629,50 @@ def handle_chat(sid, text, user=None):
         cached = _try_cache(sid, text, db_hint=None, user=user, t0=t0)
         if cached is not None:
             return cached
+        # 缓存未命中再试知识库直通；两者都没命中要**继续走主 LLM**，
+        # 不能 return None（否则所有 LLM 查询/写意图都会 500）。
+        r = _try_kb_direct(sid, text, user, t0)
+        if r:
+            return r
 
     # 1. 主 LLM 决策（只给它有权限的插件）
     try:
         # 不要加 except TypeError 兜底：那会把 orch 内部的真实 bug 吞掉，
         # 静默降级成无权限裁剪的调用（实测踩过，表现为权限失效但无报错）。
-        res = orch.handle(_with_default_db(llm_text), timeout_s=120, dry_run=False,
+        # 第一次决策用干净文本：库名注释会把文档类问题带偏（实测踩过：
+        # 「报销流程是什么（默认库：excel_import）」被决策 LLM 当成查数直接回答）。
+        # db 的注入改走两道保险：①决策后参数强制覆盖（下方 1.2）；
+        # ②没调插件且像数据问题时，兜底重试才带库提示（下方 fallback）。
+        # 只有追问才把上文交给决策层；独立新问题交给规则路由，
+        # 避免历史把工具调用带偏（规则看不到上文，但独立问题不需要）。
+        res = orch.handle(llm_text, timeout_s=120, dry_run=False,
                           allow_retry=True, only_plugins=allowed,
-                          history=ctx_history, inproc=True)
+                          history=(ctx_history if is_followup else []),
+                          inproc=INPROC, default_db=(picked_db or DEFAULT_DB),
+                          allowed_dbs=tuple(sorted(_known_dbs())))
+    except ollm.LLMError as e:
+        # 审计 C7 降级面：云端模型挂掉/熔断时，给用户一句人话，
+        # 并明确告知哪些能力仍然可用（指标速查、缓存命中、DML 模板都不走 LLM）。
+        # 以前这里落进通用 except，用户看到的是「调度出错：LLM 服务熔断中…」。
+        st = ollm.breaker_status()
+        if st.get("open"):
+            cause = "熔断保护中，约 %ds 后自动恢复" % st.get("wait_s", 0)
+        elif e.status is None:
+            cause = "网络异常（连不上模型服务）"
+        else:
+            cause = "模型服务返回 HTTP %s" % e.status
+        msg = ("AI 服务暂时不可用（%s）。\n\n"
+               "**仍然可用**：指标速查（如「本月销售额」）、历史缓存回答、"
+               "知识库沉淀。\n服务恢复后重新提问即可；如果是本地网络问题，"
+               "检查 `.env` 里的 `LLM_API_BASE`。" % cause)
+        elapsed_llm = int((time.time() - t0) * 1000)
+        STORE.add_message(sid, "assistant", msg, {"llm_unavailable": True})
+        STORE.add_audit(sid, "-", "llm_unavailable", {"text": text}, False,
+                        str(e)[:160], elapsed_llm)
+        STORE.log_usage(user, sid, "-", "llm_unavailable", text, False,
+                        "LLM_UNAVAILABLE", elapsed_llm)
+        return {"ok": False, "answer": msg, "llm_unavailable": True,
+                "llm_breaker": st}
     except Exception as e:  # noqa: BLE001
         tb = traceback.format_exc()
         STORE.add_message(sid, "assistant", "调度出错：%s" % e, {"error": tb[-800:]})
@@ -466,21 +682,48 @@ def handle_chat(sid, text, user=None):
     plugin = decision.get("plugin")
     params = decision.get("params") or {}
 
+    # 1.2 库选择器：用户明确选了库时，nl2s/dml 的 db 参数以用户选择为准
+    #     （LLM 只能从问题文本猜库；选择器是显式意图，优先级更高）
+    if picked_db and plugin in ("nl2s", "dml") \
+            and rbacmod.can_use_db(role, picked_db):
+        params["db"] = picked_db
+    # LLM 决策会把 db 留空，也会臆造「order_db」这类不存在的库。
+    # 平台既然配了 DEFAULT_DB/已知库清单，就在这里校验并回退；
+    # 显式选择器优先级最高。
+    if plugin in ("nl2s", "dml"):
+        db_now = str(params.get("db") or "").strip()
+        known = _known_dbs()
+        if not db_now or (known and db_now not in known):
+            cand = picked_db or DEFAULT_DB
+            if (not known or cand in known) and rbacmod.can_use_db(role, cand):
+                params["db"] = cand
+
     # 1.5 决策波动兜底：明明是数据问题，LLM 却"直接回答"了（实测偶发）。
     #     这会让查询走不到插件，也就永远采集不进知识库。重试一次。
-    if (not plugin) and _looks_like_data_query(text) and "nl2s" in allowed:
-        try:
-            res2 = orch.handle(_with_default_db(text), timeout_s=120, dry_run=False,
-                               allow_retry=True, only_plugins=allowed,
-                               inproc=True)
-            d2 = res2.get("decision") or {}
-            if d2.get("plugin"):
-                res = res2
-                decision = d2
-                plugin = d2.get("plugin")
-                params = d2.get("params") or {}
-        except Exception:  # noqa: BLE001  兜底失败就用原结果
-            pass
+    #     但**必须有预算**：重跑一次 = 多一次 hop1 决策 + 可能的多一次总结，
+    #     以前无条件重试，最坏情况下整个请求成本翻倍（审计 P1 #13）。
+    if (not plugin) and "nl2s" in allowed \
+            and (picked_db or _looks_like_data_query(text)):
+        if _fallback_allowed():
+            try:
+                res2 = orch.handle(_with_default_db(text, picked_db), timeout_s=45,
+                                   dry_run=False, allow_retry=False,
+                                   only_plugins=allowed, inproc=INPROC,
+                                   default_db=(picked_db or DEFAULT_DB),
+                                   allowed_dbs=tuple(sorted(_known_dbs())))
+                d2 = res2.get("decision") or {}
+                if d2.get("plugin"):
+                    res = res2
+                    decision = d2
+                    plugin = d2.get("plugin")
+                    params = d2.get("params") or {}
+                    STORE.add_audit(sid, plugin, "fallback_retry", {"text": text}, True,
+                                    "决策兜底重跑命中插件", 0)
+            except Exception as e:  # noqa: BLE001  兜底失败就用原结果
+                sys.stderr.write("[fallback] 重跑失败：%s\n" % e)
+        else:
+            sys.stderr.write("[fallback] 触发频率上限（%d/min），本次不重跑\n"
+                             % FALLBACK_BUDGET)
 
     elapsed = int((time.time() - t0) * 1000)
 
@@ -493,10 +736,22 @@ def handle_chat(sid, text, user=None):
         STORE.log_usage(user, sid, plugin, "denied", text, False, "PERMISSION_DENIED", elapsed)
         return {"ok": False, "answer": msg, "denied": True}
 
+    # 2.5 库级兜底：插件有权限 ≠ 这个库有权限
+    if plugin == "nl2s" and not rbacmod.can_use_db(role, params.get("db")):
+        msg = ("你的角色（%s）没有查询库 `%s` 的权限。"
+               % (rbacmod.ROLE_LABEL.get(role, role), params.get("db")))
+        STORE.add_message(sid, "assistant", msg, {"denied": True, "db": params.get("db")})
+        STORE.log_usage(user, sid, plugin, "denied:db", text, False, "DB_FORBIDDEN", elapsed)
+        return {"ok": False, "answer": msg, "denied": True}
+
     # 3. 写操作 → 模板级权限 + 人工确认
-    if plugin and GATE.needs_confirm(plugin):
+    #    needs_confirm 带参数：e2s 的 inspect 免确认，import 必须确认（审计 P0 #1）
+    if plugin and GATE.needs_confirm(plugin, params):
         task = (params.get("params") or {}).get("task") or params.get("task") or ""
-        if not rbacmod.can_run_task(role, task):
+        # e2s 没有"模板"概念，权限已经在插件级（只有 boss 有）判定过；
+        # 这里不要再拿空 task 去套 ROLE_TASKS，否则会给出一句
+        # "不能执行写操作 ``" 的费解提示。
+        if plugin == "dml" and not rbacmod.can_run_task(role, task):
             msg = ("你的角色不能执行写操作 `%s`。\n\n可执行的写操作：%s"
                    % (task, "、".join(rbacmod.ROLE_TASKS.get(role) or []) or "无"))
             STORE.add_message(sid, "assistant", msg,
@@ -505,15 +760,34 @@ def handle_chat(sid, text, user=None):
                             "TASK_FORBIDDEN", elapsed)
             return {"ok": False, "answer": msg, "denied": True}
         preview = _preview_write(plugin, params)
-        p = GATE.put(sid, plugin, text, params, preview)
+        p = GATE.put(sid, plugin, text, params, preview,
+                     operator=(user or {}).get("id"))
         msg = ("这个操作会**修改数据库**，需要你确认后才会执行。\n\n"
                "- 操作：`%s`\n- 参数：`%s`\n" % (plugin, json.dumps(params, ensure_ascii=False)))
+        if plugin == "e2s":
+            msg = ("这个操作会**建表并覆盖同名表（DROP + CREATE）**，"
+                   "需要你确认后才会执行。\n\n"
+                   "- 库：`%s`\n- 路径：`%s`\n"
+                   "- 模式：`%s`\n"
+                   % (params.get("db"), params.get("path"),
+                      params.get("mode") or "import"))
+            tabs = (preview or {}).get("tables") or []
+            if tabs:
+                msg += "- 将导入：%s\n" % "、".join(
+                    "`%s`(%s 行)" % (t.get("name"), t.get("rows")) for t in tabs[:8])
+            bad = (preview or {}).get("skipped_rejected") or []
+            if bad:
+                msg += "- ⚠ 被拒绝的文件：%s\n" % "、".join(
+                    "%s(%s)" % (b.get("file"), b.get("reason")) for b in bad[:5])
         if preview and preview.get("would_affect") is not None:
             msg += "- 影响行数：**%s**\n" % preview.get("would_affect")
+        if preview and preview.get("preview_error"):
+            msg += "- ⚠ 预演未完成：%s\n" % preview["preview_error"]
         msg += "\n确认无误请点「确认执行」，或点「取消」。"
         STORE.add_message(sid, "assistant", msg,
                           {"pending_id": p["id"], "plugin": plugin,
                            "params": params, "preview": preview,
+                           "expires_in": gatemod.PENDING_TTL,
                            "needs_confirm": True})
         STORE.add_audit(sid, plugin, "require_confirm", params, True,
                         "待人工确认", elapsed)
@@ -523,6 +797,13 @@ def handle_chat(sid, text, user=None):
 
     # 4. 只读操作 → 直接返回
     answer = res.get("answer") or ""
+    # SQL 透出（排错用）：envelope 是精简版，sql 字段被压成 "<str>"；
+    # 必须从 raw_envelope 取真 SQL（与下方采集同一来源，见那份注释）。
+    raw = res.get("raw_envelope") or res.get("envelope") or {}
+    sql_out = (raw.get("data") or {}).get("sql") or ""
+    if not isinstance(sql_out, str) or sql_out.startswith("<"):
+        sql_out = ""  # 占位符/异常值不透出，避免前端展示 "<str>" 误导排错
+    sql_out = sql_out[:1000]
     STORE.add_message(sid, "assistant", answer,
                       {"plugin": plugin, "decision": decision,
                        "envelope": res.get("envelope"),
@@ -530,25 +811,33 @@ def handle_chat(sid, text, user=None):
                        "llm_hops": res.get("llm_hops"),
                        "direct_render": res.get("direct_render"),
                        "analysed": res.get("analysed"),
-                       "total_ms": elapsed})
+                       "total_ms": elapsed,
+                       "sql": sql_out,
+                       "sql_source": (raw.get("data") or {}).get("path") or "llm"})
     err_code = ""
     env = res.get("envelope") or {}
     if not env.get("ok", True):
         err_code = (env.get("error") or {}).get("code") or ""
-    STORE.add_audit(sid, plugin or "-", "read", params, True, answer[:200], elapsed)
+    audit_params = dict(params or {})
+    if sql_out:
+        audit_params["sql"] = sql_out
+    STORE.add_audit(sid, plugin or "-", "read", audit_params, True,
+                    answer[:200], elapsed)
     STORE.log_usage(user, sid, plugin, _intent_of(plugin, params, text), text,
                     bool(env.get("ok", True)), err_code, elapsed,
                     res.get("llm_hops") or 0,
                     (env.get("meta") or {}).get("prompt_chars") or 0)
 
     # 自动采集：成功的 nl2s 查询入知识库（verified=0，等人工确认或高频自动转正）
-    # 用 raw_envelope 而不是 envelope：后者是精简版，sql 字段被压成 "<str>"，
-    # 采集会被拒绝（之前的 bug：看起来"加了校验"，其实真 SQL 根本到不了）。
-    raw = res.get("raw_envelope") or res.get("envelope") or {}
     _harvest_if_good(plugin, params, text, raw, user, sid=sid)
 
-    return {"ok": True, "answer": answer, "plugin": plugin,
-            "decision": decision, "envelope": res.get("envelope")}
+    out = {"ok": True, "answer": answer, "plugin": plugin,
+           "decision": decision, "envelope": env,
+           "llm_hops": res.get("llm_hops") or 0}
+    if sql_out:
+        out["sql"] = sql_out
+        out["sql_source"] = (raw.get("data") or {}).get("path") or "llm"
+    return out
 
 
 # 采集失败原因（用于监控）。每个 return 分支都必须带一个原因，
@@ -615,6 +904,12 @@ def _harvest_if_good(plugin, params, question, env, user, sid=None):
     if not checked or checked.startswith("<"):
         return done("fail", "guard_failed", "guard 返回了占位符")
 
+    # 缓存准入：SQL 能跑 ≠ 口径对。销量题没有明细事实表、相对时间题没有
+    # 时间过滤，都不允许沉淀——否则下次命中会直接返回错数（实测踩过）。
+    ok_cache, why_cache = qcache.cache_eligible(question, checked)
+    if not ok_cache:
+        return done("skip", "semantic_suspect", why_cache)
+
     try:
         pid = CACHE.harvest(question, db, checked, plugin="nl2s", verified=False,
                             creator=(user or {}).get("id") or "",
@@ -650,7 +945,7 @@ def _looks_like_data_query(text):
     return any(m in t for m in DATA_QUERY_MARKERS)
 
 
-def _kb_candidates(days=30):
+def _kb_candidates(days=30, scope=None):
     """知识库候选：高频但还没沉淀进知识库的问题。
 
     这是"高频沉淀"真正落地的地方——不是让老板手动点按钮，
@@ -668,7 +963,8 @@ def _kb_candidates(days=30):
             if _looks_like_write(question):
                 continue
             # 已经能被现有模式（精确或模糊）命中的，不算候选
-            pat, _how = CACHE.lookup(question, None)
+            # scope 要带：否则会把别的角色已沉淀的问题也当"未沉淀"
+            pat, _how = CACHE.lookup(question, None, scope=scope)
             if pat:
                 continue
             if (q.get("n") or 0) < 2:
@@ -685,21 +981,37 @@ def _kb_candidates(days=30):
     return out[:20]
 
 
-def _find_sql_for_question(question):
-    """从 audit 里找这个问题最近一次成功生成的 SQL。"""
+def _find_sql_for_question(question, db=None):
+    """从沉淀/采集流水里找回这个问题最近一次成功生成的 SQL。
+
+    以前是翻 audit 表找 `params.question`，但 audit 里**根本没存 SQL**，
+    函数在命中时直接 `return None` —— 整个「一键沉淀」功能是死的
+    （审计 P1 #8）。现在改成从 query_pattern / harvest_log 关联取真 SQL。
+    """
     try:
-        rows = STORE.list_audit(200)
         norm = qcache.normalize(question)
-        for r in rows:
-            try:
-                p = json.loads(r.get("params") or "{}")
-            except Exception:  # noqa: BLE001
-                continue
-            if p.get("question") and qcache.normalize(p["question"]) == norm:
-                return None      # audit 里没存 SQL，只有 question
-        return None
+        if not norm:
+            return None
+        sql, _db = STORE.find_sql_for_question(norm, db)
+        return sql or None
     except Exception:  # noqa: BLE001
         return None
+
+
+def _owns_pending(p, user):
+    """待确认项是不是这个人的。
+
+    审计 C5：以前 do_confirm 只校验"角色能不能执行这个 task"，
+    但 `p["session_id"]` 来自队列，谁拿到 pid 谁就能确认别人的写操作。
+    有 pid 就等于有权限的模型是不能接受的——pid 只是随机串，不是授权。
+    """
+    role = (user or {}).get("role")
+    if role == "boss":
+        return True
+    owner = STORE.session_owner(p.get("session_id"))
+    if owner is None:
+        return False
+    return owner == (user or {}).get("id")
 
 
 def do_confirm(pid, sid=None, user=None):
@@ -713,13 +1025,18 @@ def do_confirm(pid, sid=None, user=None):
         return {"ok": False, "error": "待确认请求不存在或已过期"}
     task = (((p.get("params") or {}).get("params") or {}).get("task")
             or (p.get("params") or {}).get("task") or "")
-    if user is not None and not rbacmod.can_run_task((user or {}).get("role"), task):
+    if user is not None and p.get("plugin") == "dml" \
+            and not rbacmod.can_run_task((user or {}).get("role"), task):
         return {"ok": False, "denied": True,
                 "error": "你的角色（%s）不能执行写操作 `%s`"
                          % (rbacmod.ROLE_LABEL.get((user or {}).get("role"), "?"), task)}
+    if user is not None and not _owns_pending(p, user):
+        return {"ok": False, "denied": True,
+                "error": "这条待确认操作不属于你，无法代为确认"}
     p = GATE.pop(pid)
     if not p:
         return {"ok": False, "error": "待确认请求不存在或已过期"}
+    operator = (user or {}).get("id") or p.get("operator") or ""
     t0 = time.time()
     try:
         rec = orch._find_record(opaths.PLUGINS_ROOT, p["plugin"])
@@ -727,28 +1044,57 @@ def do_confirm(pid, sid=None, user=None):
             return {"ok": False, "error": "插件不可用"}
         params = dict(p["params"])
         params["dry_run"] = False          # 人工确认后才是真写
-        env, info = odispatch.run(rec, params, timeout_s=120,
+        env, info = odispatch.run(rec, params, timeout_s=180,
                                   plugins_root=opaths.PLUGINS_ROOT)
         ok = bool(env.get("ok"))
         if ok:
             d = env.get("data") or {}
-            answer = ("已执行 `%s`，影响 **%s** 行。\n\n```json\n%s\n```"
-                      % (p["plugin"], d.get("affected"),
-                         json.dumps({k: d.get(k) for k in ("task", "affected", "table")},
-                                    ensure_ascii=False, indent=2)))
+            if p["plugin"] == "e2s":
+                tabs = d.get("tables") or []
+                failed = d.get("failed_files") or []
+                answer = ("已导入 **%d** 张表、共 **%d** 行到 `%s`。"
+                          % (len(tabs), sum(int(t.get("rows") or 0) for t in tabs),
+                             d.get("db") or ""))
+                if failed:
+                    answer += ("\n\n⚠ **有 %d 个文件/表没有导入成功**，"
+                               "不是全部完成：\n%s"
+                               % (len(failed), "\n".join(
+                                   "- %s：%s" % (f.get("file") or f.get("table"),
+                                                 f.get("error"))
+                                   for f in failed[:8])))
+            elif p["plugin"] == "kb":
+                answer = ("已导入 **%d** 个文档、**%d** 个分块到知识库。"
+                          % (int(d.get("docs") or 0), int(d.get("chunks") or 0)))
+                if d.get("skipped"):
+                    answer += "\n\n跳过 **%d** 个重复文档（内容哈希相同）。" % int(
+                        d.get("skipped") or 0)
+                detail = d.get("detail") or []
+                if detail:
+                    answer += "\n\n" + "\n".join(
+                        "- %s（%d 块）" % (x.get("doc") or "未命名",
+                                          int(x.get("chunks") or 0))
+                        for x in detail[:8])
+            else:
+                answer = ("已执行 `%s`，影响 **%s** 行。%s\n\n```json\n%s\n```"
+                          % (p["plugin"], d.get("affected"),
+                             "（值与原值相同，未实际改动）" if d.get("unchanged") else "",
+                             json.dumps({k: d.get(k) for k in
+                                         ("task", "affected", "table", "unchanged")},
+                                        ensure_ascii=False, indent=2)))
         else:
             err = env.get("error") or {}
             answer = ("执行失败：`%s`\n\n%s\n\n提示：%s"
                       % (err.get("code"), err.get("message"), err.get("hint", "")))
         STORE.add_message(p["session_id"], "assistant", answer,
                           {"confirmed": True, "plugin": p["plugin"],
-                           "envelope": env, "dispatch": info})
+                           "operator": operator, "envelope": env, "dispatch": info})
         STORE.add_audit(p["session_id"], p["plugin"], "write_confirmed",
                         p["params"], ok,
                         json.dumps(env.get("data") or env.get("error"), ensure_ascii=False)[:500],
-                        int((time.time() - t0) * 1000))
+                        int((time.time() - t0) * 1000), operator=operator)
         err = "" if ok else ((env.get("error") or {}).get("code") or "")
-        STORE.log_usage(user or {"id": "u_confirm", "role": "ops", "dept": "写操作"},
+        STORE.log_usage(user or {"id": operator or "u_confirm", "role": "ops",
+                                 "dept": "写操作"},
                         p["session_id"], p["plugin"],
                         "write:" + str((p["params"].get("params") or {}).get("task") or ""),
                         p.get("question") or "", ok, err,
@@ -757,7 +1103,7 @@ def do_confirm(pid, sid=None, user=None):
     except Exception as e:  # noqa: BLE001
         STORE.add_audit(p["session_id"], p["plugin"], "write_confirmed",
                         p["params"], False, str(e)[:500],
-                        int((time.time() - t0) * 1000))
+                        int((time.time() - t0) * 1000), operator=operator)
         return {"ok": False, "error": str(e)}
 
 
@@ -767,9 +1113,13 @@ def do_cancel(pid, user=None):
         return {"ok": False, "error": "待确认请求不存在或已过期"}
     task = (((p.get("params") or {}).get("params") or {}).get("task")
             or (p.get("params") or {}).get("task") or "")
-    if user is not None and not rbacmod.can_run_task((user or {}).get("role"), task):
+    if user is not None and p.get("plugin") == "dml" \
+            and not rbacmod.can_run_task((user or {}).get("role"), task):
         return {"ok": False, "denied": True,
                 "error": "你的角色无权处理写操作 `%s`" % task}
+    if user is not None and not _owns_pending(p, user):
+        return {"ok": False, "denied": True,
+                "error": "这条待确认操作不属于你，无法代为取消"}
     p = GATE.pop(pid)
     if not p:
         return {"ok": False, "error": "待确认请求不存在或已过期"}
@@ -780,11 +1130,95 @@ def do_cancel(pid, user=None):
     return {"ok": True}
 
 
+# 演示快捷登录：角色→账号映射（与 store._seed_users 一致）。
+ROLE_USERS = {"boss": "u_boss", "analyst": "u_analyst",
+              "cs": "u_cs", "ops": "u_ops"}
+
+
+def demo_login_enabled():
+    """本机演示快捷登录开关（默认开，只对 loopback 生效）。
+
+    这是只绑 127.0.0.1 的单机演示平台；每次登录都要去 .env 翻口令、
+    记账号，体验很差。默认允许「点角色直接进」；部署到域名/反代时
+    设 PLATFORM_DEMO_LOGIN=0 关闭。
+    """
+    return (os.environ.get("PLATFORM_DEMO_LOGIN") or "1").strip().lower() not in (
+        "0", "false", "no", "off")
+
+
+def _is_loopback(addr):
+    a = (addr or "").strip()
+    return a in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "AgentPlatform/1.0"
+    protocol_version = "HTTP/1.1"      # 支持 keep-alive，少一次握手
 
     def log_message(self, fmt, *args):
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
+
+    def setup(self):
+        """给每个连接设读超时。
+
+        审计 P2：慢连接（只发一半 header/body）能长期占住一个线程。
+        超时后 socket 抛异常，直接断开，不进入业务逻辑。
+        """
+        BaseHTTPRequestHandler.setup(self)
+        try:
+            self.connection.settimeout(REQUEST_TIMEOUT_S)
+        except OSError:
+            pass
+
+    def _demo_login(self, body):
+        """POST /api/login/demo {role}：本机演示快捷登录（无口令）。"""
+        if not demo_login_enabled():
+            return self._send_json({"ok": False, "demo_disabled": True,
+                                    "error": "演示快捷登录已关闭（PLATFORM_DEMO_LOGIN=0）"}, 403)
+        if not _is_loopback(self.client_address[0]):
+            return self._send_json({"ok": False,
+                                    "error": "演示快捷登录仅限本机访问"}, 403)
+        role = (body.get("role") or "").strip().lower()
+        uid = (body.get("user_id") or "").strip() or ROLE_USERS.get(role) or ""
+        u2 = STORE.get_user(uid) if uid else None
+        if not u2:
+            return self._send_json({"ok": False, "error": "未知角色或账号"}, 400)
+        token = STORE.create_web_session(u2["id"])
+        STORE.add_audit(None, "-", "login_demo",
+                        {"user_id": u2["id"], "role": u2.get("role")}, True,
+                        "本机演示快捷登录", 0)
+        return self._send_json(
+            {"ok": True, "user": u2, "perm": rbacmod.view(u2.get("role")),
+             "demo": True},
+            headers=[("Set-Cookie", authmod.cookie_header(token))])
+
+    def _change_password(self, body, user):
+        """POST /api/password {new_password, confirm?}：登录后自助设口令。
+
+        登录态下不再强制要旧口令（演示平台会话本身是 HttpOnly）；
+        显式传了 old_password 就校验，避免被劫持的会话直接改密。
+        """
+        new = body.get("new_password") or body.get("password") or ""
+        confirm = body.get("confirm")
+        if confirm is not None and confirm != new:
+            return self._send_json({"ok": False, "error": "两次输入的口令不一致"}, 400)
+        ok, why = authmod.check_new_password(new)
+        if not ok:
+            return self._send_json({"ok": False, "error": why}, 400)
+        old = body.get("old_password") or ""
+        if old:
+            if not STORE.verify_login(user["id"], old):
+                return self._send_json({"ok": False, "error": "原口令不正确"}, 403)
+        try:
+            changed = STORE.set_password(user["id"], new)
+        except ValueError as e:
+            return self._send_json({"ok": False, "error": str(e)}, 400)
+        if not changed:
+            return self._send_json({"ok": False, "error": "账号不存在"}, 404)
+        STORE.add_audit(None, "-", "password_changed",
+                        {"user_id": user["id"]}, True, "用户自助修改口令", 0)
+        return self._send_json({"ok": True,
+                                "message": "口令已更新，下次登录用新口令"})
 
     def _send_json(self, obj, code=200, headers=None):
         body = json.dumps(obj, ensure_ascii=False, default=_json_serial).encode("utf-8")
@@ -797,22 +1231,96 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_text(self, text, content_type="text/plain; charset=utf-8",
+                   filename=None):
+        body = (text or "").encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        if filename:
+            self.send_header("Content-Disposition",
+                             'attachment; filename="%s"' % filename)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _redirect(self, location, headers=None):
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        for k, v in (headers or []):
+            self.send_header(k, v)
+        self.end_headers()
+
     def _send_html(self, html):
         body = html.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        # 前端改动后用户刷新即生效，避免浏览器拿旧页面
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
+    def _internal_error(self, where, exc):
+        """500 只回一个错误号，堆栈进服务日志。
+
+        审计 P2：以前把 traceback 回给前端，泄露绝对路径、SQL、配置线索。
+        排障时用 err_id 去日志里对，不影响定位。
+        """
+        eid = uuid.uuid4().hex[:8]
+        sys.stderr.write("[500] %s err_id=%s %s\n%s\n"
+                         % (where, eid, exc, traceback.format_exc()))
+        return self._send_json({"ok": False, "error": "服务内部错误",
+                                "err_id": eid}, 500)
+
     def _body(self):
-        n = int(self.headers.get("Content-Length") or 0)
+        """读 JSON 请求体，带大小上限。
+
+        以前 `Content-Length` 无上限，一个大 body 就能打满内存；
+        而且 `_body()` 在 try 之外，非法长度会抛到 handler 外面只留 stderr。
+        现在：类型/范围校验 + 上限 + 长度完整性校验，调用方统一转 400/413。
+        """
+        raw = self.headers.get("Content-Length") or "0"
+        try:
+            n = int(raw)
+        except (TypeError, ValueError):
+            raise ValueError("非法的 Content-Length")
+        if n < 0:
+            raise ValueError("非法的 Content-Length")
+        if n > MAX_BODY_BYTES:
+            raise OverflowError(n)
         if not n:
             return {}
+        data = self.rfile.read(n)
+        if data is None or len(data) != n:
+            raise ValueError("请求体不完整")
+        obj = json.loads(data.decode("utf-8"))
+        if not isinstance(obj, dict):
+            raise ValueError("请求体必须是 JSON 对象")
+        return obj
+
+    def _cross_site(self):
+        """POST/DELETE 的同源校验（CSRF 兜底）。
+
+        SameSite=Strict 已经挡住大多数跨站表单，但它对"同站子域"无效，
+        旧浏览器也可能不认。这里再看 Origin（没有就退到 Referer）：
+        带了且 host 不一致 -> 拒绝。
+        """
+        origin = self.headers.get("Origin") or ""
+        if not origin:
+            origin = self.headers.get("Referer") or ""
+            if not origin:
+                # curl / 脚本没有这两个头，交给会话校验兜底
+                return False
         try:
-            return json.loads(self.rfile.read(n).decode("utf-8"))
-        except Exception:
-            return {}
+            netloc = urlparse(origin).netloc
+        except Exception:  # noqa: BLE001
+            return False
+        if not netloc:
+            return False
+        host = (self.headers.get("Host") or "").split(":")[0]
+        return netloc.split(":")[0] != host
 
     # ---------------- 身份：只认服务端会话，不认请求体 ----------------
     def _current_user(self):
@@ -858,14 +1366,37 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/":
                 return self._send_html(_load_index())
+            if path == "/quick":
+                # 书签式快捷登录：/quick?role=boss 直接进（本机 + 演示开关）。
+                # 只是把“点角色”变成可收藏的链接，鉴权模型不变。
+                if not demo_login_enabled() or not _is_loopback(
+                        self.client_address[0]):
+                    return self._redirect("/?login=1")
+                role = (qs.get("role") or [""])[0].strip().lower()
+                uid = ROLE_USERS.get(role) or ""
+                u2 = STORE.get_user(uid) if uid else None
+                if not u2:
+                    return self._redirect("/?login=1")
+                token = STORE.create_web_session(u2["id"])
+                STORE.add_audit(None, "-", "login_demo",
+                                {"user_id": u2["id"], "role": u2.get("role")},
+                                True, "书签快捷登录", 0)
+                return self._redirect("/", headers=[
+                    ("Set-Cookie", authmod.cookie_header(token))])
             if path == "/api/health":
                 mans, probs = oreg.load(opaths.PLUGINS_ROOT)
+                # 熔断状态挂在这里：运维探活 + 前端可以据此显示"AI 降级中"横幅。
+                # 本接口不需要登录，也不含敏感信息（只有开关状态与倒计时）。
                 return self._send_json({"ok": True, "plugins": sorted(mans),
                                         "problems": probs,
-                                        "write_plugins": sorted(gatemod.WRITE_PLUGINS)})
-            # 登录页需要账号列表，只给展示字段；其余接口一律要求会话
+                                        "write_plugins": sorted(gatemod.WRITE_PLUGINS),
+                                        "llm": ollm.breaker_status()})
+            # 登录页需要账号列表，只给"选谁"的最小字段。
+            # 以前返回 id/name/dept/role，等于把组织架构给未登录访客（审计 P2）。
             if path == "/api/users":
-                return self._send_json({"users": STORE.list_users()})
+                return self._send_json({"users": [
+                    {"id": u.get("id"), "name": u.get("name")}
+                    for u in STORE.list_users()]})
             user = self._require_user()
             if not user:
                 return
@@ -875,6 +1406,22 @@ class Handler(BaseHTTPRequestHandler):
                 # boss 可看全部（审计视角），其他角色只看自己的
                 return self._send_json({"sessions": STORE.list_sessions(
                     user_id=None if user.get("role") == "boss" else user["id"])})
+            parts = [x for x in path.split("/") if x]
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "sessions" \
+                    and parts[3] in ("export", "traces"):
+                sid, kind = parts[2], parts[3]
+                if not self._can_access_session(sid, user):
+                    return self._send_json({"ok": False, "error": "无权访问该会话"}, 403)
+                if kind == "traces":
+                    return self._send_json({"session_id": sid,
+                                            "traces": STORE.list_turn_traces(sid)})
+                fmt = (qs.get("format") or ["md"])[0].lower()
+                if fmt == "jsonl":
+                    text, filename = transcript.export_jsonl(STORE, sid)
+                    return self._send_text(text, "application/x-ndjson; charset=utf-8",
+                                           filename)
+                text, filename = transcript.export_markdown(STORE, sid)
+                return self._send_text(text, "text/markdown; charset=utf-8", filename)
             if path.startswith("/api/sessions/"):
                 sid = path.rsplit("/", 1)[-1]
                 if not self._can_access_session(sid, user):
@@ -889,6 +1436,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"pending": GATE.list(sid)})
             if path == "/api/audit":
                 return self._send_json({"audit": STORE.list_audit()})
+            if path == "/api/dbs":
+                return self._send_json(_dbs_payload(user.get("role")))
             if path == "/api/role":
                 # 角色来自会话，不再接受 ?user= 指定
                 return self._send_json({"user": user,
@@ -918,41 +1467,71 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(STORE.cache_stats(days))
             if path == "/api/kb/lookup":
                 q = (qs.get("q") or [""])[0]
-                pat, how = CACHE.lookup(q, None)
+                # scope 必须带：不带就跨角色可见别人的沉淀（审计 P2）
+                pat, how = CACHE.lookup(q, None, scope=user.get("role"))
                 return self._send_json({"hit": bool(pat), "matched_by": how,
                                         "pattern": pat})
             if path == "/api/kb/candidates":
                 days = int((qs.get("days") or ["30"])[0])
-                return self._send_json({"items": _kb_candidates(days)})
+                return self._send_json({"items": _kb_candidates(
+                    days, scope=user.get("role"))})
             if path == "/api/kb/harvest":
                 days = int((qs.get("days") or ["7"])[0])
                 return self._send_json(STORE.harvest_stats(days))
             return self._send_json({"ok": False, "error": "not found"}, 404)
         except Exception as e:  # noqa: BLE001
-            return self._send_json({"ok": False, "error": str(e),
-                                    "trace": traceback.format_exc()[-800:]}, 500)
+            return self._internal_error("GET " + path, e)
 
     # ---------------- POST ----------------
     def do_POST(self):
         u = urlparse(self.path)
         path = u.path
-        body = self._body()
+        try:
+            body = self._body()
+        except OverflowError:
+            return self._send_json(
+                {"ok": False, "error": "请求体过大（上限 %d MB）"
+                 % (MAX_BODY_BYTES // 1024 // 1024)}, 413)
+        except Exception:  # noqa: BLE001  非法长度/非法 JSON 都是 400，不能抛到 handler 外
+            return self._send_json({"ok": False, "error": "请求体不合法"}, 400)
+        if self._cross_site():
+            return self._send_json({"ok": False, "error": "跨站请求被拒绝"}, 403)
         try:
             # ---- 公开路由：登录 / 登出 ----
             if path == "/api/login":
                 uid = (body.get("user_id") or body.get("user") or "").strip()
                 pwd = body.get("password") or ""
+                # 反爆破：同一账号 + 同一来源 IP 各自计数，任一被锁就拒
+                keys = ("u:" + uid, "ip:" + self.client_address[0])
+                blocked, wait = LOGIN.blocked(keys)
+                if blocked:
+                    STORE.add_audit(None, "-", "login_blocked", {"user_id": uid},
+                                    False, "限速中，剩余 %ds" % wait, 0)
+                    return self._send_json(
+                        {"ok": False, "error": "尝试过于频繁，请 %d 秒后再试" % wait,
+                         "retry_after": wait}, 429,
+                        headers=[("Retry-After", str(wait))])
                 u2 = STORE.verify_login(uid, pwd)
                 if not u2:
+                    locked = LOGIN.fail(keys)
                     STORE.add_audit(None, "-", "login_failed", {"user_id": uid},
                                     False, "账号或口令错误", 0)
+                    if locked:
+                        return self._send_json(
+                            {"ok": False,
+                             "error": "连续失败 %d 次，账号已锁定 %d 秒"
+                                      % (authmod.LOGIN_MAX_FAILS, authmod.LOGIN_LOCK_S)},
+                            429)
                     return self._send_json({"ok": False, "error": "账号或口令错误"}, 401)
+                LOGIN.reset(keys)
                 token = STORE.create_web_session(u2["id"])
                 STORE.add_audit(None, "-", "login", {"user_id": u2["id"]}, True,
                                 "角色 %s" % u2.get("role"), 0)
                 return self._send_json(
                     {"ok": True, "user": u2, "perm": rbacmod.view(u2.get("role"))},
                     headers=[("Set-Cookie", authmod.cookie_header(token))])
+            if path == "/api/login/demo":
+                return self._demo_login(body)
             if path == "/api/logout":
                 raw = self.headers.get("Cookie") or ""
                 for part in raw.split(";"):
@@ -965,6 +1544,8 @@ class Handler(BaseHTTPRequestHandler):
             user = self._require_user()
             if not user:
                 return
+            if path == "/api/password":
+                return self._change_password(body, user)
             if not self._allowed_page(user, path):
                 return self._send_json({"ok": False, "error": "当前角色无权执行该操作"}, 403)
 
@@ -981,26 +1562,62 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_json({"ok": False, "error": "无权访问该会话"}, 403)
                 if not sid:
                     sid = STORE.create_session(text[:20], user_id=user["id"])
-                out = handle_chat(sid, text, user=user)
+                t_req = time.time()
+                trace_id = "tr_" + uuid.uuid4().hex[:12]
+                history_hash = transcript.history_hash(
+                    STORE.list_messages(sid, limit=20))
+                try:
+                    out = handle_chat(sid, text, user=user,
+                                      picked_db=(body.get("db") or "").strip() or None)
+                except Exception as e:  # noqa: BLE001  记录失败轮次后再交给 500
+                    transcript.record_turn(
+                        STORE, sid, user, text,
+                        {"ok": False, "answer": "内部错误", "error": str(e)},
+                        trace_id=trace_id, history_hash_value=history_hash,
+                        elapsed_ms=int((time.time() - t_req) * 1000))
+                    raise
+                if not isinstance(out, dict):
+                    out = {"ok": False, "answer": "空响应", "error": "empty result"}
+                elapsed_ms = int((time.time() - t_req) * 1000)
+                out["trace_id"] = trace_id
+                transcript.record_turn(
+                    STORE, sid, user, text, out, trace_id=trace_id,
+                    history_hash_value=history_hash, elapsed_ms=elapsed_ms)
                 out["session_id"] = sid
                 return self._send_json(out)
             if path == "/api/kb/promote":
                 # 手动沉淀：从某个高频问题找到它的 SQL，写进知识库并置 verified
                 q = body.get("question") or ""
-                db = body.get("db") or "excel_import"
+                db = body.get("db") or ""
                 sql_text = body.get("sql") or ""
                 if not sql_text:
-                    # 没有现成 SQL：从最近一次成功的 usage 里找
-
-                    sql_text = _find_sql_for_question(q)
+                    sql_text = _find_sql_for_question(q, db or None)
                 if not sql_text:
                     return self._send_json(
-                        {"ok": False, "error": "找不到对应的 SQL，请先执行一次"}, 400)
+                        {"ok": False, "error": "找不到对应的 SQL，请先执行一次，"
+                                               "或把当前 SQL 一起传上来（body.sql）"}, 400)
+                db = db or DEFAULT_DB
+                if not rbacmod.can_use_db(user.get("role"), db):
+                    return self._send_json(
+                        {"ok": False, "error": "你的角色无权在该库沉淀查询"}, 403)
+                # 入库前必须过 guard：否则知识库可以被投毒，
+                # 而且 verified=1 的模式会展示给所有人（审计 P1 #9）。
+                try:
+                    from plugins.nl2s import api as nlapi
+                    sql_text, gerr = nlapi.guard(sql_text, 100, db=db,
+                                                 extra_dbs=nlapi.extra_dbs())
+                except Exception as e:  # noqa: BLE001
+                    return self._send_json(
+                        {"ok": False, "error": "SQL 校验失败：%s" % e}, 400)
+                if gerr:
+                    return self._send_json(
+                        {"ok": False, "error": "SQL 未通过安全校验：%s" % gerr}, 400)
                 pid = CACHE.harvest(q, db, sql_text, verified=True,
                                     creator=user.get("id") or "",
                                     data_version=qcache.data_version(opaths.CATALOG_DIR, db),
                                     scope=user.get("role") or "")
-                return self._send_json({"ok": True, "pattern_id": pid})
+                return self._send_json({"ok": True, "pattern_id": pid,
+                                        "sql": sql_text})
             if path == "/api/saved":
                 qid = STORE.add_saved_query(
                     body.get("title") or "未命名", body.get("db") or "",
@@ -1015,32 +1632,40 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(do_cancel(pid, user=user))
             return self._send_json({"ok": False, "error": "not found"}, 404)
         except Exception as e:  # noqa: BLE001
-            return self._send_json({"ok": False, "error": str(e),
-                                    "trace": traceback.format_exc()[-800:]}, 500)
+            return self._internal_error("POST " + path, e)
 
     # ---------------- DELETE ----------------
     def do_DELETE(self):
         u = urlparse(self.path)
+        if self._cross_site():
+            return self._send_json({"ok": False, "error": "跨站请求被拒绝"}, 403)
         user = self._require_user()
         if not user:
             return
-        if not self._allowed_page(user, u.path):
-            return self._send_json({"ok": False, "error": "当前角色无权执行该操作"}, 403)
-        if u.path.startswith("/api/kb/patterns/"):
-            pid = u.path.rsplit("/", 1)[-1]
-            STORE.delete_pattern(pid)
-            return self._send_json({"ok": True})
-        if u.path.startswith("/api/saved/"):
-            qid = u.path.rsplit("/", 1)[-1]
-            STORE.delete_saved_query(qid)
-            return self._send_json({"ok": True})
-        if u.path.startswith("/api/sessions/"):
-            sid = u.path.rsplit("/", 1)[-1]
-            if not self._can_access_session(sid, user):
-                return self._send_json({"ok": False, "error": "无权删除该会话"}, 403)
-            STORE.delete_session(sid)
-            return self._send_json({"ok": True})
-        return self._send_json({"ok": False, "error": "not found"}, 404)
+        try:
+            if not self._allowed_page(user, u.path):
+                return self._send_json({"ok": False, "error": "当前角色无权执行该操作"}, 403)
+            if u.path.startswith("/api/kb/patterns/"):
+                pid = u.path.rsplit("/", 1)[-1]
+                STORE.delete_pattern(pid)
+                return self._send_json({"ok": True})
+            if u.path.startswith("/api/saved/"):
+                qid = u.path.rsplit("/", 1)[-1]
+                STORE.delete_saved_query(qid)
+                return self._send_json({"ok": True})
+            if u.path.startswith("/api/sessions/"):
+                sid = u.path.rsplit("/", 1)[-1]
+                if not self._can_access_session(sid, user):
+                    return self._send_json({"ok": False, "error": "无权删除该会话"}, 403)
+                STORE.delete_session(sid)
+                try:
+                    transcript.delete_session_files(sid)
+                except Exception:  # noqa: BLE001
+                    pass
+                return self._send_json({"ok": True})
+            return self._send_json({"ok": False, "error": "not found"}, 404)
+        except Exception as e:  # noqa: BLE001
+            return self._internal_error("DELETE " + u.path, e)
 
 
 def _load_index():
@@ -1055,29 +1680,119 @@ def _load_index():
 INDEX_HTML = ""  # 启动时加载，改 html 不用重启逻辑
 
 
-def main():
+class BoundedHTTPServer(ThreadingHTTPServer):
+    """固定并发上限的 HTTP 服务。
+
+    ThreadingHTTPServer 默认"一个连接一个线程、不限数量"：
+    一个卡住的云端 LLM 调用就能把线程堆满（审计 P0 #3）。
+    这里用信号量卡住并发，满了直接 503，不排队、不起线程——
+    "快速失败"比"排队等 120 秒再超时"对用户更有用。
+    """
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, addr, handler, max_workers=MAX_WORKERS):
+        self._slots = threading.BoundedSemaphore(max_workers)
+        self.max_workers = max_workers
+        ThreadingHTTPServer.__init__(self, addr, handler)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            try:
+                body = b'{"ok":false,"error":"busy","retry_after":2}'
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\n"
+                    b"Content-Type: application/json; charset=utf-8\r\n"
+                    b"Retry-After: 2\r\n"
+                    b"Content-Length: " + str(len(body)).encode() + b"\r\n"
+                    b"Connection: close\r\n\r\n" + body)
+            except Exception:  # noqa: BLE001
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            ThreadingHTTPServer.process_request(self, request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            ThreadingHTTPServer.process_request_thread(self, request, client_address)
+        finally:
+            self._slots.release()
+
+
+def main(argv=None):
+    # Windows 控制台默认 cp1252/cp936，启动 banner 里的中文会直接
+    # UnicodeEncodeError 崩掉整个服务（实测踩过）。强制切成 UTF-8。
+    for _s in (sys.stdout, sys.stderr):
+        try:
+            _s.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:  # noqa: BLE001  老版本 Python / 非文本流
+            pass
+
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--reset-passwords" in argv:
+        try:
+            n = STORE.reset_passwords()
+            print("已重置 %d 个账号的口令为 PLATFORM_DEFAULT_PASSWORD" % n)
+        except Exception as e:  # noqa: BLE001
+            print("重置失败：%s" % e)
+            return 1
+        return 0
+
+    try:
+        transcript.prune_archives()
+    except Exception:  # noqa: BLE001  冷存档清理失败不阻断启动
+        pass
+    try:
+        n_stale = CACHE.audit_ineligible()
+        if n_stale:
+            print("  缓存审计: 失效 %d 条语义可疑模式（详见 stderr）" % n_stale)
+    except Exception:  # noqa: BLE001
+        pass
     port = int(os.environ.get("PLATFORM_PORT") or 8800)
-    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    srv.daemon_threads = True
+    srv = BoundedHTTPServer(("127.0.0.1", port), Handler)
     print("=" * 60)
     print("agent 调度平台")
     print("=" * 60)
     print("  地址: http://127.0.0.1:%d" % port)
     print("  插件: %s" % ", ".join(sorted(oreg.load(opaths.PLUGINS_ROOT)[0])))
     print("  写操作需人工确认: %s" % ", ".join(sorted(gatemod.WRITE_PLUGINS)))
+    print("  分发模式: %s（PLATFORM_INPROC=%s）"
+          % ("进程内" if INPROC else "子进程隔离", "1" if INPROC else "0"))
+    print("  并发上限: %d 线程 / 请求 %ds 超时 / body ≤ %dMB"
+          % (MAX_WORKERS, REQUEST_TIMEOUT_S, MAX_BODY_BYTES // 1024 // 1024))
     print("  数据: %s" % os.path.join(DATA_DIR, "platform.db"))
     st = STORE.harvest_stats(1)
     print("  采集健康: 成功率 %.1f%%（近 24h 失败 %d 次）"
           % (st["success_rate"], st["fail"]))
     if st["fail"] > 0:
         print("  ⚠ 有采集失败，去 /api/kb/harvest 或「采集监控」页排查")
+    print("  改口令: 在 .env 配 PLATFORM_DEFAULT_PASSWORD，再执行 "
+          "`python -m platform_app.server --reset-passwords`")
+    try:
+        if authmod.default_password() and not STORE.configured_password_matches():
+            print("  ⚠ 配置口令与数据库不一致：当前 4 个账号都会登录失败。\n"
+                  "    执行 `python -m platform_app.server --reset-passwords` 同步。")
+    except Exception:  # noqa: BLE001  启动检查不能阻断服务
+        pass
     print("  按 Ctrl+C 停止")
     print()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         print("\n已停止")
+    finally:
+        try:
+            srv.server_close()
+        except Exception:  # noqa: BLE001
+            pass
+        STORE.close()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

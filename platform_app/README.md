@@ -15,18 +15,23 @@ cd E:\dify实战\agent-plugins
 
 ## 登录
 
+两种方式：**快捷进入**（本机默认开启，点老板/分析/客服/运营直接进）和
+**口令登录**。登录后点侧栏 🔑 可自助设置口令（≥6 位，不要求大小写/符号）。
+对外部署时设 `PLATFORM_DEMO_LOGIN=0` 关闭快捷登录。
+
 页面会先要求登录。身份由**服务端会话**决定，请求体里的 `user_id` 一律忽略。
 
 | 账号 | 角色 | 能做什么 |
 |---|---|---|
 | `u_boss` | 老板 | 全部插件 + 全部页面 |
-| `u_analyst` | 数据分析 | 只能查数（nl2s） |
-| `u_cs` | 客服 | 只能查数（nl2s） |
-| `u_ops` | 运营 | 查数 + 三个写模板 |
+| `u_analyst` | 数据分析 | 查数 + 制度文档（nl2s / kb） |
+| `u_cs` | 客服 | 查数 + 制度问答（nl2s / kb） |
+| `u_ops` | 运营 | 查数 + 三个写模板 + 制度文档（nl2s / dml / kb） |
 
-演示口令默认 `demo1234`。**部署前必须改**：在首次建库前设置环境变量
-`PLATFORM_DEFAULT_PASSWORD`，口令以 PBKDF2-SHA256 哈希入库，不存明文。
-已有库要改口令，直接改 `users.password_hash` 或删库重建。
+口令来源按优先级：环境变量 `PLATFORM_DEFAULT_PASSWORD` → `.env` → 首次建库随机生成并落盘。
+口令以 PBKDF2-SHA256 哈希入库，不存明文，也没有公开默认值。
+已有库要改口令：改配置后执行 `python -m platform_app.server --reset-passwords`；
+启动时会自检「配置口令能否登录 boss」，不一致会打印明确告警。
 
 > 这是把「无鉴权」补成「有鉴权」，不是最终形态。接企业 SSO（OIDC / 企业微信）
 > 时替换 `platform_app/auth.py` 的登录入口即可，会话与权限模型不用动。
@@ -71,6 +76,11 @@ cd E:\dify实战\agent-plugins
 | POST | `/api/confirm/<pid>` | 确认执行 |
 | POST | `/api/cancel/<pid>` | 取消 |
 | GET | `/api/audit` | 审计流水 |
+| GET | `/api/sessions/<id>/traces` | 会话轮次轨迹 |
+| GET | `/api/sessions/<id>/export?format=md\|jsonl` | 导出会话记录 |
+| POST | `/api/login/demo` | 本机快捷登录：`{role}` 直接进（仅 127.0.0.1） |
+| GET | `/quick?role=boss` | 书签式快捷登录，可直接收藏 |
+| POST | `/api/password` | 登录后自助设口令：`{new_password, confirm}`，≥6 位 |
 
 ## 实测链路（本机）
 

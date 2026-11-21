@@ -1,0 +1,36 @@
+{
+  "name": "kb",
+  "version": "1.0.0",
+  "summary": "企业知识库：导入 md/txt/csv 文档，检索问答带引用溯源（纯本地 Ollama 向量，文档不出内网）",
+  "when_to_use": "用户问制度/流程/说明文档类知识（「报销流程是什么」）时用 search；用户要把**文档导入知识库**（「把 xx.md 导入知识库」）时用 ingest——注意这与 e2s 的「导入 Excel 建表」是两回事",
+  "when_not_to_use": "查业务数据（订单/销售额）用 nl2s；改业务数据用 dml；导入 Excel 建表灌数用 e2s",
+  "params": {
+    "mode": {
+      "type": "string",
+      "required": false,
+      "default": "search",
+      "desc": "search 检索（默认）/ ingest 导入文档 / status 统计。导入文档必须用 ingest（不是 import）；只允许这三个值"
+    },
+    "question": {
+      "type": "string",
+      "required": false,
+      "desc": "mode=search 时必填：用户原话原样传入，不要改写"
+    },
+    "path": {
+      "type": "string",
+      "required": false,
+      "desc": "mode=ingest 时必填：md/txt/csv 文件或目录，必须在 data/uploads 下（用户没给路径就问他要）"
+    },
+    "title": {
+      "type": "string",
+      "required": false,
+      "desc": "mode=ingest 可选：文档标题，缺省用文件名"
+    },
+    "top_k": {
+      "type": "integer",
+      "required": false,
+      "default": 4,
+      "desc": "mode=search：返回的父段落数量"
+    }
+  }
+}

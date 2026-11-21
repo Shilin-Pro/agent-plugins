@@ -5,6 +5,13 @@
 禁 INTO OUTFILE / INTO DUMPFILE / LOAD_FILE / LOAD DATA / SLEEP / BENCHMARK
 以及一切写操作/DDL/系统库关键字；自动补 LIMIT（缺省 max_rows，上限 max_rows）。
 返回 (sql, 错误码 or None)。错误码取自 contract 错误码总表：SQL_UNSAFE。
+
+为什么还要库/表白名单（审计 P1 #4）
+----------------------------------
+纯黑名单挡得住 DROP，挡不住 `SELECT * FROM other_db.salary`——那是**合法的读**，
+只是读错了库。实测这条能直接通过（只被补了个 LIMIT）。
+所以 `FROM/JOIN` 解析出的库必须在 allowed_dbs 里；给了 allowed_tables 时
+未限定库名的表也必须在白名单里。
 """
 import re
 
@@ -47,6 +54,103 @@ _LIMIT_RE = re.compile(
     r"\bLIMIT\s+(\d+)(?:\s*,\s*(\d+)|\s+OFFSET\s+(\d+))?\s*$", re.I)
 _LIMIT_SUB_RE = re.compile(
     r"\bLIMIT\s+\d+(?:\s*,\s*\d+|\s+OFFSET\s+\d+)?\s*$", re.I)
+
+# FROM/JOIN 后面可能是 `db`.`table` / db.table / table
+_IDENT = r"(?:`([^`]+)`|([A-Za-z0-9_$\u4e00-\u9fff]+))"
+_TBL_RE = re.compile(r"\b(?:FROM|JOIN)\s+" + _IDENT + r"(?:\s*\.\s*" + _IDENT + r")?",
+                     re.I)
+_CTE_RE = re.compile(
+    r"(?:\bWITH\s+(?:RECURSIVE\s+)?|,)\s*`?([A-Za-z0-9_$]+)`?\s+AS\s*\(", re.I)
+
+
+
+def _split_trailing_comment(sql):
+    """去掉**末尾**的行注释/块注释。
+
+    为什么：`SELECT ... -- 说明` 追加 LIMIT 后会落在注释里，等于没加；
+    MySQL 仍按全量跑（审计 P2 #23）。只删尾部注释，中间的注释保留。
+    """
+    i, n = 0, len(sql)
+    while i < n:
+        c = sql[i]
+        if c in ("'", '"'):
+            q = c
+            i += 1
+            while i < n:
+                if sql[i] == "\\":
+                    i += 2
+                    continue
+                if sql[i] == q:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if c == "`":
+            j = sql.find("`", i + 1)
+            i = n if j < 0 else j + 1
+            continue
+        if c == "-" and sql[i:i + 2] == "--":
+            j = sql.find("\n", i)
+            if j < 0:
+                return sql[:i].rstrip()
+            i = j + 1
+            continue
+        if c == "#":
+            j = sql.find("\n", i)
+            if j < 0:
+                return sql[:i].rstrip()
+            i = j + 1
+            continue
+        if c == "/" and sql[i:i + 2] == "/*":
+            j = sql.find("*/", i + 2)
+            if j < 0:
+                return sql[:i].rstrip()
+            i = j + 2
+            continue
+        i += 1
+    return sql
+
+
+def table_refs(sql):
+    """从 FROM/JOIN 解析出 [(db or None, table), …]，已排除 CTE 名。"""
+    ctes = {m.group(1).lower() for m in _CTE_RE.finditer(sql or "")}
+    out = []
+    for m in _TBL_RE.finditer(sql or ""):
+        a = m.group(1) or m.group(2)
+        b = m.group(3) or m.group(4)
+        if not a:
+            continue
+        db = a if b else None
+        tbl = b if b else a
+        if tbl and tbl.lower() in ctes:
+            continue
+        if tbl and tbl.upper() in ("SELECT", "WHERE", "GROUP", "ORDER", "LIMIT"):
+            continue
+        out.append((db, tbl))
+    return out
+
+
+def check_scope(sql, allowed_dbs=None, allowed_tables=None):
+    """库/表白名单。返回错误说明 or None。
+
+    规则：
+      - 写了库名的（db.table）：db 必须在 allowed_dbs 里；
+      - 没写库名的：用连接默认库，只受 allowed_tables 约束；
+      - allowed_* 为 None 表示不限（保留给自测与历史调用）。
+    """
+    refs = table_refs(sql)
+    dbs = None
+    if allowed_dbs is not None:
+        dbs = {str(x).strip().lower() for x in allowed_dbs if str(x).strip()}
+    tabs = None
+    if allowed_tables is not None:
+        tabs = {str(x).strip().lower() for x in allowed_tables if str(x).strip()}
+    for db, tbl in refs:
+        if db and dbs is not None and db.lower() not in dbs:
+            return "SQL 访问了未授权的库：%s" % db
+        if not db and tabs is not None and tbl.lower() not in tabs:
+            return "SQL 访问了未授权的表：%s" % tbl
+    return None
 
 
 def strip_fences(text):
@@ -120,7 +224,8 @@ def _head_word(text):
     return m.group(0).upper() if m else ""
 
 
-def guard_sql(sql, max_rows=DEFAULT_MAX_ROWS):
+def guard_sql(sql, max_rows=DEFAULT_MAX_ROWS, allowed_dbs=None,
+              allowed_tables=None):
     """校验并归一化 SQL。返回 (sql, error_code or None)。"""
     try:
         max_rows = int(max_rows)
@@ -155,7 +260,18 @@ def guard_sql(sql, max_rows=DEFAULT_MAX_ROWS):
         if re.search(pat, bare):
             return s, "SQL_UNSAFE"
 
+    # 3.5) 库/表白名单。用保留反引号的 ident 版本，注释已被剥掉，藏不进 FROM。
+    scope_err = check_scope(probe, allowed_dbs=allowed_dbs,
+                            allowed_tables=allowed_tables)
+    if scope_err:
+        return s, "SQL_UNSAFE"
+
     # 4) 补 / 收紧 LIMIT
+    #    先把末尾注释去掉，否则补的 LIMIT 会落进注释里，MySQL 仍按全量跑。
+    trimmed = _split_trailing_comment(core)
+    if trimmed != core:
+        core = trimmed
+        probe = _scan(core, "ident")
     m = _LIMIT_RE.search(probe.rstrip())
     if m:
         if m.group(2) is not None:      # LIMIT offset, count —— 行数是第 2 个数

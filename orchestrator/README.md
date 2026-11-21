@@ -121,7 +121,7 @@ tools build        0ms   158 token / 预算 300
 | `json` | 降级 JSON 决策 |
 | `none` | 未调插件，直接答 |
 
-**本机实测：DeepSeek-V3 原生 function calling 可用**，未触发降级。
+**本机实测：DeepSeek-V4.1-Flash 原生 function calling 可用**，未触发降级。
 
 ## 约束
 

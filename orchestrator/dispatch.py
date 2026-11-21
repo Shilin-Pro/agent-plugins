@@ -11,11 +11,21 @@
   - 插件依赖自己的 sys.path / 环境，不污染 orchestrator；
   - 天然就是契约里 CLI 那一条路，测的和跑的是同一条代码路径。
 代价：每次多 ~0.1~0.3s 解释器启动，已单独记进时序表（proc_ms）。
+
+进程内模式（inproc=True）的边界
+--------------------------------
+省掉解释器启动，但 Python 没法安全杀线程，所以：
+  - 调用放到**独立线程**里跑，`join(timeout)` 超时就返回 TIMEOUT 信封，
+    HTTP 线程立刻释放（审计 P0 #3：以前只把 timeout 透传给插件，
+    插件卡住 = HTTP 线程永久占用）；
+  - 并发数用信号量卡死（默认 8）。跑飞的线程会一直占着配额，
+    宁可后续请求快速拿到 BUSY，也不让线程无限膨胀。
 """
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
 
 try:
@@ -25,6 +35,14 @@ except ImportError:  # 允许直接跑
 
 
 DEFAULT_TIMEOUT = 120
+
+# 进程内并发的上限。跑飞的插件线程不会释放配额，这是刻意的：
+# 让"卡住"表现为快速 BUSY，而不是把整机线程堆满。
+try:
+    INPROC_MAX = max(1, int(os.environ.get("ORCH_INPROC_WORKERS") or 8))
+except (TypeError, ValueError):
+    INPROC_MAX = 8
+_INPROC_SEM = threading.BoundedSemaphore(INPROC_MAX)
 
 
 def python_exe():
@@ -103,9 +121,12 @@ def _cwd_for(pkg_root):
 def _run_inproc(record, params, timeout_s, dry_run=False, plugins_root=None):
     """进程内直接调 plugin.run，省掉子进程启动与重复 import。
 
-    代价：插件把自己搞崩会连带主进程。所以只对自家可信插件用，
-    第三方/实验插件仍走子进程（isolation）。超时也靠插件自身 deadline，
-    这里不做强制中断（Python 没法安全杀线程）。
+    和子进程模式对齐三件事：
+      1. 超时：调用放独立线程，`join(timeout_s)` 后仍存活就返回 TIMEOUT；
+      2. 隔离：插件异常只变成 INTERNAL 信封，不外抛；
+      3. 背压：并发上限 ORCH_INPROC_WORKERS（默认 8），超了立刻 BUSY。
+    仍做不到的：强制杀死已经卡住的线程（Python 没有安全的线程中止），
+    所以插件里必须自己看 `ctx["deadline"]` 做检查点。
     """
     import importlib
     name = getattr(record, "name", None) or getattr(record, "dir_name", "?")
@@ -135,10 +156,6 @@ def _run_inproc(record, params, timeout_s, dry_run=False, plugins_root=None):
         if not callable(fn):
             return _synthetic("INTERNAL", "插件 %s 没有可调用的 run()" % name,
                               "检查 plugin.py 是否导出 run", name, 0), info
-        ctx = {"data_dir": paths.DATA_DIR, "catalog_dir": paths.CATALOG_DIR,
-               "timeout_s": timeout_s, "dry_run": dry_run,
-               "trace": lambda msg: sys.stderr.write("[%s] %s\n" % (name, msg))}
-        env = fn(params or {}, ctx)
     except Exception as e:  # noqa: BLE001  分发层永不把异常抛给上层
         ms = int((time.time() - t0) * 1000)
         info.update(elapsed_ms=ms, source="inproc_error")
@@ -146,7 +163,52 @@ def _run_inproc(record, params, timeout_s, dry_run=False, plugins_root=None):
                           "看 stderr 定位插件内部异常；必要时切回子进程模式",
                           name, ms), info
 
+    budget = max(1, int(timeout_s or DEFAULT_TIMEOUT))
+    if not _INPROC_SEM.acquire(blocking=False):
+        info.update(source="busy")
+        return _synthetic(
+            "BUSY", "进程内插件并发已满（上限 %d），请稍后重试" % INPROC_MAX,
+            "调大 ORCH_INPROC_WORKERS，或把平台切回子进程模式（PLATFORM_INPROC=0）",
+            name, int((time.time() - t0) * 1000)), info
+
+    ctx = {"data_dir": paths.DATA_DIR, "catalog_dir": paths.CATALOG_DIR,
+           "timeout_s": budget, "dry_run": dry_run,
+           # 插件自报 deadline：插件内部做长循环时必须检查它
+           "deadline": time.time() + budget,
+           "trace": lambda msg: sys.stderr.write("[%s] %s\n" % (name, msg))}
+    holder = {}
+
+    def _worker():
+        try:
+            holder["env"] = fn(params or {}, ctx)
+        except SystemExit as e:            # base 里的 die() 会 sys.exit
+            holder["err"] = "插件触发 SystemExit(%s)" % e
+        except BaseException as e:         # noqa: BLE001  含 KeyboardInterrupt 之外的一切
+            holder["err"] = "%s: %s" % (type(e).__name__, e)
+        finally:
+            _INPROC_SEM.release()
+
+    th = threading.Thread(target=_worker, name="inproc-%s" % name, daemon=True)
+    th.start()
+    th.join(budget)
+
     ms = int((time.time() - t0) * 1000)
+    if th.is_alive():
+        # 注意：这里的线程仍在跑、仍占着信号量配额，直到它自己结束。
+        info.update(elapsed_ms=ms, source="timeout")
+        return _synthetic(
+            "TIMEOUT", "插件 %s 超过 %ss 未返回（进程内模式已放弃等待）" % (name, budget),
+            "缩小问题范围后重试；反复超时说明该插件不适合进程内模式，"
+            "用 PLATFORM_INPROC=0 切回子进程隔离",
+            name, ms), info
+
+    if "err" in holder:
+        info.update(elapsed_ms=ms, source="inproc_error")
+        return _synthetic("INTERNAL", str(holder["err"]),
+                          "看 stderr 定位插件内部异常；必要时切回子进程模式",
+                          name, ms), info
+
+    env = holder.get("env")
     info["elapsed_ms"] = ms
     if not isinstance(env, dict) or "ok" not in env:
         return _synthetic("INTERNAL", "插件 %s 返回的不是合法信封" % name,
@@ -156,6 +218,7 @@ def _run_inproc(record, params, timeout_s, dry_run=False, plugins_root=None):
         meta = env["meta"] = {}
     meta.setdefault("plugin", name)
     meta["orchestrator_proc_ms"] = ms
+    meta["orchestrator_inproc"] = True
     return env, info
 
 

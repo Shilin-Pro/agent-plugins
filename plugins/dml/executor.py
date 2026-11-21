@@ -17,6 +17,7 @@
 import json
 import os
 import re
+import sys
 import time
 
 from sqlalchemy import text
@@ -145,14 +146,32 @@ def _auto_params(spec, clean, note=""):
 
 
 def preview(db, task, spec, params, engine):
+    """预演：只统计会影响多少行。
+
+    COUNT(*) 在无索引时是全表扫，预演可能几十秒，而它在 /api/chat 的同步路径里。
+    加 MAX_EXECUTION_TIME 让数据库侧自己断掉，并把"预演失败"和"预演为 0 行"
+    区分开——以前预演失败会直接冒成 INTERNAL，用户连确认卡片都看不到。
+    """
     sql = _render(spec["sql"], db)
     where = re.split(r"\bWHERE\b", sql, flags=re.I)[-1]
     tname = _table_of(sql)
-    cnt = "SELECT COUNT(*) FROM `%s`.`%s` WHERE %s" % (db, tname, where)
-    with engine.connect() as c:
-        n = c.execute(text(cnt), params).scalar()
-    return {"task": task, "would_affect": int(n or 0), "table": tname,
-            "params": params, "sql": sql}
+    cnt = ("SELECT /*+ MAX_EXECUTION_TIME(%d) */ COUNT(*) FROM `%s`.`%s` WHERE %s"
+           % (_preview_timeout_ms(), db, tname, where))
+    out = {"task": task, "would_affect": None, "table": tname,
+           "params": params, "sql": sql}
+    try:
+        with engine.connect() as c:
+            out["would_affect"] = int(c.execute(text(cnt), params).scalar() or 0)
+    except Exception as e:  # noqa: BLE001
+        out["preview_error"] = "%s: %s" % (type(e).__name__, str(e)[:180])
+    return out
+
+
+def _preview_timeout_ms():
+    try:
+        return max(500, int(os.environ.get("DML_PREVIEW_TIMEOUT_MS") or 3000))
+    except (TypeError, ValueError):
+        return 3000
 
 
 def _ensure_audit(engine, db, atable):
@@ -164,6 +183,27 @@ def _ensure_audit(engine, db, atable):
             " tbl VARCHAR(128), params TEXT, affected INT, ok TINYINT,"
             " message VARCHAR(255), created_at DATETIME DEFAULT CURRENT_TIMESTAMP"
             ") ENGINE=InnoDB" % (db, atable)))
+
+
+def _split_where(where):
+    """把 WHERE 拆成 (业务条件, 乐观锁条件)。
+
+    乐观锁条件指 `:expect_*` 绑定的那几段。用途：affected=0 时分别判断
+    "行不存在" / "被并发改过" / "值本来就没变"。
+    """
+    base, exp = [], []
+    for part in re.split(r"\bAND\b", where or "", flags=re.I):
+        p = part.strip()
+        if not p:
+            continue
+        (exp if re.search(r":expect_\w+", p) else base).append(p)
+    return " AND ".join(base), " AND ".join(exp)
+
+
+def _count(engine, db, tname, where, params):
+    sql = "SELECT COUNT(*) FROM `%s`.`%s` WHERE %s" % (db, tname, where)
+    with engine.connect() as c:
+        return int(c.execute(text(sql), params).scalar() or 0)
 
 
 def execute(db, task, spec, params, engine, dry_run=True, note="", actor=""):
@@ -180,8 +220,20 @@ def execute(db, task, spec, params, engine, dry_run=True, note="", actor=""):
     g = spec.get("guard") or {}
     expect = g.get("expect_affected") or [1]
     atable = (spec.get("audit") or {}).get("table", "_dml_audit")
-    _ensure_audit(engine, db, atable)
     tname = _table_of(sql)
+    where = re.split(r"\bWHERE\b", sql, flags=re.I)[-1]
+
+    # 审计表建不出来不能阻断业务写：
+    # 最小权限账号（只给 UPDATE）会让 CREATE TABLE 失败，以前这会让**所有写操作**
+    # 在业务写入前就报 INTERNAL（审计 P1 #14）。
+    # 降级为"平台层审计"——confirm 时平台一定会写 audit 表，痕迹不会丢。
+    audit_degraded = False
+    try:
+        _ensure_audit(engine, db, atable)
+    except Exception as e:  # noqa: BLE001
+        audit_degraded = True
+        sys.stderr.write("[dml] 审计表不可用（%s: %s），本次写操作继续，"
+                         "审计改由平台层记录\n" % (type(e).__name__, str(e)[:160]))
 
     t0 = time.time()
     # 第一段：只做业务写入。
@@ -197,9 +249,37 @@ def execute(db, task, spec, params, engine, dry_run=True, note="", actor=""):
             # 块内主动回滚：c.rollback() 后正常退出 with，不走异常路径
             c.rollback()
 
+    # affected=0 有三种完全不同的原因，不能一律报"乐观锁拦截"：
+    #   行不存在 / 被并发改过 / 值本来就没变（幂等重复确认）
+    unchanged = False
+    diag = None
+    if not ok and n == 0:
+        base_where, _exp = _split_where(where)
+        try:
+            exists = _count(engine, db, tname, base_where, clean) if base_where else None
+            if exists == 0:
+                diag = "not_found"
+            elif exists:
+                matched = _count(engine, db, tname, where, clean)
+                if matched > 0:
+                    # 匹配到了行，但 UPDATE 行数 0 => 各字段已经是目标值
+                    diag = "unchanged"
+                    ok = True
+                    unchanged = True
+                else:
+                    diag = "locked"
+        except Exception as e:  # noqa: BLE001  诊断失败不影响主判定
+            diag = "unknown"
+            sys.stderr.write("[dml] affected=0 诊断失败：%s\n" % e)
+
     # 第二段：审计单独提交（失败也要留下痕迹）
-    mismatch = None if ok else n
     msg = "ok" if ok else ("affected=%d != expect=%s，已回滚" % (n, expect))
+    if unchanged:
+        msg = "affected=0，目标值与原值相同（幂等，未改动）"
+    if diag == "not_found":
+        msg = "affected=0，按业务键找不到记录"
+    if audit_degraded:
+        msg += " [audit_degraded]"
     if actor:
         msg += " actor=%s" % actor
     try:
@@ -211,15 +291,14 @@ def execute(db, task, spec, params, engine, dry_run=True, note="", actor=""):
                  "ps": json.dumps(clean, ensure_ascii=False),
                  "af": n, "ok": 1 if ok else 0, "msg": msg})
     except Exception:  # noqa: BLE001  审计失败不能掩盖业务结果
-        pass
+        audit_degraded = True
 
     if not ok:
-        raise DmlError(
-            "AFFECTED_MISMATCH",
-            "预期影响 %s 行，实际 %d 行，已回滚" % (expect, n),
-            "记录可能不存在，或当前状态已被并发修改（乐观锁生效）")
-
-    if not ok:
+        if diag == "not_found":
+            raise DmlError(
+                "AFFECTED_MISMATCH",
+                "按业务键找不到记录（affected=0），已回滚",
+                "确认主键/单号是否正确；或用 nl2s 先查一下这条记录是否存在")
         raise DmlError(
             "AFFECTED_MISMATCH",
             "预期影响 %s 行，实际 %d 行，已回滚" % (expect, n),
@@ -227,4 +306,6 @@ def execute(db, task, spec, params, engine, dry_run=True, note="", actor=""):
 
     return {"task": task, "affected": n, "table": tname,
             "elapsed_ms": int((time.time() - t0) * 1000),
-            "dry_run": False, "sql": sql, "params": clean}
+            "dry_run": False, "sql": sql, "params": clean,
+            "unchanged": unchanged, "audit_degraded": audit_degraded,
+            "diagnosis": diag or ""}

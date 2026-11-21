@@ -9,14 +9,18 @@ hop2  summarize()    : 只喂插件的 data（结果行），产出人话总结
 中间没有任何第三次 LLM 调用。
 """
 import json
+import os
 import re
+import time
 
 try:
     from . import llm, tokens, paths
+    from . import pii
 except ImportError:  # 允许直接跑
     import llm  # type: ignore
     import tokens  # type: ignore
     import paths  # type: ignore
+    import pii  # type: ignore
 
 
 LLMError = llm.LLMError      # 绑定异常类：测试里 router.llm 会被替换，异常类不能跟着丢
@@ -24,11 +28,24 @@ LLMError = llm.LLMError      # 绑定异常类：测试里 router.llm 会被替�
 TOOL_TOKEN_BUDGET = 300      # 契约：tools 定义总 token < 300
 # 总结阶段从 data 里剥掉的键：这些不是"结果行"，带上只会污染总结/多烧 token
 SUMMARY_STRIP_KEYS = ("sql", "generated_sql", "rewritten_sql", "query", "code",
-                      "python", "history", "trace", "debug", "raw", "prompt")
+                      "python", "history", "trace", "debug", "raw", "prompt",
+                      # nl2s 诊断字段：喂给总结模型会被原样复述进回答正文
+                      # （2026-11-19 用户截图实证：正文出现 rows/prompt_chars/gen_ms 全家桶）
+                      "table_used", "join_hints", "columns", "row_count",
+                      "repairs", "empty_repair", "prompt_chars", "select_ms",
+                      "gen_ms", "fk_added", "adapted_rule", "faq_layer",
+                      "faq_terms", "top_k")
 SUMMARY_ROW_LIMIT = 50       # 总结阶段最多带多少行结果
 SUMMARY_CHAR_LIMIT = 6000    # 结果 JSON 超过这个长度就截断行
 
-_NATIVE_TOOLS = {"supported": None}   # None=未探测；False=已确认不支持，直接走 JSON 降级
+# 原生 function calling 支持状态。
+# 为什么要有 TTL：以前一次 400 就写死 False，进程不重启就永远走 JSON 降级
+# （审计 P1 #12）。现在 10 分钟后自动重试原生，真的不支持再关。
+try:
+    NATIVE_TOOLS_TTL = max(60, int(os.environ.get("ORCH_NATIVE_TOOLS_TTL") or 600))
+except (TypeError, ValueError):
+    NATIVE_TOOLS_TTL = 600
+_NATIVE_TOOLS = {"supported": None, "failed_at": 0.0}   # None=未探测/待重试
 
 
 # ---------------------------------------------------------------- tools 生成
@@ -170,7 +187,9 @@ def decision_messages(query, manifests, tools, history=None):
         if opts:
             lines.append("  可选值：%s" % _one_line("、".join(map(str, opts)), 200))
     lines.append("")
-    lines.append("工作目录（相对路径按此解析）：%s" % paths.PROJECT_ROOT)
+    # 不再把本机绝对路径写进 prompt：云端模型不需要，也不该知道
+    # 服务器目录结构（审计 P2）。需要路径时只能由用户明确给出。
+    lines.append("说明：用户没给文件路径时不要猜路径，直接说明需要用户提供。")
     lines.append("用户指令：%s" % query)
 
     msgs = [{"role": "system", "content": DECISION_SYSTEM}]
@@ -190,8 +209,10 @@ SUMMARY_SYSTEM = """你是数据助手，负责把插件返回的结果讲清楚
 规则：
 1. 只依据给出的数据回答，不要编造数字、不要补不存在的字段。
 2. 先给结论，再给关键数字；结果多时只讲要点，并说明返回了多少行。
-3. 不要重写 SQL，不要输出大段原始 JSON。
-4. 中文、简短、可用 Markdown 表格。"""
+3. 不要重写 SQL，不要输出大段原始 JSON，不要复述表名/耗时/修复次数等执行细节——那些不是答案的一部分。
+4. 中文、简短、可用 Markdown 表格。
+5. 用户问「最多/最高/最好/排名第一」且结果只有 1 行时，这一行就是答案：
+   直接说明它和对应数值，不要说「只有一条无法判断」；结果多行才做对比。"""
 
 
 FAIL_SYSTEM = """你是调度器，插件调用失败了，你要决定下一步。
@@ -238,8 +259,13 @@ def failure_messages(query, plugin, params, envelope):
              % (query, json.dumps(body, ensure_ascii=False, default=str))}]
 
 
-def _shrink(data, row_limit=SUMMARY_ROW_LIMIT, char_limit=SUMMARY_CHAR_LIMIT):
-    """结果集瘦身：行数上限 + 字符上限，避免把大对象喂回模型。"""
+def _shrink(data, row_limit=SUMMARY_ROW_LIMIT, char_limit=SUMMARY_CHAR_LIMIT,
+            mask=True):
+    """结果集瘦身：行数上限 + 字符上限 + PII 脱敏。
+
+    脱敏放在这里而不是插件里：插件返回的结果要原样给用户看（那是他自己的数据），
+    真正"出内网"的是喂给云端模型的这一份。所以在组装 prompt 的最后一公里做。
+    """
     if not isinstance(data, dict):
         return data
     out = {k: v for k, v in data.items()
@@ -248,9 +274,14 @@ def _shrink(data, row_limit=SUMMARY_ROW_LIMIT, char_limit=SUMMARY_CHAR_LIMIT):
         out["_stripped_keys"] = sorted(set(data) - set(out))
     for key in ("rows", "records", "result", "data"):
         v = out.get(key)
-        if isinstance(v, list) and len(v) > row_limit:
-            out[key] = v[:row_limit]
-            out["_rows_dropped"] = len(v) - row_limit
+        if isinstance(v, list):
+            if mask:
+                v = pii.mask_rows(v)
+            if len(v) > row_limit:
+                out[key] = v[:row_limit]
+                out["_rows_dropped"] = len(v) - row_limit
+            else:
+                out[key] = v
     s = json.dumps(out, ensure_ascii=False, default=str)
     if len(s) > char_limit:
         for key in ("rows", "records", "result", "data"):
@@ -454,6 +485,13 @@ def decide(query, manifests, tools=None, prefer_native=True, history=None):
     msgs = decision_messages(query, manifests, tools, history=history)
     d.prompt_chars = llm._prompt_chars(msgs)
 
+    # 降级标记到期就重试原生：别因为一次 400 永久走慢路径
+    if (_NATIVE_TOOLS["supported"] is False
+            and (time.time() - float(_NATIVE_TOOLS.get("failed_at") or 0))
+            > NATIVE_TOOLS_TTL):
+        _NATIVE_TOOLS["supported"] = None
+        llm.warn("原生 function calling 降级已超 %ds，本次重新尝试" % NATIVE_TOOLS_TTL)
+
     use_native = prefer_native and _NATIVE_TOOLS["supported"] is not False
     if use_native and not tools:
         use_native = False
@@ -485,6 +523,12 @@ def decide(query, manifests, tools=None, prefer_native=True, history=None):
             if e.status in (400, 404, 422, 405) or "tool" in (e.body or "").lower():
                 llm.warn("服务端不支持 function calling（HTTP %s），降级为 JSON 决策" % e.status)
                 _NATIVE_TOOLS["supported"] = False
+                _NATIVE_TOOLS["failed_at"] = time.time()
+            elif e.status is None:
+                # 网络错误不等于"服务端不支持 tools"。以前这里直接 raise，
+                # 用户看到的是整个请求失败；现在本次走 JSON 降级，
+                # 且不写死 supported=False（审计 P2）。
+                llm.warn("原生决策网络失败（%s），本次改走 JSON 降级" % e)
             else:
                 raise
 
@@ -545,7 +589,7 @@ def rule_summary(query, plugin, envelope):
     lines = ["插件 %s 执行成功，耗时 %s ms。" % (plugin, meta.get("elapsed_ms"))]
     if isinstance(data, dict):
         for k, v in data.items():
-            if k.startswith("_"):
+            if k.startswith("_") or k.lower() in SUMMARY_STRIP_KEYS:
                 continue
             if isinstance(v, list):
                 lines.append("- %s：%d 行" % (k, len(v)))

@@ -25,10 +25,12 @@ orchestrator.handle(only_plugins=['nl2s'])
 
 | 角色 | 可用插件 | 可看页面 | 可做写操作 |
 |---|---|---|---|
-| **boss（老板）** | e2s / nl2s / dml | 对话 / 数据看板 / 写操作审计 / 沉淀查询 | 全部 |
-| **analyst（数据分析）** | nl2s | 对话 / 数据看板 | 无 |
-| **cs（客服）** | nl2s | 对话 | 无 |
-| **ops（运营）** | nl2s / dml | 对话 / 写操作审计 | order_ship / order_remark_append / refund_finish |
+| **boss（老板）** | e2s / nl2s / dml / kb | 对话 / 数据看板 / 写操作审计 / 沉淀查询 | 全部 |
+| **analyst（数据分析）** | nl2s / kb | 对话 / 数据看板 | 无 |
+| **cs（客服）** | nl2s / kb | 对话 | 无 |
+| **ops（运营）** | nl2s / dml / kb | 对话 / 写操作审计 | order_ship / order_remark_append / refund_finish |
+
+> `kb` 是只读检索（制度/流程/文档）；导入文档会写库，仍必须过人工确认闸门。
 
 默认账号（无登录系统前靠前端切换身份）：
 

@@ -1,0 +1,743 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent 调度平台 · 界面重设计（前端演示）</title>
+<style>
+/* ============ 设计令牌 ============ */
+:root{
+  --bg:#f5f7fa; --surface:#ffffff; --surface-2:#fafbfc; --surface-3:#f0f3f7;
+  --line:#e5e9f0; --line-strong:#d7dde7;
+  --text:#1f2733; --text-2:#5b6675; --text-3:#8b95a5;
+  --blue:#2563eb; --blue-soft:#eaf1ff; --blue-deep:#1d4ed8;
+  --green:#12855c; --green-soft:#e6f6ef;
+  --red:#c8353a; --red-soft:#fdebec;
+  --amber:#a76b0e; --amber-soft:#fdf3e0;
+  --purple:#6d4bd6; --purple-soft:#f0ecff;
+  --shadow:0 1px 2px rgba(24,39,75,.04),0 6px 20px rgba(24,39,75,.05);
+  --r:10px; --r-sm:7px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{
+  font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  color:var(--text);background:var(--bg);display:flex;overflow:hidden;
+}
+button,input,select,textarea{font-family:inherit;font-size:inherit;color:inherit}
+a{color:inherit;text-decoration:none}
+code{font:12.5px/1.5 "SFMono-Regular",Consolas,"Liberation Mono",monospace;
+  background:var(--surface-3);padding:1px 6px;border-radius:5px;color:#35415a}
+::-webkit-scrollbar{width:9px;height:9px}
+::-webkit-scrollbar-thumb{background:#cfd6e1;border-radius:6px;border:2px solid transparent;background-clip:padding-box}
+::-webkit-scrollbar-thumb:hover{background:#b6c0cf;background-clip:padding-box}
+::-webkit-scrollbar-track{background:transparent}
+
+/* ============ 布局 ============ */
+.app{display:flex;width:100%;height:100%}
+.sidebar{width:252px;flex-shrink:0;background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+
+/* ---- 侧边栏 ---- */
+.brand{padding:20px 20px 16px;display:flex;gap:11px;align-items:center;border-bottom:1px solid var(--line)}
+.logo{width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,#3b82f6,#1d4ed8);
+  display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:16px;
+  box-shadow:0 4px 10px rgba(37,99,235,.25)}
+.brand h1{font-size:15px;font-weight:650;letter-spacing:.2px}
+.brand p{font-size:11px;color:var(--text-3);margin-top:1px}
+.demo-chip{margin-left:auto;font-size:10px;color:var(--blue);background:var(--blue-soft);
+  border-radius:20px;padding:2px 8px;white-space:nowrap}
+.user-card{margin:14px 14px 6px;padding:12px;background:var(--surface-2);border:1px solid var(--line);border-radius:var(--r)}
+.user-card .row{display:flex;align-items:center;gap:9px}
+.avatar{width:30px;height:30px;border-radius:50%;background:var(--blue-soft);color:var(--blue);
+  display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600}
+.user-card .name{font-size:13px;font-weight:600;flex:1}
+.user-card .role{font-size:11px;background:#fff;border:1px solid var(--line);border-radius:20px;padding:1px 8px;color:var(--text-2)}
+.user-card .plugins{font-size:11px;color:var(--text-3);margin-top:9px;padding-top:9px;border-top:1px dashed var(--line)}
+.user-card .plugins b{color:var(--text-2);font-weight:500}
+.nav-wrap{padding:8px 10px}
+.nav-label{font-size:10px;color:var(--text-3);letter-spacing:.8px;padding:8px 10px 6px;text-transform:uppercase}
+.nav a{display:flex;align-items:center;gap:10px;padding:9px 11px;border-radius:var(--r-sm);
+  color:var(--text-2);font-size:13px;cursor:pointer;margin-bottom:2px;transition:.15s}
+.nav a svg{width:17px;height:17px;flex-shrink:0;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.nav a:hover{background:var(--surface-3);color:var(--text)}
+.nav a.active{background:var(--blue-soft);color:var(--blue);font-weight:600}
+.nav a .badge{margin-left:auto;font-size:10px;background:var(--surface-3);color:var(--text-2);
+  border-radius:10px;padding:0 7px}
+.nav a.active .badge{background:#fff;color:var(--blue)}
+.nav a.hide{display:none}
+.sessions{flex:1;overflow-y:auto;border-top:1px solid var(--line);padding:10px}
+.sessions-head{display:flex;align-items:center;justify-content:space-between;padding:2px 6px 8px;font-size:11px;color:var(--text-3)}
+.sess{padding:9px 10px;border-radius:var(--r-sm);font-size:12.5px;cursor:pointer;color:var(--text-2);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:2px}
+.sess:hover{background:var(--surface-3)}
+.sess.active{background:var(--blue-soft);color:var(--blue);font-weight:600}
+.sidebar-foot{padding:12px 14px;border-top:1px solid var(--line);font-size:10.5px;color:var(--text-3);line-height:1.7}
+.sidebar-foot .dot{display:inline-block;width:6px;height:6px;background:var(--green);border-radius:50%;margin-right:5px}
+
+/* ---- 顶栏 ---- */
+.topbar{height:60px;flex-shrink:0;background:#fff;border-bottom:1px solid var(--line);
+  display:flex;align-items:center;padding:0 26px;gap:14px}
+.topbar h2{font-size:16px;font-weight:650}
+.crumb{font-size:12px;color:var(--text-3)}
+.crumb b{color:var(--text-2);font-weight:500}
+.topbar .spacer{flex:1}
+.health{display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--text-2);
+  background:var(--surface-2);border:1px solid var(--line);padding:5px 11px;border-radius:20px}
+.health .dot{width:6px;height:6px;border-radius:50%;background:var(--green)}
+.topbar select{border:1px solid var(--line);border-radius:var(--r-sm);padding:6px 10px;background:#fff;font-size:12px}
+.icon-btn{width:32px;height:32px;border:1px solid var(--line);background:#fff;border-radius:var(--r-sm);
+  cursor:pointer;display:flex;align-items:center;justify-content:center;color:var(--text-2)}
+.icon-btn:hover{background:var(--surface-3)}
+
+.view{flex:1;overflow:hidden;display:none;flex-direction:column}
+.view.on{display:flex}
+
+/* ============ 对话 ============ */
+.chat-scroll{flex:1;overflow-y:auto;padding:26px max(28px,calc((100% - 900px)/2)) 10px}
+.daydiv{text-align:center;font-size:11px;color:var(--text-3);margin:6px 0 20px;position:relative}
+.daydiv::before,.daydiv::after{content:"";position:absolute;top:50%;width:38%;height:1px;background:var(--line)}
+.daydiv::before{left:0}.daydiv::after{right:0}
+.msg{display:flex;gap:11px;margin-bottom:22px;align-items:flex-start}
+.msg.user{flex-direction:row-reverse}
+.mavatar{width:32px;height:32px;border-radius:9px;flex-shrink:0;display:flex;align-items:center;justify-content:center;
+  font-size:12px;font-weight:650}
+.msg.assistant .mavatar{background:var(--blue-soft);color:var(--blue)}
+.msg.user .mavatar{background:var(--surface-3);color:var(--text-2)}
+.bubble{max-width:760px;background:#fff;border:1px solid var(--line);border-radius:2px 12px 12px 12px;
+  padding:14px 17px;box-shadow:var(--shadow)}
+.msg.user .bubble{background:var(--blue);border-color:var(--blue);color:#fff;border-radius:12px 2px 12px 12px;box-shadow:none}
+.bubble p{margin-bottom:9px}.bubble p:last-child{margin-bottom:0}
+.bubble .lead{color:var(--text-2);font-size:13px;margin-bottom:10px}
+.bubble h4{font-size:13px;margin:14px 0 8px;color:var(--text)}
+.result-table{width:100%;border-collapse:collapse;font-size:12.5px;margin:10px 0}
+.result-table th{text-align:left;color:var(--text-3);font-weight:500;font-size:11px;padding:7px 10px;
+  background:var(--surface-2);border-bottom:1px solid var(--line)}
+.result-table td{padding:7px 10px;border-bottom:1px solid var(--line)}
+.result-table tr:last-child td{border-bottom:none}
+.result-table td.num{text-align:right;font-variant-numeric:tabular-nums}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:11px;padding-top:10px;border-top:1px solid var(--line)}
+.chip{font-size:10.5px;background:var(--surface-3);color:var(--text-2);border-radius:20px;padding:2px 9px}
+.chip.blue{background:var(--blue-soft);color:var(--blue)}
+.chip.green{background:var(--green-soft);color:var(--green)}
+.confirm-card{border:1px solid #e8cf9a;background:#fffcf5;border-radius:var(--r);padding:13px 15px;margin-top:11px}
+.confirm-card .ct{color:var(--amber);font-weight:650;font-size:12.5px;margin-bottom:8px;display:flex;align-items:center;gap:6px}
+.confirm-card .cl{font-size:12px;color:var(--text-2);margin:4px 0}
+.confirm-card .cl b{color:var(--text)}
+.confirm-card .acts{display:flex;gap:8px;margin-top:12px}
+.denied{border-color:#f0c3c5;background:var(--red-soft);color:var(--red)}
+.btn{border:none;border-radius:var(--r-sm);padding:7px 14px;font-size:12.5px;cursor:pointer;transition:.15s;white-space:nowrap}
+.btn:hover{filter:brightness(.96)}
+.btn.primary{background:var(--blue);color:#fff}
+.btn.ghost{background:#fff;border:1px solid var(--line-strong);color:var(--text-2)}
+.btn.success{background:var(--green);color:#fff}
+.btn.danger{background:#fff;border:1px solid #eabfc1;color:var(--red)}
+.btn.sm{padding:5px 10px;font-size:11.5px}
+.composer{flex-shrink:0;border-top:1px solid var(--line);background:#fff;padding:14px max(28px,calc((100% - 900px)/2)) 18px}
+.composer-inner{border:1px solid var(--line-strong);border-radius:12px;padding:10px 12px;background:#fff;transition:.15s}
+.composer-inner:focus-within{border-color:var(--blue);box-shadow:0 0 0 3px rgba(37,99,235,.08)}
+.composer textarea{width:100%;border:none;outline:none;resize:none;height:46px;background:transparent;line-height:1.6;font-size:13.5px}
+.composer textarea::placeholder{color:var(--text-3)}
+.composer-bar{display:flex;align-items:center;gap:8px;padding-top:6px}
+.quick{font-size:11px;color:var(--text-3);background:var(--surface-3);border:none;border-radius:20px;padding:4px 10px;cursor:pointer}
+.quick:hover{color:var(--blue);background:var(--blue-soft)}
+.composer-bar .spacer{flex:1}
+.send{width:34px;height:34px;border-radius:9px;background:var(--blue);color:#fff;border:none;cursor:pointer;
+  display:flex;align-items:center;justify-content:center}
+.send:hover{background:var(--blue-deep)}
+.send:disabled{opacity:.5;cursor:not-allowed}
+.hint{font-size:10.5px;color:var(--text-3)}
+.typing{display:inline-flex;gap:4px;align-items:center;height:16px}
+.typing i{width:5px;height:5px;border-radius:50%;background:var(--text-3);animation:blink 1.2s infinite}
+.typing i:nth-child(2){animation-delay:.2s}.typing i:nth-child(3){animation-delay:.4s}
+@keyframes blink{0%,60%,100%{opacity:.25}30%{opacity:1}}
+
+/* ============ 通用内容页 ============ */
+.page{flex:1;overflow-y:auto;padding:24px 28px 40px}
+.page-head{display:flex;align-items:flex-start;gap:12px;margin-bottom:20px}
+.page-head h3{font-size:17px;font-weight:650}
+.page-head p{font-size:12px;color:var(--text-3);margin-top:3px}
+.page-head .spacer{flex:1}
+.tabs{display:flex;gap:4px;background:#fff;border:1px solid var(--line);padding:3px;border-radius:9px}
+.tab{font-size:12px;padding:5px 12px;border-radius:6px;cursor:pointer;color:var(--text-2)}
+.tab.on{background:var(--blue-soft);color:var(--blue);font-weight:600}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px;margin-bottom:18px}
+.kpi{background:#fff;border:1px solid var(--line);border-radius:var(--r);padding:16px 18px;box-shadow:var(--shadow)}
+.kpi .k{font-size:11.5px;color:var(--text-3);display:flex;align-items:center;gap:6px}
+.kpi .v{font-size:27px;font-weight:650;letter-spacing:-.5px;margin:8px 0 4px;line-height:1.1}
+.kpi .s{font-size:11px;color:var(--text-3)}
+.kpi .trend{font-size:10.5px;padding:1px 7px;border-radius:10px;margin-left:6px}
+.trend.up{color:var(--green);background:var(--green-soft)}
+.trend.down{color:var(--red);background:var(--red-soft)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:1100px){.grid2{grid-template-columns:1fr}}
+.panel{background:#fff;border:1px solid var(--line);border-radius:var(--r);padding:18px 20px;margin-bottom:16px;box-shadow:var(--shadow)}
+.panel h4{font-size:13.5px;font-weight:650;margin-bottom:4px;display:flex;align-items:center;gap:7px}
+.panel .sub{font-size:11px;color:var(--text-3);margin-bottom:14px}
+table.data{width:100%;border-collapse:collapse;font-size:12.5px}
+table.data th{text-align:left;font-size:11px;font-weight:500;color:var(--text-3);padding:9px 10px;
+  background:var(--surface-2);border-bottom:1px solid var(--line);white-space:nowrap}
+table.data th:first-child{border-radius:7px 0 0 0}
+table.data th:last-child{border-radius:0 7px 0 0}
+table.data td{padding:10px;border-bottom:1px solid var(--line);color:var(--text-2);vertical-align:middle}
+table.data tr:last-child td{border-bottom:none}
+table.data tbody tr:hover td{background:var(--surface-2)}
+.ellip{max-width:360px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:inline-block;vertical-align:middle}
+.pill{display:inline-block;font-size:10.5px;padding:2px 9px;border-radius:20px;background:var(--surface-3);color:var(--text-2)}
+.pill.ok{background:var(--green-soft);color:var(--green)}
+.pill.bad{background:var(--red-soft);color:var(--red)}
+.pill.warn{background:var(--amber-soft);color:var(--amber)}
+.pill.blue{background:var(--blue-soft);color:var(--blue)}
+.bar{height:6px;background:var(--surface-3);border-radius:4px;overflow:hidden;min-width:70px}
+.bar i{display:block;height:100%;background:var(--blue);border-radius:4px}
+.bar.green i{background:var(--green)}.bar.amber i{background:#d99a2b}
+.empty{text-align:center;color:var(--text-3);font-size:12px;padding:30px 10px}
+
+/* 折线图 / 环形图（纯 SVG） */
+.chartbox{display:flex;align-items:center;gap:22px;flex-wrap:wrap}
+.legend{font-size:11.5px;color:var(--text-2);display:flex;flex-direction:column;gap:8px}
+.legend div{display:flex;align-items:center;gap:7px}
+.legend i{width:9px;height:9px;border-radius:3px;display:inline-block}
+
+/* ============ 登录遮罩 ============ */
+.mask{position:fixed;inset:0;background:rgba(241,244,248,.92);backdrop-filter:blur(6px);
+  z-index:99;display:flex;align-items:center;justify-content:center}
+.login{width:380px;background:#fff;border:1px solid var(--line);border-radius:14px;
+  padding:30px;box-shadow:0 16px 50px rgba(24,39,75,.12)}
+.login .lg{display:flex;align-items:center;gap:11px;margin-bottom:20px}
+.login h1{font-size:17px;font-weight:650}
+.login .desc{font-size:11.5px;color:var(--text-3);margin-bottom:22px;line-height:1.6}
+.login label{display:block;font-size:11.5px;color:var(--text-2);margin-bottom:6px}
+.login select,.login input{width:100%;border:1px solid var(--line-strong);border-radius:8px;
+  padding:9px 11px;background:#fff;margin-bottom:15px;outline:none;font-size:13px}
+.login select:focus,.login input:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(37,99,235,.08)}
+.login .btn{width:100%;padding:10px;font-size:13px}
+.login .err{color:var(--red);font-size:11.5px;margin-top:10px;min-height:17px}
+.notice{margin-top:16px;padding:10px 12px;background:var(--blue-soft);border-radius:8px;
+  font-size:11px;color:var(--blue-deep);line-height:1.6}
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- ========== 侧边栏 ========== -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">A</div>
+      <div><h1>Agent 调度平台</h1><p>主 LLM 调度 e2s · nl2s · dml</p></div>
+      <span class="demo-chip">演示</span>
+    </div>
+
+    <div class="user-card">
+      <div class="row">
+        <div class="avatar" id="avatar">师</div>
+        <div class="name" id="currentUser">师林</div>
+        <span class="role" id="currentRole">管理员</span>
+      </div>
+      <div class="plugins" id="permBox">可用插件：<b>e2s / nl2s / dml</b></div>
+    </div>
+
+    <nav class="nav-wrap">
+      <div class="nav-label">工作区</div>
+      <div class="nav">
+        <a id="nav-chat" class="active" onclick="show('chat')">
+          <svg viewBox="0 0 24 24"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8v.5z"/></svg>
+          对话
+        </a>
+        <a id="nav-dashboard" onclick="show('dashboard')">
+          <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+          数据看板
+        </a>
+        <a id="nav-audit" onclick="show('audit')">
+          <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
+          写操作审计
+        </a>
+        <a id="nav-saved" onclick="show('saved')">
+          <svg viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+          沉淀查询
+        </a>
+      </div>
+      <div class="nav-label" style="margin-top:14px">运营</div>
+      <div class="nav">
+        <a id="nav-kb" onclick="show('kb')">
+          <svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          知识库缓存
+        </a>
+        <a id="nav-monitor" onclick="show('monitor')">
+          <svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-7"/></svg>
+          采集监控
+        </a>
+      </div>
+    </nav>
+
+    <div class="sessions">
+      <div class="sessions-head"><span>最近会话</span><button class="btn sm ghost" onclick="newSession()">+ 新会话</button></div>
+      <div id="sessionlist"></div>
+    </div>
+    <div class="sidebar-foot"><span class="dot"></span>前端演示模式 · 数据均为本地模拟<br>不连接任何项目接口与数据库</div>
+  </aside>
+
+  <!-- ========== 主区 ========== -->
+  <div class="main">
+    <header class="topbar">
+      <h2 id="title">对话</h2>
+      <span class="crumb">工作区 / <b id="crumb">对话</b></span>
+      <div class="spacer"></div>
+      <div class="health"><span class="dot"></span>插件：e2s / nl2s / dml 正常</div>
+      <select id="roleSelect" onchange="changeRole()" title="演示用：切换角色查看权限差异">
+        <option value="admin">管理员</option>
+        <option value="analyst">数据分析师</option>
+        <option value="ops">运营</option>
+        <option value="auditor">审计员</option>
+      </select>
+      <button class="icon-btn" onclick="doLogout()" title="退出登录">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>
+      </button>
+    </header>
+
+    <!-- 对话 -->
+    <section class="view on" id="view-chat">
+      <div class="chat-scroll" id="chat"></div>
+      <div class="composer">
+        <div class="composer-inner">
+          <textarea id="input" placeholder="输入你的问题，例如：excel_import 库里每个城市的订单数"></textarea>
+          <div class="composer-bar">
+            <button class="quick" onclick="fillQ('每个城市的订单数')">每个城市的订单数</button>
+            <button class="quick" onclick="fillQ('销售额最高的前5个商品')">销售额 Top 5</button>
+            <button class="quick" onclick="fillQ('订单 SO202601050001 什么状态')">订单状态追踪</button>
+            <div class="spacer"></div>
+            <span class="hint">Enter 发送 · Shift+Enter 换行</span>
+            <button class="send" id="send" onclick="send()" title="发送">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4z"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 各内容页 -->
+    <section class="view" id="view-dashboard"><div class="page" id="dashBody"></div></section>
+    <section class="view" id="view-audit"><div class="page" id="auditBody"></div></section>
+    <section class="view" id="view-saved"><div class="page" id="savedBody"></div></section>
+    <section class="view" id="view-kb"><div class="page" id="kbBody"></div></section>
+    <section class="view" id="view-monitor"><div class="page" id="monitorBody"></div></section>
+  </div>
+</div>
+
+<!-- ========== 登录 ========== -->
+<div class="mask" id="loginMask">
+  <div class="login">
+    <div class="lg"><div class="logo">A</div><h1>登录 Agent 调度平台</h1></div>
+    <p class="desc">纯前端演示：选择任意账号、输入任意口令即可进入。角色可在右上角切换，用于查看不同权限下的界面。</p>
+    <label>账号</label>
+    <select id="loginUser">
+      <option value="u1">师林（数据平台部）</option>
+      <option value="u2">李娜（运营部）</option>
+      <option value="u3">王强（风控部）</option>
+    </select>
+    <label>口令</label>
+    <input id="loginPwd" type="password" value="demo" onkeydown="if(event.key==='Enter')doLogin()">
+    <button class="btn primary" onclick="doLogin()">登录</button>
+    <div class="err" id="loginErr"></div>
+    <div class="notice">本页面为独立的界面重设计稿，所有数据写在前端变量中，点击按钮只改变页面显示，不会调用任何后端接口。</div>
+  </div>
+</div>
+
+<script>
+/* =========================================================
+   全部数据均为本地 mock。没有任何 fetch / XMLHttpRequest。
+   ========================================================= */
+const MOCK = {
+  sessions:[
+    {id:'s1',title:'各城市订单分布分析'},
+    {id:'s2',title:'6 月销售额口径排查'},
+    {id:'s3',title:'订单 SO202601050001 状态'},
+    {id:'s4',title:'退款金额统计'},
+    {id:'s5',title:'新会话'}
+  ],
+  stats:{
+    total:1286, ok:1229, success_rate:95.6, avg_ms:4820, avg_hops:1.7, avg_prompt:1735, days:30,
+    by_plugin:[
+      {plugin:'nl2s',n:1042,ok:1008,avg_ms:3960},
+      {plugin:'e2s',n:168,ok:158,avg_ms:8210},
+      {plugin:'dml',n:76,ok:63,avg_ms:2140}
+    ],
+    by_dept:[
+      {dept:'数据平台部',n:642,ok:618},{dept:'运营部',n:381,ok:365},
+      {dept:'风控部',n:194,ok:182},{dept:'财务部',n:69,ok:64}
+    ],
+    trend:[42,55,48,61,58,73,66,80,72,88,79,95,86,101],
+    questions:[
+      {question:'每个城市的订单数',n:86,ok:86,avg_ms:80},
+      {question:'销售额最高的前 5 个商品',n:63,ok:61,avg_ms:15600},
+      {question:'上个月的销售额是多少',n:47,ok:47,avg_ms:80},
+      {question:'订单 SO202601050001 什么状态',n:39,ok:39,avg_ms:14700},
+      {question:'各个渠道的订单量',n:31,ok:31,avg_ms:80},
+      {question:'退款金额总额',n:18,ok:18,avg_ms:80}
+    ],
+    failures:[
+      {error_code:'SQL_UNSAFE',plugin:'nl2s',n:12},
+      {error_code:'BAD_PARAMS',plugin:'e2s',n:8},
+      {error_code:'AFFECTED_MISMATCH',plugin:'dml',n:6},
+      {error_code:'NO_SCHEMA_FOUND',plugin:'nl2s',n:5}
+    ],
+    intents:[
+      {intent:'查数（nl2s）',n:1042},{intent:'导入（e2s）',n:168},
+      {intent:'写操作（dml）',n:76}
+    ]
+  },
+  audit:[
+    {created_at:'2026-11-18 15:42:08',action:'order_ship',plugin:'dml',ok:true,detail:'dry_run=false · 订单 SO202601180032 → shipped · affected=1 · 乐观锁 version=3'},
+    {created_at:'2026-11-18 14:17:55',action:'order_amount_adjust',plugin:'dml',ok:false,detail:'AFFECTED_MISMATCH：期望 1 行，实际 0 行，已回滚（订单状态已被他人改为 cancelled）'},
+    {created_at:'2026-11-17 19:03:21',action:'customer_level_set',plugin:'dml',ok:true,detail:'客户 C202600088 等级 普通 → 金卡 · affected=1'},
+    {created_at:'2026-11-17 10:28:44',action:'order_remark_append',plugin:'dml',ok:true,detail:'订单 SO202601170015 追加备注，未覆盖原值 · affected=1'},
+    {created_at:'2026-11-16 16:51:02',action:'refund_finish',plugin:'dml',ok:false,detail:'TASK_FORBIDDEN：当前角色（运营）无 refund_finish 权限'},
+    {created_at:'2026-11-15 11:09:37',action:'order_ship',plugin:'dml',ok:true,detail:'dry_run=true 预演 → 确认后写入 · affected=1'}
+  ],
+  saved:[
+    {id:1,title:'各城市订单数',question:'每个城市的订单数',created_at:'2026-11-12 09:33',hits:86},
+    {id:2,title:'上月实付销售额',question:'上个月的销售额是多少',created_at:'2026-11-10 14:20',hits:47},
+    {id:3,title:'渠道订单分布',question:'各个渠道的订单量',created_at:'2026-11-08 16:45',hits:31}
+  ],
+  kb:{
+    hits:412,saved_ms:2860000,patterns:18,stale:2,ok_hits:398,days:30,
+    candidates:[
+      {question:'退款金额总额是多少',count:9,avg_ms:80,suggest:'只读 + 高频，建议沉淀为指标路径'},
+      {question:'深圳的订单数',count:6,avg_ms:80,suggest:'带城市过滤，建议加维度模板'},
+      {question:'最近7天的销售额',count:5,avg_ms:80,suggest:'时间维度已支持，可直接沉淀'}
+    ],
+    patterns:[
+      {id:1,question:'每个城市的订单数',hit_count:86,success_count:85,fail_count:1,stale:false,verified:true,tables:'04_fact_order'},
+      {id:2,question:'上个月的销售额是多少',hit_count:47,success_count:47,fail_count:0,stale:false,verified:true,tables:'04_fact_order'},
+      {id:3,question:'退款金额总额',hit_count:31,success_count:31,fail_count:0,stale:false,verified:false,tables:'08_fact_refund'},
+      {id:4,question:'各品牌销售额',hit_count:12,success_count:10,fail_count:2,stale:true,verified:false,tables:'03_dim_product,05_fact_order_item'}
+    ]
+  },
+  monitor:{
+    success_rate:96.7,healthy:true,ok:174,fail:6,skip:12,should_harvest:180,days:7,
+    by_reason:[
+      {status:'ok',reason:'stored',n:174},
+      {status:'skip',reason:'not_nl2s',n:8},
+      {status:'skip',reason:'no_sql',n:4},
+      {status:'fail',reason:'placeholder',n:3},
+      {status:'fail',reason:'exec_failed',n:2},
+      {status:'fail',reason:'exception',n:1}
+    ],
+    recent_failures:[
+      {created_at:'2026-11-18 13:22',question:'那个……销量',reason:'placeholder',detail:'收到 <str> 占位符，信封传参有误'},
+      {created_at:'2026-11-17 20:15',question:'查一下订单',reason:'exec_failed',detail:'SQL 执行 1054：未知列 c.city_name'},
+      {created_at:'2026-11-16 09:48',question:'统计下退款',reason:'exception',detail:'采集过程字段缺失'}
+    ]
+  }
+};
+
+const ROLES = {
+  admin:{label:'管理员',plugins:'e2s / nl2s / dml',pages:['chat','dashboard','audit','saved','kb','monitor']},
+  analyst:{label:'数据分析师',plugins:'nl2s',pages:['chat','dashboard','saved','kb']},
+  ops:{label:'运营',plugins:'nl2s / dml',pages:['chat','dashboard','audit','saved']},
+  auditor:{label:'审计员',plugins:'—',pages:['audit','monitor']}
+};
+
+/* 对话种子：一进来看得到真实感的上下文 */
+const SEED_MSGS = [
+  {role:'user',content:'每个城市的订单数'},
+  {role:'assistant',type:'table',lead:'已按订单收货城市汇总（口径：订单数 = 去重订单 ID，仅统计已付款及之后状态，排除逻辑删除）。',
+   cols:['城市','订单数','占比'],rows:[['深圳',386,'28.4%'],['广州',241,'17.7%'],['上海',198,'14.6%'],['北京',162,'11.9%'],['杭州',97,'7.1%'],['其他',276,'20.3%']],
+   chips:[['nl2s','blue'],['指标路径','green'],['0 跳 LLM',''],['78ms','']]},
+  {role:'user',content:'销售额最高的前5个商品'},
+  {role:'assistant',type:'table',lead:'按实付金额（paid_amount）排序，已排除取消/待付款订单。',
+   cols:['商品','销量','销售额'],rows:[['Apple iPhone 15 128G',42,'¥239,958'],['华为 Mate 60 Pro',31,'¥216,969'],['MacBook Air M3',18,'¥161,982'],['小米 14 256G',37,'¥147,963'],['联想 ThinkPad X1',12,'¥119,988']],
+   chips:[['nl2s','blue'],['LLM 生成 SQL',''],['2 跳',''],['4.2s','']]},
+  {role:'user',content:'把订单 SO202601050001 改成已发货'},
+  {role:'assistant',type:'confirm',lead:'这是一次写操作。按平台规则，写入前需要你确认影响范围。',
+   confirm:{plugin:'dml',action:'order_ship',params:'{"order_id":3001,"to_status":"shipped"}',affect:1,table:'04_fact_order'},
+   chips:[['dml','blue'],['dry_run=true','']]}
+];
+
+/* ============ 状态 ============ */
+let CUR_ROLE='admin', CUR_USER='师林', SID='s1', BUSY=false;
+let CHAT=[];   // 当前会话消息
+const SESSIONS={s1:SEED_MSGS,s2:[],s3:[],s4:[],s5:[]};
+
+/* ============ 工具 ============ */
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function money(n){return '¥'+Number(n).toLocaleString('zh-CN');}
+function fmtTime(){const d=new Date();return d.toTimeString().slice(0,8);}
+
+/* ============ 登录 / 角色 ============ */
+function doLogin(){
+  const name=document.getElementById('loginUser').selectedOptions[0].text.split('（')[0];
+  CUR_USER=name;
+  document.getElementById('avatar').textContent=name.slice(0,1);
+  document.getElementById('currentUser').textContent=name;
+  document.getElementById('loginMask').style.display='none';
+  applyRole(); renderSessions(); openSession('s1'); show('chat');
+}
+function doLogout(){document.getElementById('loginMask').style.display='flex';}
+function changeRole(){CUR_ROLE=document.getElementById('roleSelect').value;applyRole();}
+function applyRole(){
+  const r=ROLES[CUR_ROLE];
+  document.getElementById('currentRole').textContent=r.label;
+  document.getElementById('permBox').innerHTML='可用插件：<b>'+r.plugins+'</b>';
+  ['chat','dashboard','audit','saved','kb','monitor'].forEach(p=>{
+    const el=document.getElementById('nav-'+p);
+    if(el)el.classList.toggle('hide',r.pages.indexOf(p)<0);
+  });
+  if(r.pages.indexOf(CUR_VIEW)<0) show(r.pages[0]);
+}
+
+/* ============ 导航 ============ */
+let CUR_VIEW='chat';
+const VIEW_TITLE={chat:'对话',dashboard:'数据看板',audit:'写操作审计',saved:'沉淀查询',kb:'知识库缓存',monitor:'采集监控'};
+function show(name){
+  CUR_VIEW=name;
+  ['chat','dashboard','audit','saved','kb','monitor'].forEach(p=>{
+    const v=document.getElementById('view-'+p),n=document.getElementById('nav-'+p);
+    if(v)v.classList.toggle('on',p===name);
+    if(n)n.classList.toggle('active',p===name);
+  });
+  document.getElementById('title').textContent=VIEW_TITLE[name];
+  document.getElementById('crumb').textContent=VIEW_TITLE[name];
+  if(name==='dashboard')renderDash();
+  if(name==='audit')renderAudit();
+  if(name==='saved')renderSaved();
+  if(name==='kb')renderKB();
+  if(name==='monitor')renderMonitor();
+}
+
+/* ============ 会话 ============ */
+function renderSessions(){
+  document.getElementById('sessionlist').innerHTML=MOCK.sessions.map(s=>
+    '<div class="sess '+(s.id===SID?'active':'')+'" onclick="openSession(\''+s.id+'\')">'+esc(s.title)+'</div>'
+  ).join('');
+}
+function openSession(id){SID=id;CHAT=SESSIONS[id]||[];renderSessions();renderChat();show('chat');}
+function newSession(){
+  const id='s'+(MOCK.sessions.length+1);
+  MOCK.sessions.unshift({id:id,title:'新会话'});SESSIONS[id]=[];
+  SID=id;CHAT=[];renderSessions();renderChat();show('chat');
+}
+
+/* ============ 对话渲染 ============ */
+function renderChat(){
+  const box=document.getElementById('chat');
+  if(!CHAT.length){box.innerHTML='<div class="empty" style="margin-top:90px">输入需求，主 LLM 会自动调度有权限的插件<br><span style="font-size:11px">试试上面的快捷问题</span></div>';return;}
+  let h='<div class="daydiv">今天</div>';
+  CHAT.forEach((m,idx)=>{
+    const isUser=m.role==='user';
+    h+='<div class="msg '+(isUser?'user':'assistant')+'">'+
+       '<div class="mavatar">'+(isUser?esc(CUR_USER.slice(0,1)):'A')+'</div><div class="bubble">';
+    if(isUser){h+='<p>'+esc(m.content)+'</p>';}
+    else{
+      if(m.type==='typing'){h+='<span class="typing"><i></i><i></i><i></i></span>';}
+      if(m.lead)h+='<p class="lead">'+esc(m.lead)+'</p>';
+      if(m.type==='table'){
+        h+='<table class="result-table"><thead><tr>'+m.cols.map(c=>'<th>'+esc(c)+'</th>').join('')+'</tr></thead><tbody>';
+        m.rows.forEach(r=>{h+='<tr>'+r.map((v,i)=>'<td'+(i>0?' class="num"':'')+'>'+esc(v)+'</td>').join('')+'</tr>';});
+        h+='</tbody></table>';
+      }
+      if(m.type==='confirm'){
+        const c=m.confirm;
+        const done=m.confirmed||m.cancelled;
+        h+='<div class="confirm-card"><div class="ct">'+(m.confirmed?'✓ 已确认执行':m.cancelled?'已取消':'⚠ 写操作待确认')+'</div>'+
+           '<div class="cl">插件：<code>'+esc(c.plugin)+'</code>　动作：<code>'+esc(c.action)+'</code></div>'+
+           '<div class="cl">参数：<code>'+esc(c.params)+'</code></div>'+
+           '<div class="cl">影响行数：<b>'+c.affect+'</b>　表：<code>'+esc(c.table)+'</code></div>'+
+           (done?'<div class="cl" style="color:var(--text-3)">'+(m.confirmed?'演示模式：未真正写入数据库':'没有执行任何写操作')+'</div>':
+            '<div class="acts"><button class="btn success sm" onclick="confirmOp('+idx+')">确认执行</button>'+
+            '<button class="btn ghost sm" onclick="cancelOp('+idx+')">取消</button></div>')+'</div>';
+      }
+      if(m.denied)h+='<div class="confirm-card denied"><div class="ct">⛔ 权限不足</div><div class="cl">当前角色无权调用该插件</div></div>';
+      if(m.chips)h+='<div class="chips">'+m.chips.map(c=>'<span class="chip '+c[1]+'">'+esc(c[0])+'</span>').join('')+'</div>';
+    }
+    h+='</div></div>';
+  });
+  box.innerHTML=h;box.scrollTop=box.scrollHeight;
+}
+
+function fillQ(q){document.getElementById('input').value=q;document.getElementById('input').focus();}
+function send(){
+  if(BUSY)return;
+  const inp=document.getElementById('input'),text=inp.value.trim();
+  if(!text)return;
+  inp.value='';BUSY=true;
+  CHAT.push({role:'user',content:text});renderChat();
+  CHAT.push({role:'assistant',type:'typing'});renderChat();
+  setTimeout(()=>{
+    CHAT.pop();CHAT.push(mockAnswer(text));renderChat();BUSY=false;
+  },650);
+}
+function mockAnswer(q){
+  // 权限检查
+  if(CUR_ROLE==='auditor'||CUR_ROLE==='ops'){
+    if(/发货|退款完成|改.*状态|调整/.test(q)&&CUR_ROLE==='auditor')
+      return {role:'assistant',lead:'已拦截：你的角色无法执行写操作。',denied:true,chips:[['权限拦截','bad'],['0 跳 LLM','']]};
+  }
+  if(/发货|状态改成|改为已发货|修改订单/.test(q))
+    return {role:'assistant',type:'confirm',lead:'识别为写操作。按平台规则，写入前需确认影响范围。',
+      confirm:{plugin:'dml',action:'order_ship',params:'{"order_id":3001,"to_status":"shipped"}',affect:1,table:'04_fact_order'},
+      chips:[['dml','blue'],['dry_run=true','']]};
+  if(/城市|地区/.test(q))
+    return {role:'assistant',type:'table',lead:'已按收货城市汇总（订单数 = 去重订单 ID，排除取消/待付款与逻辑删除）。',
+      cols:['城市','订单数','占比'],rows:[['深圳',386,'28.4%'],['广州',241,'17.7%'],['上海',198,'14.6%'],['北京',162,'11.9%'],['杭州',97,'7.1%'],['其他',276,'20.3%']],
+      chips:[['nl2s','blue'],['指标路径','green'],['0 跳 LLM',''],['78ms','']]};
+  if(/退款/.test(q))
+    return {role:'assistant',type:'table',lead:'仅统计 refund_status = completed 的退款，驳回的不计入。',
+      cols:['退款类型','笔数','金额'],rows:[['仅退款',68,'¥48,260'],['退货退款',34,'¥92,840'],['合计',102,'¥141,100']],
+      chips:[['nl2s','blue'],['指标路径','green'],['0 跳 LLM',''],['82ms','']]};
+  if(/销售额|成交|营收|卖了多少钱/.test(q))
+    return {role:'assistant',type:'table',lead:'按实付金额（paid_amount）计算，状态含 completed / shipped / refunded；与 GMV 口径不同。',
+      cols:['月份','销售额','订单数'],rows:[['2026-09','¥486,320','172'],['2026-10','¥521,880','171'],['2026-11','¥438,760','154']],
+      chips:[['nl2s','blue'],['指标路径','green'],['0 跳 LLM',''],['80ms','']]};
+  if(/状态|到哪|物流|单号/.test(q))
+    return {role:'assistant',type:'table',lead:'订单 SO202601050001 当前状态与流转记录：',
+      cols:['时间','状态','操作人'],rows:[['01-05 10:12','created','买家'],['01-05 10:15','paid','系统'],['01-06 09:20','shipped','仓库'],['01-08 11:05','completed','系统']],
+      chips:[['nl2s','blue'],['LLM 生成 SQL',''],['2 跳',''],['14.7s','']]};
+  return {role:'assistant',lead:'这个问题我已收到。演示页面只对预置的几类问题给出模拟结果，不连接后端调度。你可以试试「每个城市的订单数」「销售额」「退款」「订单状态」或写操作类问题。',chips:[['本地模拟','']]};
+}
+function confirmOp(idx){
+  CHAT[idx].confirmed=true;CHAT[idx].lead='写操作已确认并执行完成（演示：未真正写入数据库）。';
+  CHAT[idx].chips=[['dml','blue'],['已确认','green'],['affected=1','']];
+  renderChat();
+  MOCK.audit.unshift({created_at:'刚刚',action:'order_ship',plugin:'dml',ok:true,detail:'dry_run=false · 订单 SO202601050001 → shipped · affected=1（前端演示，未写库）'});
+}
+function cancelOp(idx){
+  CHAT[idx].cancelled=true;CHAT[idx].lead='已取消，没有执行任何写操作。';
+  CHAT[idx].chips=[['已取消','']];renderChat();
+}
+
+/* ============ 数据看板 ============ */
+function renderDash(){
+  const s=MOCK.stats;
+  let h='<div class="page-head"><div><h3>数据看板</h3><p>近 30 天平台运行概览 · 演示数据</p></div><div class="spacer"></div><div class="tabs"><div class="tab on">近 30 天</div><div class="tab" onclick="toast(\'演示页面暂不支持切换区间\')">近 7 天</div><div class="tab" onclick="toast(\'演示页面暂不支持切换区间\')">近 90 天</div></div></div>';
+  h+='<div class="cards">'+
+    kpi('总调用',s.total,'近 '+s.days+' 天','+12.4%')+
+    kpi('成功率',s.success_rate+'%',s.ok+' 次成功','+1.2%')+
+    kpi('平均耗时',(s.avg_ms/1000).toFixed(1)+'s','主 LLM 平均 '+s.avg_hops+' 跳','-8.3%')+
+    kpi('平均 prompt',s.avg_prompt,'字符','-19%')+
+  '</div>';
+  h+='<div class="grid2">';
+  h+='<div class="panel"><h4>调用量趋势</h4><div class="sub">最近 14 天，单位：次</div>'+lineChart(s.trend)+'</div>';
+  h+='<div class="panel"><h4>插件使用分布</h4><div class="sub">哪个插件在用、成功率如何</div>'+
+     '<table class="data"><thead><tr><th>插件</th><th>次数</th><th>成功</th><th>平均耗时</th><th>占比</th></tr></thead><tbody>'+
+     s.by_plugin.map(p=>'<tr><td><code>'+p.plugin+'</code></td><td>'+p.n+'</td><td>'+p.ok+'</td><td>'+(p.avg_ms/1000).toFixed(1)+'s</td><td><div class="bar"><i style="width:'+Math.round(p.n/s.total*100)+'%"></i></div></td></tr>').join('')+
+     '</tbody></table></div>';
+  h+='</div>';
+  h+='<div class="grid2">';
+  h+='<div class="panel"><h4>高频问题 → 建议沉淀</h4><div class="sub">出现次数 ≥ 2 的只读问题，可固化为模板</div>'+
+     '<table class="data"><thead><tr><th>问题</th><th>次数</th><th>平均耗时</th><th></th></tr></thead><tbody>'+
+     s.questions.slice(0,5).map(q=>'<tr><td><span class="ellip">'+esc(q.question)+'</span></td><td>'+q.n+'</td><td>'+(q.avg_ms/1000).toFixed(1)+'s</td><td><button class="btn sm ghost" onclick="toast(\'演示页面：沉淀动作仅提示，不写库\')">沉淀</button></td></tr>').join('')+
+     '</tbody></table></div>';
+  h+='<div class="panel"><h4>失败原因 → 该改哪里</h4><div class="sub">错误码直接指向对应模块</div>'+
+     '<table class="data"><thead><tr><th>错误码</th><th>插件</th><th>次数</th><th>含义</th></tr></thead><tbody>'+
+     s.failures.map(f=>'<tr><td><span class="pill bad">'+esc(f.error_code)+'</span></td><td><code>'+f.plugin+'</code></td><td>'+f.n+'</td><td>'+esc(FAIL_MEAN[f.error_code]||'')+'</td></tr>').join('')+
+     '</tbody></table></div>';
+  h+='</div>';
+  h+='<div class="panel"><h4>各部门使用情况</h4><div class="sub">部门维度统计</div>'+
+     '<table class="data"><thead><tr><th>部门</th><th>调用次数</th><th>成功</th><th>成功率</th><th>分布</th></tr></thead><tbody>'+
+     s.by_dept.map(d=>'<tr><td>'+esc(d.dept)+'</td><td>'+d.n+'</td><td>'+d.ok+'</td><td>'+(d.ok/d.n*100).toFixed(1)+'%</td><td><div class="bar green"><i style="width:'+Math.round(d.n/s.total*100)+'%"></i></div></td></tr>').join('')+
+     '</tbody></table></div>';
+  document.getElementById('dashBody').innerHTML=h;
+}
+function kpi(k,v,sub,trend){
+  return '<div class="kpi"><div class="k">'+esc(k)+'</div><div class="v">'+v+
+    '<span class="trend '+(trend&&trend[0]==='-'?'down':'up')+'">'+esc(trend||'')+'</span></div><div class="s">'+esc(sub)+'</div></div>';
+}
+const FAIL_MEAN={SQL_FAILED:'SQL 执行报错',NO_SCHEMA_FOUND:'检索不到相关表',BAD_PARAMS:'参数不合法',
+  AFFECTED_MISMATCH:'乐观锁拦截（被并发改过）',PERMISSION_DENIED:'权限不足',TASK_FORBIDDEN:'角色不能做该写操作',
+  FILE_NOT_FOUND:'文件不存在',UNSUPPORTED_FORMAT:'格式不支持',SQL_UNSAFE:'SQL 未通过安全校验',TIMEOUT:'超时'};
+function lineChart(arr){
+  const w=460,ht=150,pad=24,max=Math.max(...arr)*1.15;
+  const pts=arr.map((v,i)=>[pad+i*(w-pad*2)/(arr.length-1),ht-pad-v/max*(ht-pad*2)]);
+  const d='M'+pts.map(p=>p[0].toFixed(1)+' '+p[1].toFixed(1)).join(' L');
+  const area=d+' L'+pts[pts.length-1][0].toFixed(1)+' '+(ht-pad)+' L'+pts[0][0].toFixed(1)+' '+(ht-pad)+' Z';
+  return '<svg viewBox="0 0 '+w+' '+ht+'" style="width:100%;max-width:'+w+'px;height:auto">'+
+    '<defs><linearGradient id="lg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#3b82f6" stop-opacity=".22"/><stop offset="100%" stop-color="#3b82f6" stop-opacity="0"/></linearGradient></defs>'+
+    [0,.5,1].map(f=>'<line x1="'+pad+'" y1="'+(pad+f*(ht-pad*2))+'" x2="'+(w-pad)+'" y2="'+(pad+f*(ht-pad*2))+'" stroke="#eef1f5"/>').join('')+
+    '<path d="'+area+'" fill="url(#lg)"/><path d="'+d+'" fill="none" stroke="#2563eb" stroke-width="2" stroke-linejoin="round"/>'+
+    pts.map(p=>'<circle cx="'+p[0].toFixed(1)+'" cy="'+p[1].toFixed(1)+'" r="2.6" fill="#fff" stroke="#2563eb" stroke-width="1.6"/>').join('')+
+    '<text x="'+pad+'" y="'+(ht-4)+'" font-size="10" fill="#8b95a5">14 天前</text><text x="'+(w-52)+'" y="'+(ht-4)+'" font-size="10" fill="#8b95a5">今天</text></svg>';
+}
+
+/* ============ 审计 ============ */
+function renderAudit(){
+  let h='<div class="page-head"><div><h3>写操作审计</h3><p>所有写操作留痕，成功与失败都记录 · 演示数据</p></div><div class="spacer"></div><button class="btn ghost sm" onclick="toast(\'演示页面：导出为模拟动作\')">导出记录</button></div>';
+  h+='<div class="panel"><h4>最近写操作</h4><div class="sub">倒序，含预演与真实写入</div>'+
+    '<table class="data"><thead><tr><th>时间</th><th>动作</th><th>插件</th><th>结果</th><th>详情</th></tr></thead><tbody>'+
+    MOCK.audit.map(a=>'<tr><td>'+esc(a.created_at)+'</td><td><code>'+esc(a.action)+'</code></td><td>'+esc(a.plugin)+'</td><td><span class="pill '+(a.ok?'ok':'bad')+'">'+(a.ok?'成功':'失败')+'</span></td><td style="max-width:480px;font-size:11.5px">'+esc(a.detail)+'</td></tr>').join('')+
+    '</tbody></table></div>';
+  document.getElementById('auditBody').innerHTML=h;
+}
+
+/* ============ 沉淀查询 ============ */
+function renderSaved(){
+  let h='<div class="page-head"><div><h3>沉淀查询</h3><p>高频问题固化为模板，下次直接命中，省去 LLM 生成</p></div><div class="spacer"></div><button class="btn primary sm" onclick="toast(\'演示页面：新建沉淀为模拟动作\')">+ 新建沉淀</button></div>';
+  h+='<div class="panel"><h4>已沉淀查询</h4><div class="sub">共 '+MOCK.saved.length+' 条</div>'+
+    '<table class="data"><thead><tr><th>标题</th><th>原问题</th><th>创建时间</th><th>命中次数</th><th></th></tr></thead><tbody>'+
+    MOCK.saved.map(q=>'<tr><td><b>'+esc(q.title)+'</b></td><td><span class="ellip">'+esc(q.question)+'</span></td><td>'+esc(q.created_at)+'</td><td>'+q.hits+'</td><td><button class="btn ghost sm" onclick="toast(\'演示页面：删除为模拟动作\')">删除</button></td></tr>').join('')+
+    '</tbody></table></div>';
+  document.getElementById('savedBody').innerHTML=h;
+}
+
+/* ============ 知识库 ============ */
+function renderKB(){
+  const k=MOCK.kb;
+  let h='<div class="page-head"><div><h3>知识库缓存</h3><p>成功查询自动采集为模式，同问题再次出现直接命中</p></div></div>';
+  h+='<div class="cards">'+
+    kpi('缓存命中',k.hits,'近 '+k.days+' 天','+18%')+
+    kpi('累计省时',(k.saved_ms/1000/60).toFixed(0)+' 分钟','省下等 LLM 的时间','')+
+    kpi('知识库条目',k.patterns,'失效 '+k.stale+' 条','')+
+    kpi('命中成功',k.ok_hits,'执行成功次数','')+
+  '</div>';
+  h+='<div class="panel"><h4>高频候选 → 一键沉淀</h4><div class="sub">规则：只读问题、出现 ≥ 2 次、当前缓存命中不了</div>'+
+    '<table class="data"><thead><tr><th>问题</th><th>次数</th><th>平均耗时</th><th>建议</th><th></th></tr></thead><tbody>'+
+    k.candidates.map(c=>'<tr><td><span class="ellip">'+esc(c.question)+'</span></td><td>'+c.count+'</td><td>'+(c.avg_ms/1000).toFixed(1)+'s</td><td style="color:var(--text-3)">'+esc(c.suggest)+'</td><td><button class="btn primary sm" onclick="toast(\'演示页面：沉淀为模拟动作\')">沉淀</button></td></tr>').join('')+
+    '</tbody></table></div>';
+  h+='<div class="panel"><h4>知识库（沉淀的查询模式）</h4><div class="sub">失效条目会在重新导入后由配置校验发现</div>'+
+    '<table class="data"><thead><tr><th>问题</th><th>命中</th><th>成功</th><th>失效</th><th>状态</th><th>表</th><th></th></tr></thead><tbody>'+
+    k.patterns.map(p=>'<tr><td><span class="ellip">'+esc(p.question)+'</span></td><td>'+p.hit_count+'</td><td>'+p.success_count+'</td><td>'+p.fail_count+'</td><td><span class="pill '+(p.stale?'bad':p.verified?'ok':'')+'">'+(p.stale?'已失效':p.verified?'已确认':'自动采集')+'</span></td><td><code>'+esc(p.tables)+'</code></td><td><button class="btn ghost sm" onclick="toast(\'演示页面：删除为模拟动作\')">删</button></td></tr>').join('')+
+    '</tbody></table></div>';
+  document.getElementById('kbBody').innerHTML=h;
+}
+
+/* ============ 采集监控 ============ */
+function renderMonitor(){
+  const m=MOCK.monitor;
+  let h='<div class="page-head"><div><h3>采集监控</h3><p>近 7 天查询模式采集健康度 · 演示数据</p></div></div>';
+  h+='<div class="cards">'+
+    kpi('采集成功率',m.success_rate+'%',m.healthy?'正常':'有失败','')+
+    kpi('成功',m.ok,'应采集 '+m.should_harvest+' 次','')+
+    kpi('失败',m.fail,'需要排查','')+
+    kpi('跳过',m.skip,'正常，不算失败','')+
+  '</div>';
+  h+='<div class="panel"><h4>按原因分布</h4><div class="sub">每个跳过/失败都有明确原因，不静默吞掉</div>'+
+    '<table class="data"><thead><tr><th>状态</th><th>原因</th><th>次数</th><th>含义</th></tr></thead><tbody>'+
+    m.by_reason.map(r=>'<tr><td><span class="pill '+(r.status==='ok'?'ok':r.status==='fail'?'bad':'warn')+'">'+r.status+'</span></td><td><code>'+esc(r.reason)+'</code></td><td>'+r.n+'</td><td style="color:var(--text-3)">'+esc(HARVEST_MEAN[r.reason]||'')+'</td></tr>').join('')+
+    '</tbody></table></div>';
+  h+='<div class="panel"><h4>最近失败</h4><div class="sub">最近 10 条</div>'+
+    '<table class="data"><thead><tr><th>时间</th><th>问题</th><th>原因</th><th>详情</th></tr></thead><tbody>'+
+    m.recent_failures.map(f=>'<tr><td>'+esc(f.created_at)+'</td><td>'+esc(f.question)+'</td><td><code>'+esc(f.reason)+'</code></td><td style="font-size:11.5px">'+esc(f.detail)+'</td></tr>').join('')+
+    '</tbody></table></div>';
+  document.getElementById('monitorBody').innerHTML=h;
+}
+const HARVEST_MEAN={not_nl2s:'不是 nl2s，本来就不采集',exec_failed:'查询本身失败',no_sql:'插件没返回 sql 字段',
+  no_db:'没有 db 参数',placeholder:'拿到简报占位符，说明传错了 envelope',not_select:'sql 不含 SELECT',
+  guard_failed:'没过安全校验',exception:'采集过程抛异常',stored:'成功入库'};
+
+/* ============ 轻量提示 ============ */
+function toast(msg){
+  const el=document.createElement('div');
+  el.textContent=msg;
+  Object.assign(el.style,{position:'fixed',left:'50%',bottom:'34px',transform:'translateX(-50%)',
+    background:'#1f2733',color:'#fff',fontSize:'12.5px',padding:'9px 18px',borderRadius:'8px',
+    boxShadow:'0 8px 24px rgba(0,0,0,.18)',zIndex:200,opacity:'0',transition:'opacity .2s'});
+  document.body.appendChild(el);
+  requestAnimationFrame(()=>el.style.opacity='1');
+  setTimeout(()=>{el.style.opacity='0';setTimeout(()=>el.remove(),250);},1900);
+}
+
+document.getElementById('input').addEventListener('keydown',function(e){
+  if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send();}
+});
+</script>
+</body>
+</html>

@@ -8,10 +8,12 @@
 
 # 角色 -> 允许的插件
 ROLE_PLUGINS = {
-    "boss":     ["e2s", "nl2s", "dml"],   # 全部
-    "analyst":  ["nl2s"],                 # 只能查数
-    "cs":       ["nl2s"],                 # 客服：查订单状态
-    "ops":      ["nl2s", "dml"],          # 运营：查数 + 改订单
+    # kb 是只读检索（制度/流程/文档），四类角色都能在对话里用；
+    # 导入文档会写库，仍由 Gate 人工确认闸门兜底（gate.WRITE_PLUGINS）。
+    "boss":     ["e2s", "nl2s", "dml", "kb"],   # 全部
+    "analyst":  ["nl2s", "kb"],                 # 查数 + 文档
+    "cs":       ["nl2s", "kb"],                 # 客服：查订单状态 + 制度问答
+    "ops":      ["nl2s", "dml", "kb"],          # 运营：查数 + 改订单 + 文档
 }
 
 # 角色 -> 能做哪些写操作模板（None = 全部）
@@ -28,6 +30,17 @@ ROLE_PAGES = {
     "analyst": ["chat", "dashboard", "kb"],
     "ops":     ["chat", "audit"],
     "cs":      ["chat"],
+}
+
+# 角色 -> 能查哪些库（None = 不限）。
+# 现在全是 None，是因为还没有"按库分区"的业务约定；保留这一层是为了让
+# 缓存快路径、插件分发、知识库三处都有统一的判断入口（审计 C5：
+# 权限只在入口生效，旁路很松）。要收紧时只改这里 + 配 PLATFORM_ROLE_DBS。
+ROLE_DBS = {
+    "boss": None,
+    "analyst": None,
+    "cs": None,
+    "ops": None,
 }
 
 ROLE_LABEL = {
@@ -56,6 +69,18 @@ def can_run_task(role, task):
     if tasks is None:
         return True
     return task in (tasks or [])
+
+
+def can_use_db(role, db):
+    """库级权限。三处必须都调它：入口分发、缓存快路径、知识库沉淀。
+
+    只做入口校验是不够的——缓存命中时直接执行存下来的 SQL，根本不经过
+    LLM 决策，库级越权就从这里漏（审计 C5）。
+    """
+    allowed = ROLE_DBS.get(role or "cs")
+    if allowed is None:
+        return True
+    return (db or "") in allowed
 
 
 def view(role):

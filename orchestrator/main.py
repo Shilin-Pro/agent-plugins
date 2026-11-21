@@ -18,12 +18,13 @@ import sys
 import time
 
 try:
-    from . import dispatch, paths, registry, render, router, tokens
+    from . import dispatch, paths, registry, render, route, router, tokens
 except ImportError:  # 允许 python orchestrator/main.py 直接跑
     import dispatch  # type: ignore
     import paths  # type: ignore
     import registry  # type: ignore
     import render  # type: ignore
+    import route  # type: ignore
     import router  # type: ignore
     import tokens  # type: ignore
 
@@ -97,7 +98,8 @@ def _find_record(plugins_root, name):
 
 def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
            allow_retry=True, use_native=True, trace=None, verbose=False,
-           only_plugins=None, history=None, inproc=False):
+           only_plugins=None, history=None, inproc=False, default_db=None,
+           rule_router=True, allowed_dbs=None):
     """跑完一次调度，返回完整轨迹 dict。
 
     only_plugins: 只允许这些插件（角色权限用）。
@@ -107,6 +109,12 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
     history: 最近几轮的对话（[{"role","content"}]），给决策和分析用。
     为什么要传：追问「那广州呢」脱离上文无法理解，
     模型不知道"那"指什么，也没法从历史结果里取数。
+
+    default_db: 平台注入的默认库。规则路由用它填 db 参数，
+    避免把「（默认库：xxx）」这种提示词塞进用户原话。
+
+    rule_router: 先走确定性规则（选插件 + 填参数），未命中才调 LLM。
+    规则命中时 hop1 从 3.7s 降到毫秒级，且参数可复现。
     """
     tr = trace or Trace()
     result = {"query": query, "answer": "", "llm_hops": 0,
@@ -143,29 +151,51 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
            % (len(tools), info["est_tokens"], info["budget"], info["tier"]))
     result["tools_info"] = info
 
-    # ---- 2. hop1：决策
+    # ---- 2. 决策：规则优先，LLM 兜底
+    # 规则只做「选插件 + 填参数」，判不准就返回 None，走原来的 hop1。
+    # 两个入口都产出同一个 Decision，后续分发/总结逻辑完全不变。
     t = time.time()
-    d = router.decide(query, manifests, tools, prefer_native=use_native,
-                      history=history)
-    tr.add("决策 hop1", int((time.time() - t) * 1000), 1,
-           "%s → %s（模型 %dms, prompt %d 字符）"
-           % (d.hop, d.plugin or d.action, d.llm_ms, d.prompt_chars))
+    d = None
+    if rule_router and not history:
+        # 有历史时（追问）不走规则：规则看不到上文，容易把「那广州呢」判成闲聊。
+        d = route.decide(query, manifests, default_db=default_db)
+    if d is not None:
+        tr.add("决策 规则", int((time.time() - t) * 1000), 0,
+               "%s → %s（%s）" % (d.hop, d.plugin or d.action, d.reason[:80]))
+    else:
+        d = router.decide(query, manifests, tools, prefer_native=use_native,
+                          history=history)
+        tr.add("决策 hop1", int((time.time() - t) * 1000), 1,
+               "%s → %s（模型 %dms, prompt %d 字符）"
+               % (d.hop, d.plugin or d.action, d.llm_ms, d.prompt_chars))
+    # 库名回退：LLM 会把「订单」臆造成 order_db；必须在插件执行前修正。
+    # 平台传入 allowed_dbs（语义层已配置的库），未知库回退 default_db。
+    if allowed_dbs and d.plugin in ("nl2s", "dml"):
+        db_now = str((d.params or {}).get("db") or "").strip()
+        if db_now not in allowed_dbs:
+            cand = default_db if default_db in allowed_dbs else ""
+            if cand:
+                d.params = dict(d.params or {})
+                d.params["db"] = cand
+                tr.add("库名回退", 0, 0, "%s → %s" % (db_now or "<empty>", cand))
     result["decision"] = d.to_dict()
+    # 规则命中时 hop1 没有调模型，后续的 hop 计数要以此为基准。
+    base_hops = 0 if d.hop == "rule" else 1
 
     # 不需要插件：直接答
     if d.action != "call" or not d.plugin:
-        result["llm_hops"] = 1
+        result["llm_hops"] = base_hops
         answer = d.answer or d.reason or "（模型没有给出回答）"
         if d.reason.startswith("模型选择了未知插件"):
             answer = "模型想调用不存在的插件 %r，没有执行。请换个说法。" % d.plugin
         result["answer"] = answer
-        tr.add("完成", 0, 0, "未调用插件，LLM 跳数 = 1")
+        tr.add("完成", 0, 0, "未调用插件，LLM 跳数 = %d" % base_hops)
         result["trace"] = tr
         return result
 
     record = _find_record(plugins_root, d.plugin)
     if record is None or not record.ok:
-        result["llm_hops"] = 1
+        result["llm_hops"] = base_hops
         result["error"] = "插件 %s 不可用" % d.plugin
         result["answer"] = "插件 %s 当前不可用（%s）。" % (
             d.plugin, (record.error if record else "未找到"))
@@ -203,7 +233,8 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
             table = render.build_answer(query, d.plugin, env, with_sql=False)
             analysis_text = ""
             try:
-                from platform_app import analysis as analysismod
+                # 用同层的 analysis，不再反向 import platform_app（审计 C3）
+                from . import analysis as analysismod
                 analysis_text, ainfo = analysismod.analyze(
                     query, env.get("data") or {},
                     lambda msgs, timeout=60: router.llm.text(msgs, timeout=timeout)["text"])

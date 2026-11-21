@@ -1,0 +1,86 @@
+=== GREEN AFTER FIX · 2026-11-19 16:41:48 ===
+
+########## tests.team.test_platform_smoke ##########
+test_boss_login_then_kb_question (__main__.PlatformSmokeTest.test_boss_login_then_kb_question) ... 127.0.0.1 - "POST /api/login HTTP/1.1" 200 -
+127.0.0.1 - "POST /api/sessions HTTP/1.1" 200 -
+127.0.0.1 - "POST /api/chat HTTP/1.1" 200 -
+ok
+test_configured_password_drift_is_detectable (__main__.PlatformSmokeTest.test_configured_password_drift_is_detectable) ... ok
+test_cs_login_still_works (__main__.PlatformSmokeTest.test_cs_login_still_works) ... 127.0.0.1 - "POST /api/login HTTP/1.1" 200 -
+127.0.0.1 - "POST /api/sessions HTTP/1.1" 200 -
+ok
+test_health_and_plugins (__main__.PlatformSmokeTest.test_health_and_plugins) ... 127.0.0.1 - "GET /api/health HTTP/1.1" 200 -
+ok
+test_users_have_no_sensitive_fields (__main__.PlatformSmokeTest.test_users_have_no_sensitive_fields) ... 127.0.0.1 - "GET /api/users HTTP/1.1" 200 -
+ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 1.322s
+
+OK
+
+[exit=0]
+
+########## tests.team.test_kb_rbac ##########
+test_direct_path_honours_plugin_permission (__main__.KbPermissionTest.test_direct_path_honours_plugin_permission) ... ok
+test_empty_kb_falls_through (__main__.KbPermissionTest.test_empty_kb_falls_through) ... ok
+test_kb_registered_for_all_chat_roles (__main__.KbPermissionTest.test_kb_registered_for_all_chat_roles) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.380s
+
+OK
+
+[exit=0]
+
+########## tests.team.test_kb_confirm ##########
+test_kb_ingest_confirmation_reports_docs_and_chunks (__main__.KbConfirmTest.test_kb_ingest_confirmation_reports_docs_and_chunks) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.279s
+
+OK
+
+[exit=0]
+
+########## tests.team.test_gateway_contract ##########
+test_aggregate_health (__main__.GatewayContractTest.test_aggregate_health) ... [gw] "GET /api/v1/health HTTP/1.1" 200 -
+ok
+test_cors_echoes_origin_for_credentialed_requests (__main__.GatewayContractTest.test_cors_echoes_origin_for_credentialed_requests) ... [gw] "GET /api/v1/platform/api/users HTTP/1.1" 200 -
+ok
+test_cors_header_algorithm (__main__.GatewayContractTest.test_cors_header_algorithm) ... ok
+test_login_is_public (__main__.GatewayContractTest.test_login_is_public) ... [gw] "POST /api/v1/platform/api/login HTTP/1.1" 200 -
+ok
+test_other_platform_api_still_requires_auth (__main__.GatewayContractTest.test_other_platform_api_still_requires_auth) ... [gw] "GET /api/v1/platform/api/role HTTP/1.1" 401 -
+ok
+test_users_is_public_for_login_page (__main__.GatewayContractTest.test_users_is_public_for_login_page) ... [gw] "GET /api/v1/platform/api/users HTTP/1.1" 200 -
+ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 1.070s
+
+OK
+
+[exit=0]
+
+########## tests.team.test_stock_flow_api ##########
+test_missing_required_field_is_400 (__main__.StockFlowApiTest.test_missing_required_field_is_400) ... [recv] "POST /events HTTP/1.1" 400 -
+ok
+test_replay_clears_deadletter (__main__.StockFlowApiTest.test_replay_clears_deadletter) ... [recv] "POST /events HTTP/1.1" 200 -
+[recv] "POST /events HTTP/1.1" 409 -
+[recv] "GET /deadletter HTTP/1.1" 200 -
+[recv] "POST /events HTTP/1.1" 200 -
+[recv] "POST /replay HTTP/1.1" 200 -
+[recv] "GET /deadletter HTTP/1.1" 200 -
+ok
+test_unknown_event_type_is_400 (__main__.StockFlowApiTest.test_unknown_event_type_is_400) ... [recv] "POST /events HTTP/1.1" 400 -
+ok
+test_wrong_qty_type_is_400 (__main__.StockFlowApiTest.test_wrong_qty_type_is_400) ... [recv] "POST /events HTTP/1.1" 400 -
+ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.710s
+
+OK
+
+[exit=0]

@@ -55,9 +55,18 @@ def normalize_task(task, known):
     if t in TASK_ALIASES and TASK_ALIASES[t] in known:
         return TASK_ALIASES[t], None
     # 包含匹配（如「帮我发货」）
-    hits = [v for k, v in TASK_ALIASES.items() if k in t and v in known]
+    hits = [(len(k), v) for k, v in TASK_ALIASES.items() if k in t and v in known]
     if hits:
-        return sorted(set(hits))[0], None
+        # 最长别名优先：「处理退款」要赢过「退款」，「调整金额」要赢过「调整」。
+        # 同长度命中多个**不同**模板时必须是歧义，不能按字母序挑一个——
+        # 「调整订单备注」会同时命中「调整→金额」和「备注→备注」，
+        # sorted()[0] 会选中"改钱"的模板（审计 P2 #21）。
+        best = max(h[0] for h in hits)
+        cands = sorted({v for ln, v in hits if ln == best})
+        if len(cands) > 1:
+            return None, ("任务有歧义：「%s」可能对应 %s，请说明要改的是哪一个"
+                          % (t, "、".join(cands)))
+        return cands[0], None
     # 模板名本身出现在里面
     for k in known:
         if k in low:

@@ -1,6 +1,6 @@
 {
   "name": "nl2s",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "summary": "把中文问题转成 SQL，在指定库执行，返回结果行。",
   "when_to_use": "用户问数据、要指标、要榜单、要对比时用这个。",
   "when_not_to_use": "用户要导入 Excel/CSV 建表时用 e2s，不要用这个。",

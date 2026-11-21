@@ -41,7 +41,7 @@ def llm_config():
     cfg = getattr(c, "LLM_CONFIG", None) or {}
     base = cfg.get("api_base") or "https://api.siliconflow.cn/v1"
     key = cfg.get("api_key") or ""
-    model = cfg.get("model") or "deepseek-ai/DeepSeek-V3"
+    model = cfg.get("model") or "deepseek-ai/DeepSeek-V4.1-Flash"
     timeout = int(cfg.get("timeout") or 120)
     return base, key, model, timeout
 
@@ -54,7 +54,7 @@ def llm_available():
 
 
 def call_llm(messages, timeout=None):
-    """走云端 DeepSeek-V3（core._call_llm），不用本地 Ollama。"""
+    """走云端 DeepSeek-V4.1-Flash（core._call_llm），不用本地 Ollama。"""
     c = core()
     if timeout:
         return c._call_llm(messages, timeout=timeout)
@@ -87,24 +87,67 @@ def _read_agent_env():
     return out
 
 
+def _fallback_allowed():
+    """是否允许回退到 MYSQL_*（root）。
+
+    默认**不允许**。审计 P1 #5：静默回退 root 会让"漏配 .env"从只读变成
+    root 查数，而且没有任何告警——这是权限模型上最危险的一种"方便"。
+    本地演示确实需要时，显式设 `NL2S_ALLOW_ROOT_FALLBACK=1`。
+    """
+    return (os.environ.get("NL2S_ALLOW_ROOT_FALLBACK")
+            or _read_agent_env().get("NL2S_ALLOW_ROOT_FALLBACK") or ""
+            ).strip().lower() in ("1", "true", "yes", "on")
+
+
+def nl2s_credentials():
+    """返回 (user, password, kind)。kind = nl2s / root-fallback。
+
+    NL2S_DB_* 缺失且未显式允许回退时直接抛错，让"配置漏了"在启动阶段暴露，
+    而不是等一条查询用 root 跑完才发现。
+    """
+    env = _read_agent_env()
+    user = (os.environ.get("NL2S_DB_USER") or env.get("NL2S_DB_USER") or "").strip()
+    pwd = os.environ.get("NL2S_DB_PASSWORD")
+    if pwd is None:
+        pwd = env.get("NL2S_DB_PASSWORD")
+    if user and pwd is not None:
+        return user, pwd, "nl2s"
+
+    if not _fallback_allowed():
+        raise RuntimeError(
+            "缺少只读账号配置 NL2S_DB_USER / NL2S_DB_PASSWORD"
+            "（agent-plugins/.env 或环境变量）。已拒绝回退到 MYSQL_*（root）——"
+            "那会让只读查询变成 root 查询。确实需要本地演示时，"
+            "显式设置 NL2S_ALLOW_ROOT_FALLBACK=1。")
+
+    c = core()
+    cfg = getattr(c, "_CONFIG", None) or {}
+    user = os.environ.get("MYSQL_USER") or cfg.get("MYSQL_USER") or "root"
+    pwd = os.environ.get("MYSQL_PASSWORD")
+    if pwd is None:
+        pwd = cfg.get("MYSQL_PASSWORD") or ""
+    import sys
+    sys.stderr.write(
+        "[nl2s.db] 警告：正在用 MYSQL_*（%s）查数，不是只读账号。"
+        "仅限本地演示，生产必须配 NL2S_DB_*。\n" % user)
+    return user, pwd, "root-fallback"
+
+
 def mysql_url(db):
     """拼 SQLAlchemy URL。密码只进内存，绝不打印。
 
-    账号优先级：NL2S_DB_*（只读账号） > MYSQL_*（core 配置的 root）。
+    账号优先级：NL2S_DB_*（只读账号） > MYSQL_*（需显式开启回退）。
     生产必须走前者：只读要靠数据库授权保证，不能只靠 guard 自觉。
     """
-    c = core()
-    cfg = getattr(c, "_CONFIG", None) or {}
     env = _read_agent_env()
-    host = os.environ.get("MYSQL_HOST") or cfg.get("MYSQL_HOST") or "127.0.0.1"
-    port = os.environ.get("MYSQL_PORT") or cfg.get("MYSQL_PORT") or "3306"
-    user = (os.environ.get("NL2S_DB_USER") or env.get("NL2S_DB_USER")
-            or os.environ.get("MYSQL_USER") or cfg.get("MYSQL_USER") or "root")
-    pwd = os.environ.get("NL2S_DB_PASSWORD") or env.get("NL2S_DB_PASSWORD")
-    if pwd is None:
-        pwd = os.environ.get("MYSQL_PASSWORD")
-    if pwd is None:
-        pwd = cfg.get("MYSQL_PASSWORD") or ""
+    host = (os.environ.get("MYSQL_HOST") or env.get("MYSQL_HOST") or "")
+    port = (os.environ.get("MYSQL_PORT") or env.get("MYSQL_PORT") or "")
+    user, pwd, _kind = nl2s_credentials()
+    if not host or not port:
+        c = core()
+        cfg = getattr(c, "_CONFIG", None) or {}
+        host = host or cfg.get("MYSQL_HOST") or "127.0.0.1"
+        port = port or cfg.get("MYSQL_PORT") or "3306"
     from urllib.parse import quote_plus
     return "mysql+pymysql://%s:%s@%s:%s/%s?charset=utf8mb4" % (
         quote_plus(user), quote_plus(pwd), host, port, db)
@@ -145,6 +188,32 @@ def dispose_all():
         _ENGINES.clear()
 
 
+SYSTEM_DBS = ("information_schema", "mysql", "performance_schema", "sys")
+
+
+def list_databases():
+    """扫描 MySQL 服务器上真实存在的库（SHOW DATABASES），排除系统库。
+
+    为什么不用 catalog 目录当数据源：catalog 只记录"导入过语义层的库"，
+    和服务器实况会漂移；以前 /api/dbs 还误把 catalog 当"每库一个子目录"
+    来 list，接口永远返回空、前端下拉框只剩「自动识别」（2026-11-19 用户反馈）。
+    连不上返回 []，调用方自行降级。一次性扫描用完即弃，不进 engine 缓存。
+    """
+    try:
+        from sqlalchemy import create_engine, text
+        eng = create_engine(mysql_url(""), pool_pre_ping=True)
+        try:
+            with eng.connect() as conn:
+                rows = conn.execute(text("SHOW DATABASES")).fetchall()
+        finally:
+            eng.dispose()
+        return sorted(str(r[0]) for r in rows
+                      if r[0] not in SYSTEM_DBS
+                      and not str(r[0]).startswith("_"))
+    except Exception:  # noqa: BLE001 — 连不上/配置缺失都降级为空，前端有回退
+        return []
+
+
 def json_safe(v):
     """把 MySQL 返回的类型转成 json.dumps 能吃的类型。"""
     if v is None or isinstance(v, (bool, int, float, str)):
@@ -167,6 +236,46 @@ def json_safe(v):
     return str(v)
 
 
+_WARNED = set()
+
+
+def _warn_once(key, msg):
+    if key in _WARNED:
+        return
+    _WARNED.add(key)
+    sys.stderr.write("[nl2s.db] " + msg + "\n")
+
+
+def _query_timeout_ms():
+    try:
+        return max(1000, int(os.environ.get("NL2S_QUERY_TIMEOUT_MS") or 15000))
+    except (TypeError, ValueError):
+        return 15000
+
+
+def _apply_session_guards(conn):
+    """每次取到连接后设置会话级护栏。
+
+    1. 事务只读：真实边界仍是 GRANT，这层是纵深防御；
+    2. 执行超时：大表全扫会占满连接池，MAX_EXECUTION_TIME 让它在数据库侧
+       自己断掉，而不是等 HTTP 侧超时（审计 C7）。
+
+    失败不再静默 pass：老版本/MariaDB 不支持时打一次告警，别让"以为开了"
+    变成"其实没开"。
+    """
+    from sqlalchemy import text
+    try:
+        conn.execute(text("SET SESSION TRANSACTION READ ONLY"))
+    except Exception as e:  # noqa: BLE001
+        _warn_once("ro", "SET SESSION TRANSACTION READ ONLY 失败（%s: %s），"
+                         "只读边界仅剩数据库授权" % (type(e).__name__, e))
+    try:
+        conn.execute(text("SET SESSION MAX_EXECUTION_TIME=%d" % _query_timeout_ms()))
+    except Exception as e:  # noqa: BLE001
+        _warn_once("met", "SET SESSION MAX_EXECUTION_TIME 失败（%s），"
+                          "长查询不会被数据库侧中断" % type(e).__name__)
+
+
 def execute(sql, db, max_rows=100):
     """只读执行。返回 (rows: list[dict], column_names, error_message or None)。
 
@@ -182,10 +291,7 @@ def execute(sql, db, max_rows=100):
 
     eng = get_engine(db)
     with eng.connect() as conn:
-        try:
-            conn.execute(text("SET SESSION TRANSACTION READ ONLY"))
-        except Exception:
-            pass  # 老版本 MySQL 不支持就跳过，安全已由 guard_sql 保证
+        _apply_session_guards(conn)
         result = conn.execute(text(sql))
         cols = list(result.keys())
         raw = result.fetchmany(max_rows)

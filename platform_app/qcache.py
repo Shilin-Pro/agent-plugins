@@ -41,6 +41,7 @@
 import hashlib
 import os
 import re
+import sys
 
 # ---------------------------------------------------------------- 归一化
 
@@ -50,7 +51,7 @@ import re
 _NOISE = re.compile(
     r"(请问|麻烦|帮我|帮忙|我想知道|告诉一下|一下|"
     r"查查|查一下|查询|统计|看看|看一下|给我|请|谢了|"
-    r"分别是|是哪些|分别|的|了|呢|吗|吧|啊|呀)")
+    r"分别是|是哪些|分别|下的|上的|中的|的|了|呢|吗|吧|啊|呀)")
 _PUNCT = re.compile(r"[\s\u3000,，。.？?！!、;；:：\"\'（）()\[\]【】]+")
 
 # 同义词归一：把不同说法映射成标准词。
@@ -125,6 +126,63 @@ def _features(q):
     return ents, has_count, has_rank
 
 
+_TIME_RX = re.compile(
+    r"\d{4}\s*年(?:\s*\d{1,2}\s*月)?|\d{1,2}\s*月|\d{1,3}\s*(?:天|日|周)|最近\s*\d+\s*天")
+
+
+def _time_values(q):
+    """抽时间值（2026年1月 / 6月 / 最近7天）。
+
+    为什么必须进特征：normalize_syn 只抽中文残片，数字会被丢掉，
+    导致「2026年1月」和「2026年2月」归一成同一个 key，跨月命中缓存
+    返回另一个月的数字（实测 1 月 5 单 / 2 月 4 单，缓存返回 5）。
+    """
+    t = normalize(q)
+    return {re.sub(r"\s+", "", x) for x in _TIME_RX.findall(t)}
+
+
+_SALES_ITEM_RX = re.compile(r"(销量|卖了多少|卖得|卖的最|卖最多|卖出|件数|销售数量)")
+_SALES_ORDER_RX = re.compile(r"(销售额|成交额|营业额|实付|销售金额)")
+_RELATIVE_RX = re.compile(r"(最近|近\d|本月|这个月|上月|今年|去年|近一|近半|近三)")
+_TIME_SQL_RX = re.compile(
+    r"(ORDER_TIME|PAY_TIME|APPLY_TIME|FINISH_TIME|CREATED_AT|DATE_SUB|DATE_ADD|"
+    r"INTERVAL|NOW\s*\(|BETWEEN|>=|<=|>|<)", re.I)
+
+
+def cache_eligible(question, sql):
+    """缓存准入：拒绝“能跑但口径明显不对”的 SQL。
+
+    背景（2026-11-19 实测）：「最近什么产品卖的最多」生成/缓存了
+    `03_dim_product GROUP BY product_name COUNT(*)`——数的是商品行数，
+    没有销量事实表、也没有“最近”时间过滤；之后缓存命中直接返回
+    “团队验收商品 18”。命中就跳过 FAQ/LLM，所以必须在**沉淀前**拦住。
+
+    返回 (eligible, reason)。宁可漏缓存（慢几秒），不可缓存错答案。
+    """
+    q = (question or "").strip()
+    s = (sql or "")
+    up = s.upper()
+    has_item = "05_FACT_ORDER_ITEM" in up
+    has_order = "04_FACT_ORDER" in up
+    needs_item = bool(_SALES_ITEM_RX.search(q))
+    needs_order = bool(_SALES_ORDER_RX.search(q))
+
+    if needs_item and not has_item:
+        return False, "sales_question_without_item_fact"
+    if (needs_item or needs_order) and not (has_item or has_order):
+        return False, "sales_question_without_fact_table"
+    if ("产品" in q or "商品" in q) and (needs_item or needs_order) and not has_item:
+        return False, "product_sales_without_item_fact"
+    if _RELATIVE_RX.search(q) and not _TIME_SQL_RX.search(s):
+        return False, "relative_time_without_time_filter"
+    if _RELATIVE_RX.search(q) and re.search(
+            r"(NOW\s*\(|CURDATE|CURRENT_DATE)", s, re.I) \
+            and not re.search(r"MAX\s*\(\s*(ORDER_TIME|PAY_TIME|APPLY_TIME|FINISH_TIME|CREATED_AT)",
+                              s, re.I):
+        return False, "relative_time_not_anchored_to_data"
+    return True, ""
+
+
 def normalize_syn(q):
     """把问题压成一个与语序无关的特征串。
 
@@ -148,6 +206,9 @@ def normalize_syn(q):
         parts.append("#排序")
     parts.extend(sorted(ents))
     parts.extend("@" + v for v in sorted(_residual(q)))
+    parts.extend("@" + v for v in sorted(_time_values(q)))
+    # 去重但保持顺序（时间值可能和残片重叠，重复会让同义问法对不上）
+    parts = list(dict.fromkeys(parts))
     return "|".join(parts)
 
 
@@ -171,7 +232,10 @@ def _residual(q):
     宁可多切（多切只会漏命中，代价是慢 7 秒），不可少切（少切会给错答案）。
     """
     out = set()
-    for run in re.findall(r"[\u4e00-\u9fff]+", normalize(q)):
+    # 时间值单独抽成 @2026年1月 特征；这里先把时间词剥掉，
+    # 免得残留的「年/月下」让同义问法对不上。
+    text = _TIME_RX.sub("", normalize(q))
+    for run in re.findall(r"[\u4e00-\u9fff]+", text):
         buf = ""
         i, n = 0, len(run)
         while i < n:
@@ -341,6 +405,30 @@ class QueryCache(object):
         self.store.mark_pattern_stale(pattern_id)
 
     # ---------- 沉淀 ----------
+    def audit_ineligible(self, limit=100000):
+        """启动审计：把已沉淀但口径明显可疑的模式标记 stale（返回条数）。
+
+        只做“确定错”的规则（销量问题没有事实表/相对时间没有时间过滤），
+        不猜业务口径；宁可多留几条慢路径，不误删正常模式。
+        """
+        n = 0
+        try:
+            rows = self.store.list_query_patterns(include_stale=False, limit=limit)
+        except Exception:  # noqa: BLE001
+            return 0
+        for r in rows:
+            ok, why = cache_eligible(r.get("question") or "", r.get("sql_text") or "")
+            if ok:
+                continue
+            try:
+                self.invalidate(r.get("id"), "semantic_audit: " + why)
+            except Exception:  # noqa: BLE001
+                continue
+            n += 1
+            sys.stderr.write("[cache-audit] stale #%s %s\n"
+                             % (r.get("id"), (r.get("question") or "")[:40]))
+        return n
+
     def harvest(self, question, db, sql_text, plugin="nl2s", verified=False,
                 creator="", data_version="", scope=""):
         """把一次成功的查询存进知识库。返回 pattern_id（已存在则返回原 id）。
@@ -364,8 +452,8 @@ class QueryCache(object):
         if existing and same_ctx(existing):
             return existing.get("id")
 
-        # 2 同归一问题
-        existing = self.store.get_pattern_by_norm(norm, db)
+        # 2 同归一问题（同角色，唯一键含 scope）
+        existing = self.store.get_pattern_by_norm(norm, db, scope=scope)
         if existing and same_ctx(existing):
             return existing.get("id")
 

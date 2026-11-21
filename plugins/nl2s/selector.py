@@ -89,7 +89,24 @@ def load_index(catalog_dir, db):
         data = {"db": db, "tables": data}
     if not isinstance(data, dict) or not data.get("tables"):
         return None
+    # 把每张表 .md 正文挂到表条目上（_doc_of 会拼进 BM25 文档）。
+    # 正文含「取值」列样本——实体词（iPhone/小米/品牌名）只有这里有。
+    # 单文件都是 KB 级，11 张表一次读入 <5ms，不碰 200ms 选表预算。
+    for t in data["tables"]:
+        name = str(t.get("name") or "")
+        body = _read_table_md(catalog_dir, db, name)
+        if body:
+            t["_md"] = body
     return data
+
+
+def _read_table_md(catalog_dir, db, name, cap=8000):
+    p = os.path.join(_db_dir(catalog_dir, db), name + ".md")
+    try:
+        with open(p, encoding="utf-8") as f:
+            return f.read(cap)
+    except OSError:
+        return ""
 
 
 def load_glossary(catalog_dir, db):
@@ -153,8 +170,16 @@ def parent_tables(relations):
 # --------------------------------------------------------------------------
 def _doc_of(t):
     kw = t.get("keywords") or []
-    return " ".join([str(t.get("name") or ""), str(t.get("zh_desc") or ""),
-                     " ".join(str(k) for k in kw)])
+    parts = [str(t.get("name") or ""), str(t.get("zh_desc") or ""),
+             " ".join(str(k) for k in kw)]
+    # 表 .md 正文（含「取值」列样本）也是文档的一部分：
+    # _index.json 的 keywords 只有列名和少数概括词，实体词（iPhone/小米/品牌名）
+    # 都在取值样本里——不进文档的话，实体问法在选表就拿 0 分
+    # （实测踩过：「iPhone 卖了多少件」→ top_score 0.00 → NO_SCHEMA_FOUND）。
+    md = str(t.get("_md") or "")
+    if md:
+        parts.append(md)
+    return " ".join(parts)
 
 
 def select_tables_detail(question, index, glossary=None, relations=None,

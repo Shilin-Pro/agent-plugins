@@ -36,7 +36,7 @@
         "04_fact_order",
         "05_fact_order_item"
       ],
-      "formula": "SUM(paid_amount)（禁用 line_amount，那是 GMV）；只算 is_deleted=0 且状态为已完成/已发货/已退款"
+      "formula": "订单级销售额=SUM(paid_amount)（禁用 line_amount，那是 GMV）；按商品/单品汇总用 SUM(05_fact_order_item.line_amount)，回答时注明这是“商品行金额（GMV 口径）”，不要冒充订单实付；只算 is_deleted=0 且状态为已完成/已发货/已退款"
     },
     {
       "terms": [
@@ -95,6 +95,52 @@
         "04_fact_order"
       ],
       "formula": "退款单数/订单数"
+    },
+    {
+      "terms": [
+        "苹果",
+        "苹果手机",
+        "apple",
+        "iphone",
+        "ipad",
+        "macbook",
+        "华为",
+        "小米",
+        "联想",
+        "绿联",
+        "海信",
+        "海尔",
+        "美的",
+        "优衣库",
+        "安踏",
+        "兰蔻",
+        "飞鹤",
+        "薇诺娜",
+        "珀莱雅",
+        "金龙鱼",
+        "三只松鼠",
+        "苏泊尔",
+        "海澜之家"
+      ],
+      "tables": [
+        "03_dim_product"
+      ],
+      "formula": "品牌/商品实体词 → 03_dim_product（brand / product_name）；订单量需经 05_fact_order_item 关联"
+    },
+    {
+      "terms": [
+        "一级分类",
+        "二级分类",
+        "分类层级",
+        "分类下",
+        "各分类",
+        "分类分布"
+      ],
+      "tables": [
+        "01_dim_category",
+        "03_dim_product"
+      ],
+      "formula": "商品只挂在叶子分类（category_level=2/3）。统计一级分类要沿 parent_id 上卷到 category_level=1 再 COUNT(DISTINCT product_id)；直接 WHERE category_level=1 JOIN product 会得到 0。"
     }
   ]
 }

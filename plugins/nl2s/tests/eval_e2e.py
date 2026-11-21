@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""nl2s 端到端验收：真实连 MySQL、真实调云端 DeepSeek-V3。
+"""nl2s 端到端验收：真实连 MySQL、真实调云端 DeepSeek-V4.1-Flash。
 
     python -m plugins.nl2s.tests.eval_e2e
 
@@ -66,13 +66,25 @@ def run_one(q, kind):
 # 不比对具体数值（数值随数据变化）。目的是抓住「用错字段/用错口径」这类静默错误：
 #   实付金额写成 line_amount（那是 GMV）、客单价分母写成客户数（那是 ARPU）、
 #   「最高的商品」写成 LIMIT 100 等于没回答。
+# 演示库保证有数据的题：出现过“SQL 成功但被空结果修复清空”的静默错误，
+# 这里加非空门禁；数据重置后需同步更新。
+EXPECT_NONEMPTY = {
+    "2026年1月下的订单有多少": "演示库 2026-01 有订单",
+    "评分低于3分的评价有多少条": "演示库有 <3 分评价",
+    "一级分类下各有多少商品": "应上卷出 6 个一级分类",
+    "退货率最高的商品": "演示库有退款记录",
+}
+
 INTENT = {
-    "一共有多少个客户": (["customer_id"], []),
+    # 「多少个客户」COUNT(*) FROM 客户表 也正确（该表一行一个客户）
+    "一共有多少个客户": (["count", "02_dim_customer"], []),
     "每个城市的订单数": (["receiver_city", "group by"], []),
     "2026年1月下的订单有多少": (["2026-01-01", "order_time"], []),
     "一级分类下各有多少商品": (["category_level", "product_id"], []),
     "所有订单的实付金额总和是多少": (["paid_amount"], ["line_amount"]),
-    "销售额最高的前5个商品": (["paid_amount", "limit 5"], ["line_amount"]),
+    # 商品级销售额用明细行金额（GMV 口径）：订单 paid_amount 是订单级，
+    # JOIN 明细后按商品分组会重复累加，属于“看起来对的错数字”。
+    "销售额最高的前5个商品": (["line_amount", "limit 5"], ["paid_amount"]),
     "各个快递公司发货了多少单": (["express_company"], []),
     "退款金额最多的订单": (["refund_amount", "limit 1"], []),
     "评分低于3分的评价有多少条": (["rating"], []),
@@ -103,6 +115,11 @@ def main():
             r = {"question": q, "kind": kind, "ok": False, "error_code": "EXCEPTION",
                  "tables": [], "prompt_chars": 0, "select_ms": 0, "gen_ms": 0,
                  "sql": "", "row_count": 0, "repairs": 0, "elapsed_ms": 0}
+        if r.get("ok") and (r.get("row_count") or 0) <= 0 and q in EXPECT_NONEMPTY:
+            # 静默空结果必须判失败：SQL 跑通不等于答对
+            r["ok"] = False
+            r["error_code"] = "EMPTY_RESULT"
+            r["error_msg"] = "预期非空：" + EXPECT_NONEMPTY[q]
         ok_i, why_i = check_intent(q, r.get("sql") or "")
         r["intent_ok"] = ok_i
         r["intent_why"] = why_i

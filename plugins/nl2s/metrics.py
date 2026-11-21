@@ -232,6 +232,44 @@ def detect_filters(question, sem, metric):
     return kept
 
 
+# ---------------------------------------------------------------- 实体词守卫
+# 噪音表与 empty_repair.suspicious_total 保持同一张（metrics 刻意零依赖，
+# 不 import empty_repair/db，改动两处请同步）。
+# 维度词（品牌/城市/渠道…）也在噪音里：「各品牌销售额」是合法的 GROUP BY。
+_LEFTOVER_NOISE_RX = re.compile(
+    # 交替顺序必须是「先长后短」：单字动词放在最后，
+    # 否则「查一下」会先被单字"查"吃掉、残留"一下"误触发守卫（实测踩过）
+    r"(按照|根据|通过|针对|比较|较|偏|太|挺|很|非常|特别|稍微|略|有点"
+    r"|平均|占比|比例|同比|环比|增长|下降|最高|最低|最大|最小|最多|最少|中位数"
+    r"|总共|一共|所有|全部|截至|累计|卖了多少|卖了|卖出|销量|销售额|销售金额|营业额"
+    r"|交易额|金额|花费|花了|消费|收入|成本|利润|多少件|多少个|多少条|多少笔|多少单"
+    r"|多少位|多少次|多少|什么|几个|几件|几条|数量|总数|总量|订单数|客户数|件数|笔数"
+    r"|订单|商品|客户|用户|会员|产品|货品"
+    r"|品牌|品类|类目|分类|渠道|城市|地区|省份|月份|状态|等级|性别|评分|评价|退款|售后|库存|单价|价格"
+    r"|每个|各|按|分|分别|不同|哪些|排名|排行|top|前[0-9]+|最近|近|现在|目前|当前"
+    r"|上?个?月|本?月|上?个?年|今年|去年|年度|本月|上月|日|天|周|季度"
+    r"|是多少|是什么|情况|数据|统计|查询|看看|看一下|查一下|请问|麻烦|帮我|帮忙|告诉"
+    r"|从|把|跟|和|与|对"
+    r"|的|了|呢|吗|吧|啊|呀|件|个|条|笔|单|位|元|块钱|款"
+    r"|看|查|问|说|聊|谈|做)", re.I)
+
+
+def _covered_by_dims(left, sem):
+    """leftover 实体词是否被任何维度的取值/叫法覆盖（规范化的双向包含）。"""
+    left = re.sub(r"\s+", "", str(left or "")).lower()
+    if not left:
+        return True
+    for d in sem.get("dimensions") or []:
+        cands = list(d.get("values") or []) + list(d.get("synonyms") or [])
+        if d.get("label"):
+            cands.append(d["label"])
+        for c in cands:
+            nc = re.sub(r"\s+", "", str(c or "")).lower()
+            if nc and len(nc) >= 2 and (nc in left or left in nc):
+                return True
+    return False
+
+
 # ---------------------------------------------------------------- 时间
 def _source(sem):
     """库级默认数据源：事实表 + 别名 + 时间列。
@@ -247,15 +285,51 @@ def _source(sem):
     return table, alias, col
 
 
+def _catalog_version(db):
+    """数据版本 = catalog/_index.json 的 (mtime, size)。
+
+    和 `platform_app.qcache.data_version` 用同一口径，但这里不能 import 平台层
+    （插件不能反向依赖平台），所以各算一份。两边算法一致，值也一致。
+    """
+    root = os.environ.get("CATALOG_DIR") or os.path.join(
+        _AGENT_ROOT, "data", "catalog")
+    p = os.path.join(root, db, "_index.json")
+    try:
+        st = os.stat(p)
+        return "%d-%d" % (int(st.st_mtime), st.st_size)
+    except OSError:
+        return ""
+
+
+def clear_anchor(db=None):
+    """清掉数据截止日缓存。
+
+    导入新数据后必须让锚点失效，否则"本月/上月/最近7天"还按旧日期算，
+    错得很有迷惑性（审计 P1 #7）。默认按版本号自动失效，这个函数留给
+    "同一天重复导入、mtime 精度不够"的极端场景与运维脚本。
+    """
+    if db is None:
+        _ANCHOR.clear()
+    else:
+        for k in [k for k in _ANCHOR if k[0] == db]:
+            _ANCHOR.pop(k, None)
+
+
 def anchor(db, sem=None):
-    """数据截止日。业务库多半是历史快照，用 CURDATE() 会查到空。"""
-    if db in _ANCHOR:
-        return _ANCHOR[db]
+    """数据截止日。业务库多半是历史快照，用 CURDATE() 会查到空。
+
+    key 必须带数据版本：以前只用 db 做 key，且**永不过期**。
+    重新导入新数据后，平台是常驻进程，"本月销售额"仍按第一次的日期算——
+    缓存（qcache）会随 catalog 失效，锚点却不会，两边就错开了（审计 C1）。
+    """
+    key = (db, _catalog_version(db))
+    if key in _ANCHOR:
+        return _ANCHOR[key]
     sem = sem if sem is not None else (load(db) or {})
     table, alias, col = _source(sem)
     if not table or not col:
-        _ANCHOR[db] = datetime.datetime.now()
-        return _ANCHOR[db]
+        _ANCHOR[key] = datetime.datetime.now()
+        return _ANCHOR[key]
     try:
         from . import db as dbmod
         sql = "SELECT MAX(%s.%s) AS t FROM %s %s" % (alias, col, table, alias)
@@ -264,7 +338,7 @@ def anchor(db, sem=None):
         dt = datetime.datetime.fromisoformat(str(v)) if v else datetime.datetime.now()
     except Exception:  # noqa: BLE001  拿不到就退回今天，不阻断链路
         dt = datetime.datetime.now()
-    _ANCHOR[db] = dt
+    _ANCHOR[key] = dt
     return dt
 
 
@@ -438,6 +512,30 @@ def try_answer(question, db, max_rows=100, semantics_dir=None, anchor_dt=None):
         return {"skip": "指标 %s 不支持按 %s 过滤" % (
             metric["key"], "/".join("%s=%s" % x for x in bad_filters))}
     filters = [(d, v) for d, v, ok in filters_raw if ok]
+
+    # ---- 实体词守卫：问题里剥掉指标/维度/量词噪音后剩下的实体词，
+    # 必须已被某个维度取值消费掉。否则说明用户问的是某个具体实体
+    # （iPhone / 苹果手机 / MacBook），而它不是任何维度的取值——
+    # 继续走快路径会返回全局总数冒充实体的数据
+    # （实测：「iPhone 卖了多少件」→ 全库 21 件，看似正确的错数字）。
+    residue2 = question or ""
+    # 指标词/同义词/取值/维度叫法统一按大小写不敏感剥离，且**先长后短**：
+    # （实测踩过两个坑：①「GMV 是多少」同义词是小写 gmv，str.replace 剥不掉
+    #  大写 GMV，残留被守卫误当成实体；②先剥「客单价」会把「平均客单价」拆剩
+    #  「平均」，再剥同义词就扑空，残留又误触发守卫）
+    _strips = [term] + [x for x in (metric.get("synonyms") or []) if x]
+    _strips += [v for _d, v, _ok in filters_raw if v]
+    for d in dims:
+        _strips += [s for s in (d.get("synonyms") or []) if s]
+        if d.get("label"):
+            _strips.append(d["label"])
+    for s in sorted({x for x in _strips if x}, key=len, reverse=True):
+        residue2 = re.sub(re.escape(s), "", residue2, flags=re.I)
+    left = _LEFTOVER_NOISE_RX.sub("", re.sub(r"\s+", "", residue2)).lower()
+    left = re.sub(r"[\d.\-]+", "", left)
+    if len(left) >= 2 and not _covered_by_dims(left, sem):
+        return {"skip": "问题含实体词「%s」，它不是指标 %s 的任何维度取值，回退 LLM"
+                % (left[:12], metric["key"])}
 
     table, alias, time_col = _source(sem)
     col = metric.get("time_expr") or ("%s.%s" % (alias, time_col) if time_col else "")

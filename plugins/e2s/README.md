@@ -150,7 +150,7 @@ data/catalog/e2s_demo/
 |---|---|---|
 | 表名 / 字段名 / 类型 / 行数 / 全部取值 | **程序**（MySQL 查询） | 唯一事实来源，LLM 不许改 |
 | 主键 / 外键 | **程序**（`core.detect_relations` + 唯一性判定） | 不猜，判不出来就不写 |
-| `zh_desc` / 字段说明 / `keywords` | 云端 `DeepSeek-V3` 生成，失败退回规则 | 见下 |
+| `zh_desc` / 字段说明 / `keywords` | 云端 `DeepSeek-V4.1-Flash` 生成，失败退回规则 | 见下 |
 
 LLM 返回的表名/字段名必须能在真实结构里命中，否则**整条丢弃**
 （`catalog._validate_desc`，逻辑与 `core.apply_database_inference` 一致）。

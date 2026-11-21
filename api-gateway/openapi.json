@@ -1,0 +1,174 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "统一数据平台 API",
+    "version": "1.0.0",
+    "description": "Web 与桌面软件共用的统一接口。所有响应都是统一信封 {code,message,data,trace_id,ts}；code=0 表示成功。Web 端用登录 Cookie，桌面/脚本用 X-API-Key。网关前缀 /api/v1，后端零改动。"
+  },
+  "servers": [
+    { "url": "http://127.0.0.1:8900", "description": "本地统一网关" }
+  ],
+  "security": [
+    { "CookieAuth": [] },
+    { "ApiKeyAuth": [] }
+  ],
+  "tags": [
+    { "name": "gateway", "description": "网关自身" },
+    { "name": "auth", "description": "认证与身份" },
+    { "name": "chat", "description": "对话查数与写操作" },
+    { "name": "audit", "description": "审计与统计" },
+    { "name": "kb", "description": "企业知识库" },
+    { "name": "stock", "description": "商品流转事件" }
+  ],
+  "paths": {
+    "/api/v1/health": {
+      "get": {
+        "tags": ["gateway"], "summary": "聚合健康检查", "security": [],
+        "responses": { "200": { "description": "两个后端均正常", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Envelope" } } } }, "503": { "description": "有后端不可用" } }
+      }
+    },
+    "/api/v1/openapi.json": {
+      "get": { "tags": ["gateway"], "summary": "获取本接口契约", "security": [], "responses": { "200": { "description": "OpenAPI 文档" } } }
+    },
+    "/api/v1/platform/api/users": {
+      "get": { "tags": ["auth"], "summary": "账号列表（登录页用，仅 id/name）", "security": [], "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/platform/api/login": {
+      "post": {
+        "tags": ["auth"], "summary": "登录并下发会话 Cookie", "security": [],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["user_id", "password"], "properties": { "user_id": { "type": "string", "example": "u_analyst" }, "password": { "type": "string", "example": "<默认口令见 data/platform/initial_password.txt>" } } } } } },
+        "responses": { "200": { "description": "成功，响应头带 Set-Cookie" }, "401": { "description": "账号或口令错误" }, "429": { "description": "触发反爆破限速" } }
+      }
+    },
+    "/api/v1/platform/api/logout": {
+      "post": { "tags": ["auth"], "summary": "登出并清除会话", "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/platform/api/role": {
+      "get": { "tags": ["auth"], "summary": "当前身份与权限（角色来自服务端，前端不可切）", "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/platform/api/sessions": {
+      "get": { "tags": ["chat"], "summary": "会话列表", "parameters": [], "responses": { "200": { "description": "成功" } } },
+      "post": { "tags": ["chat"], "summary": "新建会话", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "title": { "type": "string" } } } } } }, "responses": { "201": { "description": "成功" } } }
+    },
+    "/api/v1/platform/api/sessions/{sid}": {
+      "get": { "tags": ["chat"], "summary": "会话详情（含消息）", "parameters": [ { "name": "sid", "in": "path", "required": true, "schema": { "type": "string" } } ], "responses": { "200": { "description": "成功" } } },
+      "delete": { "tags": ["chat"], "summary": "删除会话", "parameters": [ { "name": "sid", "in": "path", "required": true, "schema": { "type": "string" } } ], "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/platform/api/chat": {
+      "post": {
+        "tags": ["chat"], "summary": "发消息（核心：自然语言查数/写操作）",
+        "description": "写操作类问题会返回 needs_confirm 待确认卡片，需再调 confirm 接口执行。身份只来自会话，body 里的 user_id 一律忽略。",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["text"], "properties": { "text": { "type": "string", "example": "上个月各城市的订单数" }, "session_id": { "type": "string", "description": "不传则自动新建会话" } } } } } },
+        "responses": { "200": { "description": "成功，data 内为回答内容" }, "400": { "description": "消息为空" }, "403": { "description": "无权访问该会话" } }
+      }
+    },
+    "/api/v1/platform/api/pending": {
+      "get": { "tags": ["chat"], "summary": "待确认写操作列表", "parameters": [ { "name": "session_id", "in": "query", "required": true, "schema": { "type": "string" } } ], "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/platform/api/confirm/{pid}": {
+      "post": { "tags": ["chat"], "summary": "确认执行写操作", "parameters": [ { "name": "pid", "in": "path", "required": true, "schema": { "type": "string" } } ], "responses": { "200": { "description": "成功" }, "409": { "description": "重复确认或令牌失效" } } }
+    },
+    "/api/v1/platform/api/cancel/{pid}": {
+      "post": { "tags": ["chat"], "summary": "取消待确认", "parameters": [ { "name": "pid", "in": "path", "required": true, "schema": { "type": "string" } } ], "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/platform/api/audit": {
+      "get": { "tags": ["audit"], "summary": "审计流水", "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/platform/api/audit/writes": {
+      "get": { "tags": ["audit"], "summary": "写操作审计", "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/platform/api/stats/summary": {
+      "get": { "tags": ["audit"], "summary": "用量汇总", "parameters": [ { "name": "days", "in": "query", "schema": { "type": "integer", "default": 30 } } ], "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/platform/api/stats/questions": {
+      "get": { "tags": ["audit"], "summary": "高频问题", "parameters": [ { "name": "days", "in": "query", "schema": { "type": "integer", "default": 30 } } ], "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/platform/api/stats/failures": {
+      "get": { "tags": ["audit"], "summary": "失败原因分布", "parameters": [ { "name": "days", "in": "query", "schema": { "type": "integer", "default": 30 } } ], "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/platform/api/stats/intents": {
+      "get": { "tags": ["audit"], "summary": "意图热点", "parameters": [ { "name": "days", "in": "query", "schema": { "type": "integer", "default": 30 } } ], "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/platform/api/saved": {
+      "get": { "tags": ["chat"], "summary": "沉淀查询列表", "responses": { "200": { "description": "成功" } } },
+      "post": { "tags": ["chat"], "summary": "沉淀一个查询", "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/platform/api/kb/patterns": {
+      "get": { "tags": ["kb"], "summary": "知识库模式列表", "parameters": [ { "name": "db", "in": "query", "schema": { "type": "string" } } ], "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/platform/api/kb/stats": {
+      "get": { "tags": ["kb"], "summary": "知识库命中统计", "parameters": [ { "name": "days", "in": "query", "schema": { "type": "integer", "default": 30 } } ], "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/platform/api/kb/lookup": {
+      "get": { "tags": ["kb"], "summary": "查询知识库命中", "parameters": [ { "name": "q", "in": "query", "required": true, "schema": { "type": "string" } } ], "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/platform/api/kb/candidates": {
+      "get": { "tags": ["kb"], "summary": "待沉淀候选", "parameters": [ { "name": "days", "in": "query", "schema": { "type": "integer", "default": 30 } } ], "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/platform/api/kb/harvest": {
+      "get": { "tags": ["kb"], "summary": "采集监控", "parameters": [ { "name": "days", "in": "query", "schema": { "type": "integer", "default": 7 } } ], "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/platform/api/kb/promote": {
+      "post": { "tags": ["kb"], "summary": "把候选沉淀入知识库", "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/stock/events": {
+      "post": {
+        "tags": ["stock"], "summary": "商品状态事件入库（核心）",
+        "description": "强制要求 X-API-Key。事件源一产生就 POST，写库成功才回 200；失败回 409/503 供重投。event_id 幂等。",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StockEvent" } } } },
+        "responses": { "200": { "description": "入库成功（含 duplicate）" }, "400": { "description": "报文不合规" }, "409": { "description": "业务规则拒绝：非法流转/库存不足" }, "503": { "description": "系统错误，可重投" } }
+      }
+    },
+    "/api/v1/stock/health": {
+      "get": { "tags": ["stock"], "summary": "商品服务存活 + DB 连通", "responses": { "200": { "description": "正常" } } }
+    },
+    "/api/v1/stock/stats": {
+      "get": { "tags": ["stock"], "summary": "事件成功率/失败数", "parameters": [ { "name": "minutes", "in": "query", "schema": { "type": "integer", "default": 60 } } ], "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/stock/latency": {
+      "get": { "tags": ["stock"], "summary": "入库处理耗时 p50/p95", "parameters": [ { "name": "minutes", "in": "query", "schema": { "type": "integer", "default": 60 } } ], "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/stock/deadletter": {
+      "get": { "tags": ["stock"], "summary": "失败事件列表", "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/stock/stock": {
+      "get": { "tags": ["stock"], "summary": "各状态商品汇总", "responses": { "200": { "description": "成功" } } }
+    },
+    "/api/v1/stock/replay": {
+      "post": { "tags": ["stock"], "summary": "从台账重放失败事件", "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["event_id"], "properties": { "event_id": { "type": "string" } } } } } }, "responses": { "200": { "description": "重放结果" }, "404": { "description": "没有该失败事件" } } }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "CookieAuth": { "type": "apiKey", "in": "cookie", "name": "agent_sid", "description": "Web 登录后下发的 HttpOnly 会话 Cookie" },
+      "ApiKeyAuth": { "type": "apiKey", "in": "header", "name": "X-API-Key", "description": "桌面软件/脚本/事件源使用；网关据此建立服务端会话" }
+    },
+    "schemas": {
+      "Envelope": {
+        "type": "object",
+        "required": ["code", "message", "data", "trace_id"],
+        "properties": {
+          "code": { "type": "integer", "description": "0=成功；40001 参数错/40101 未认证/40301 无权限/40401 不存在/40901 冲突/42901 限流/50001 内部/50201 后端不可用/50401 超时", "example": 0 },
+          "message": { "type": "string", "example": "ok" },
+          "data": { "description": "后端原始响应体，结构随接口不同" },
+          "trace_id": { "type": "string", "description": "链路追踪 ID，排查问题时提供它", "example": "a1b2c3d4e5f60718" },
+          "ts": { "type": "integer", "description": "网关处理时间戳（毫秒）" }
+        }
+      },
+      "StockEvent": {
+        "type": "object",
+        "required": ["event_id", "event_type", "event_time", "source", "payload"],
+        "properties": {
+          "event_id": { "type": "string", "description": "全局唯一幂等键，重投同 ID 不会重复入库", "example": "WMS-20261119-0001" },
+          "event_type": { "type": "string", "enum": ["product_produced", "product_received", "product_sold"], "description": "生产入库 / 转仓待售 / 售出" },
+          "event_time": { "type": "string", "description": "YYYY-MM-DD HH:MM:SS", "example": "2026-11-19 15:30:00" },
+          "source": { "type": "string", "description": "事件来源系统", "example": "wms" },
+          "payload": {
+            "type": "object",
+            "description": "按 event_type 不同：produced 需 sku_code/product_name/category_id/brand/list_price/sale_price/cost_price/qty；received 与 sold 需 product_id/qty（received 另需 warehouse，sold 另需 order_no）"
+          }
+        }
+      }
+    }
+  }
+}

@@ -6,6 +6,7 @@ ERRORS = {
     "BAD_PARAMS": "参数缺失或类型不对",
     "FILE_NOT_FOUND": "文件不存在",
     "UNSUPPORTED_FORMAT": "不支持的文件格式",
+    "PATH_NOT_ALLOWED": "路径不在允许导入的目录内",
     "PARSE_FAILED": "解析不出表头或没有有效行",
     "DB_UNAVAILABLE": "连不上数据库",
     "TABLE_NOT_FOUND": "表不存在",
@@ -13,6 +14,7 @@ ERRORS = {
     "SQL_FAILED": "SQL 执行报错",
     "NO_SCHEMA_FOUND": "检索不到相关表",
     "TIMEOUT": "执行超时",
+    "BUSY": "并发已满，请稍后重试",
     # 写操作相关（dml 用）
     "TEMPLATE_UNSAFE": "模板 SQL 不合格，拒绝执行",
     "AFFECTED_MISMATCH": "影响行数与预期不符，已回滚",

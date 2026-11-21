@@ -12,6 +12,7 @@
     python run_all_tests.py --all            # 全跑
     python run_all_tests.py --only selftest_metrics
     python run_all_tests.py --all --json results/test_report.json
+    python run_all_tests.py --python D:/Anaconda/python.exe   # 指定解释器
 
 判定：子进程退出码非 0，或输出里出现以 FAIL 开头的行，即视为该套失败。
 """
@@ -41,13 +42,30 @@ SUITES = [
     ("orchestrator.tests.test_registry", "插件注册表", "offline"),
     ("orchestrator.tests.test_router", "意图路由", "offline"),
     ("orchestrator.tests.test_dispatch", "进程内分发", "offline"),
+    ("orchestrator.tests.test_llm_breaker", "LLM 熔断与降级", "offline"),
     ("plugins.nl2s.semantics_lint", "语义配置对账 lint", "offline"),
     ("plugins.nl2s.tests.selftest_prompt", "prompt 拼装·主表必选", "offline"),
+    ("plugins.nl2s.tests.selftest_faq", "FAQ+RAG 口径知识层", "offline"),
+    ("plugins.nl2s.tests.selftest_empty_repair", "空结果修复回路", "offline"),
+    ("plugins.kb.tests.selftest_kb", "知识库插件", "offline"),
+    ("tests.team.test_platform_smoke", "团队验收·平台冒烟与知识库问答", "offline"),
+    ("tests.team.test_cache_time", "团队验收·缓存时间隔离", "offline"),
+    ("tests.team.test_login_simple", "团队验收·登录简化", "offline"),
+    ("tests.team.test_cache_quality", "团队验收·缓存质量", "offline"),
+    ("tests.team.test_transcript", "团队验收·会话记录", "offline"),
+    ("tests.team.test_kb_rbac", "团队验收·知识库权限", "offline"),
+    ("tests.team.test_kb_relevance", "团队验收·知识库相关度", "offline"),
+    ("tests.team.test_kb_confirm", "团队验收·写确认卡片", "offline"),
+    ("tests.team.test_gateway_contract", "团队验收·网关契约", "offline"),
 
     ("plugins.nl2s.tests.selftest_selector", "选表", "db"),
     ("plugins.nl2s.tests.selftest_guard", "SQL 安全校验", "db"),
     ("plugins.nl2s.tests.selftest_metrics", "指标语义层", "db"),
     ("plugins.nl2s.tests.eval_metrics_200", "200 题评测", "db"),
+    ("platform_app.tests.selftest_sql_disclosure", "SQL 透出（对话/审计排错）", "db"),
+    ("platform_app.tests.selftest_dbs_endpoint", "库选择器·扫描真实数据库", "db"),
+    ("tests.team.test_stock_flow_api", "团队验收·库存事件流", "db"),
+    ("tests.team.test_nl2s_semantics", "团队验收·nl2s 语义回归", "db"),
 
     ("plugins.nl2s.tests.acceptance", "契约验收 4 项", "llm"),
     ("plugins.nl2s.tests.eval_e2e", "端到端 12 题", "llm"),
@@ -61,10 +79,10 @@ def _env():
     return e
 
 
-def run_suite(mod, label, timeout_s=900):
+def run_suite(mod, label, timeout_s=900, python=None):
     t0 = time.time()
     try:
-        p = subprocess.run([sys.executable, "-m", mod], cwd=ROOT,
+        p = subprocess.run([python or sys.executable, "-m", mod], cwd=ROOT,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            timeout=timeout_s, env=_env())
         out = p.stdout.decode("utf-8", "replace")
@@ -110,6 +128,36 @@ def run_suite(mod, label, timeout_s=900):
             "count_line": count_line, "note": note, "output": out}
 
 
+def _pick_python(requested=""):
+    """决定用哪个解释器跑子进程（审计 P2 #17）。
+
+    优先级：--python 显式指定 > 当前解释器（装了 sqlalchemy）> 项目 venv。
+    以前固定用 sys.executable，在只有 pip 的精简解释器里，DML 套件会因
+    缺 sqlalchemy 假失败——不是代码错，是解释器选错，报告却写「7/8 通过」。
+    """
+    if requested:
+        return os.path.abspath(requested)
+
+    try:
+        import sqlalchemy  # noqa: F401
+        return sys.executable          # 当前解释器依赖齐全，直接用
+    except ImportError:
+        pass
+
+    # 自动发现项目 venv（excel2mysql/.venv，与 agent-plugins 平级）
+    cand = [os.path.join(ROOT, "..", "excel2mysql", ".venv",
+                         "Scripts" if os.name == "nt" else "bin", "python.exe"
+                         if os.name == "nt" else "python"),
+            os.path.join(ROOT, ".venv",
+                         "Scripts" if os.name == "nt" else "bin",
+                         "python.exe" if os.name == "nt" else "python")]
+    for p in cand:
+        p = os.path.normpath(p)
+        if os.path.isfile(p):
+            return p
+    return sys.executable               # 都没有就用当前，让报错说话
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", action="store_true", help="含数据库用例")
@@ -117,7 +165,11 @@ def main():
     ap.add_argument("--all", action="store_true", help="全跑")
     ap.add_argument("--only", default="", help="只跑名字含该子串的套件")
     ap.add_argument("--json", default="", help="把结果写成 JSON")
+    ap.add_argument("--python", default="",
+                    help="子进程用的解释器（缺依赖时自动回退到项目 venv）")
     a = ap.parse_args()
+
+    py = _pick_python(a.python)
 
     groups = {"offline"}
     if a.all or a.db or a.llm:
@@ -128,17 +180,9 @@ def main():
     todo = [s for s in SUITES
             if s[2] in groups and (not a.only or a.only in s[0])]
 
-    # 解释器预检：项目依赖装在 Anaconda 里，WorkBuddy 自带的 python 只有一个 pip。
-    # 用错解释器时，db/llm 组会全军覆没且报「未配置 LLM_API_KEY」这种误导性错误。
-    try:
-        import sqlalchemy  # noqa: F401
-        has_sa = True
-    except ImportError:
-        has_sa = False
-    if not has_sa and groups & {"db", "llm"}:
-        print("⚠ 当前解释器没装 sqlalchemy：%s" % sys.executable)
-        print("  数据库/模型用例会全部失败。换一个装了依赖的解释器，例如：")
-        print(r"  D:\Anaconda\python.exe run_all_tests.py --all")
+    # 解释器预检：换了自动挑选的 venv 会在这里如实说明。
+    if py != sys.executable:
+        print("ℹ 子进程解释器：%s" % py)
         print("-" * 74)
 
     print("=" * 74)
@@ -148,7 +192,7 @@ def main():
     rows = []
     for mod, label, grp in todo:
         print("-> %-28s %s ..." % (label, mod), end="", flush=True)
-        r = run_suite(mod, label)
+        r = run_suite(mod, label, python=py)
         rows.append(r)
         print("\r%-2s %-28s %-6.1fs %s" % (
             "OK" if r["ok"] else "XX", label, r["seconds"],

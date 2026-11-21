@@ -13,13 +13,14 @@
 3. 确定性参数与 core 保持一致：temperature=0 / top_p=1 / top_k=1 / seed 固定，
    服务端不接受时自动去掉重试（与 core 的处理方式一致）。
 """
+import http.client
 import json
 import os
 import re
 import sys
+import threading
 import time
-import urllib.error
-import urllib.request
+import urllib.parse
 
 try:
     from . import paths
@@ -28,11 +29,54 @@ except ImportError:  # 允许 python orchestrator/llm.py 直接跑
 
 
 DEFAULT_BASE = "https://api.siliconflow.cn/v1"
-DEFAULT_MODEL = "deepseek-ai/DeepSeek-V3"
+DEFAULT_MODEL = "deepseek-ai/DeepSeek-V4.1-Flash"
 DEFAULT_TIMEOUT = 120
 
 _KEY_RE = re.compile(r"(sk-[A-Za-z0-9_\-]{6,})")
 _BEARER_RE = re.compile(r"(Bearer\s+)\S+")
+
+
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name) or default)
+    except (TypeError, ValueError):
+        return default
+
+
+# 重试与熔断（审计 P2 #22 / C7）
+# 以前 5xx/网络错误直接抛给用户，且每次新建 TLS 连接（多 200~500ms）。
+RETRIES = max(0, _env_int("ORCH_LLM_RETRIES", 2))
+BREAKER_THRESHOLD = max(1, _env_int("ORCH_LLM_BREAKER_THRESHOLD", 5))
+BREAKER_WINDOW_S = max(10, _env_int("ORCH_LLM_BREAKER_WINDOW", 60))
+BREAKER_HOLD_S = max(5, _env_int("ORCH_LLM_BREAKER_HOLD", 30))
+
+# 熔断器优先用共享实例（excel2mysql/llm_breaker.py，CLOSED/OPEN/HALF_OPEN 三态）。
+# 为什么必须共享：nl2s 的 SQL 生成、e2s 的类型推断都走 core._call_llm，
+# 与本模块调的是同一个云端服务——熔断状态不互通的话，hop1 秒挂了，
+# SQL 生成还在各自干等 60s 超时（审计 C7 的原始问题）。
+# 共享模块加载失败时，用下面的进程内兜底（语义等价的旧实现）。
+_BREAKER_MOD = None
+_BREAKER_TRIED = False
+
+# 本地兜底状态（仅当共享模块加载失败时使用）
+_LOCAL_LOCK = threading.Lock()
+_LOCAL = {"fails": [], "open_until": 0.0, "reason": "", "probing": False}
+
+
+def _get_breaker_mod():
+    global _BREAKER_MOD, _BREAKER_TRIED
+    if _BREAKER_TRIED:
+        return _BREAKER_MOD
+    _BREAKER_TRIED = True
+    try:
+        if paths.E2M_DIR not in sys.path:
+            sys.path.insert(0, paths.E2M_DIR)
+        import llm_breaker
+        _BREAKER_MOD = llm_breaker
+    except Exception as e:  # noqa: BLE001
+        warn("无法加载共享熔断器（%s），退化为进程内计数" % type(e).__name__)
+        _BREAKER_MOD = None
+    return _BREAKER_MOD
 
 
 def redact(text):
@@ -128,6 +172,7 @@ def config():
             "deterministic": bool(lc.get("deterministic", True)),
             "seed": int(lc.get("seed") or 42),
             "temperature": float(lc.get("temperature") or 0.0),
+            "enable_thinking": bool(lc.get("enable_thinking")),
             "source": "core.LLM_CONFIG",
         }
 
@@ -145,6 +190,8 @@ def config():
             "deterministic": True,
             "seed": 42,
             "temperature": 0.0,
+            "enable_thinking": (env.get("LLM_ENABLE_THINKING") or "0")
+                               not in ("0", "false", "False", "no"),
             "source": ".env",
         }
 
@@ -172,29 +219,184 @@ def config_summary():
 
 # ---------------------------------------------------------------- HTTP
 
-def _post(payload, timeout):
+# 线程内复用一个连接。以前每次 urlopen 都新建 TLS 会话，
+# 一次决策 + 一次总结就多花 400~1000ms；常驻服务里这个开销是纯浪费。
+# 用 thread-local 而不是全局锁：不同请求线程互不阻塞。
+_TLS = threading.local()
+
+
+def _close_conn():
+    conn = getattr(_TLS, "conn", None)
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+    _TLS.conn = None
+    _TLS.key = None
+
+
+def _conn_for(url, timeout):
+    u = urllib.parse.urlsplit(url)
+    key = (u.scheme, u.hostname, u.port or (443 if u.scheme == "https" else 80))
+    conn = getattr(_TLS, "conn", None)
+    if conn is not None and getattr(_TLS, "key", None) == key:
+        conn.timeout = timeout
+        return conn, u
+    _close_conn()
+    if key[0] == "https":
+        conn = http.client.HTTPSConnection(key[1], key[2], timeout=timeout)
+    else:
+        conn = http.client.HTTPConnection(key[1], key[2], timeout=timeout)
+    _TLS.conn = conn
+    _TLS.key = key
+    return conn, u
+
+
+def _breaker_state():
+    """调用前检查。返回 (open, wait_s, reason, probe_state)。
+
+    probe_state 为 "half_open" 表示本次调用是半开探测——它成功/失败的
+    记账方式与普通调用不同（成功直接闭合，失败立刻重新熔断），
+    所以必须一路传给 _record_ok/_record_fail。
+    """
+    mod = _get_breaker_mod()
+    if mod is not None:
+        try:
+            probe = mod.check()          # OPEN 时抛 BreakerOpen
+            return False, 0, "", probe
+        except mod.BreakerOpen as e:
+            return True, e.wait_s, e.reason, None
+    # ---- 本地兜底（共享模块不可用时）----
+    with _LOCAL_LOCK:
+        now = time.time()
+        if _LOCAL["open_until"] > now:
+            return True, int(_LOCAL["open_until"] - now) + 1, _LOCAL["reason"], None
+        if _LOCAL["open_until"] > 0.0:
+            # 冷却到期 → 半开：只放行一个探测，其余请求继续按 OPEN 拒绝
+            if _LOCAL["probing"]:
+                return True, 1, _LOCAL["reason"] + "（半开探测中）", None
+            _LOCAL["probing"] = True
+            return False, 0, "", "half_open"
+        return False, 0, "", None          # 完全正常，不占用探测名额
+
+
+def _record_fail(reason, probe_state=None):
+    """记失败；窗口内到阈值就熔断一段时间，避免每个用户都等满超时。"""
+    mod = _get_breaker_mod()
+    if mod is not None:
+        mod.fail(reason, probe_state=probe_state)
+        return
+    with _LOCAL_LOCK:
+        now = time.time()
+        if probe_state == "half_open":
+            _LOCAL["open_until"] = now + BREAKER_HOLD_S
+            _LOCAL["reason"] = reason[:160]
+            _LOCAL["probing"] = False
+            warn("半开探测失败，继续熔断 %ds：%s" % (BREAKER_HOLD_S, reason[:120]))
+            return
+        _LOCAL["fails"].append(now)
+        while _LOCAL["fails"] and now - _LOCAL["fails"][0] > BREAKER_WINDOW_S:
+            _LOCAL["fails"].pop(0)
+        if len(_LOCAL["fails"]) >= BREAKER_THRESHOLD:
+            _LOCAL["open_until"] = now + BREAKER_HOLD_S
+            _LOCAL["reason"] = reason[:160]
+            _LOCAL["fails"] = []
+            _LOCAL["probing"] = False
+            warn("LLM 连续失败 %d 次，熔断 %ds：%s"
+                 % (BREAKER_THRESHOLD, BREAKER_HOLD_S, reason[:120]))
+
+
+def _record_ok(probe_state=None):
+    mod = _get_breaker_mod()
+    if mod is not None:
+        mod.ok(probe_state=probe_state)
+        return
+    with _LOCAL_LOCK:
+        _LOCAL["fails"] = []
+        _LOCAL["open_until"] = 0.0
+        _LOCAL["reason"] = ""
+        _LOCAL["probing"] = False
+
+
+def breaker_status():
+    """给 /api/health 和前端提示用的快照（无敏感信息）。"""
+    mod = _get_breaker_mod()
+    if mod is not None:
+        st = mod.status()
+    else:
+        with _LOCAL_LOCK:
+            now = time.time()
+            open_ = _LOCAL["open_until"] > now
+            st = {"name": "llm", "open": open_,
+                  "wait_s": int(_LOCAL["open_until"] - now) + 1 if open_ else 0,
+                  "reason": _LOCAL["reason"] if open_ else "",
+                  "recent_failures": len(_LOCAL["fails"]),
+                  "threshold": BREAKER_THRESHOLD,
+                  "window_s": BREAKER_WINDOW_S,
+                  "hold_s": BREAKER_HOLD_S,
+                  "probing": _LOCAL["probing"]}
+    st["backend"] = "shared" if mod is not None else "local"
+    return st
+
+
+def _post_once(payload, timeout):
     cfg = config()
     url = cfg["base"].rstrip("/") + "/chat/completions"
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(
-        url, data=data,
-        headers={"Authorization": "Bearer " + cfg["key"],
-                 "Content-Type": "application/json"},
-        method="POST")
+    headers = {"Authorization": "Bearer " + cfg["key"],
+               "Content-Type": "application/json",
+               "Accept": "application/json",
+               "Connection": "keep-alive"}
+    conn, u = _conn_for(url, timeout)
+    path = u.path + (("?" + u.query) if u.query else "")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8", "replace"))
-    except urllib.error.HTTPError as e:
-        body = ""
-        try:
-            body = e.read().decode("utf-8", "replace")
-        except Exception:  # noqa: BLE001
-            pass
-        raise LLMError("HTTP %s %s" % (e.code, body[:200]), status=e.code, body=body)
-    except urllib.error.URLError as e:
-        raise LLMError("网络错误: %s" % e.reason)
+        conn.request("POST", path, body=data, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+    except (http.client.HTTPException, OSError) as e:
+        _close_conn()          # 连接坏了必须丢弃，否则下次还用它
+        raise LLMError("网络错误: %s: %s" % (type(e).__name__, e))
+    text = raw.decode("utf-8", "replace")
+    if resp.status >= 400:
+        raise LLMError("HTTP %s %s" % (resp.status, text[:200]),
+                       status=resp.status, body=text)
+    try:
+        return json.loads(text)
     except json.JSONDecodeError as e:
         raise LLMError("返回不是合法 JSON: %s" % e)
+
+
+def _retryable(e):
+    """4xx（除 408/429）是参数/鉴权问题，重试没有意义。"""
+    if e.status is None:
+        return True
+    if e.status in (408, 429):
+        return True
+    return e.status >= 500
+
+
+def _post(payload, timeout):
+    open_, wait_s, reason, probe = _breaker_state()
+    if open_:
+        raise LLMError("LLM 服务熔断中（约 %ds 后重试）：%s" % (wait_s, reason))
+
+    last = None
+    for attempt in range(RETRIES + 1):
+        try:
+            data = _post_once(payload, timeout)
+            _record_ok(probe)
+            return data
+        except LLMError as e:
+            last = e
+            if not _retryable(e) or attempt >= RETRIES:
+                break
+            backoff = min(4.0, 0.5 * (2 ** attempt))
+            warn("LLM 请求失败（%s），%.1fs 后重试 %d/%d"
+                 % (e, backoff, attempt + 1, RETRIES))
+            time.sleep(backoff)
+    _record_fail(str(last), probe_state=probe)
+    raise last
 
 
 def chat(messages, tools=None, tool_choice=None, timeout=None,
@@ -212,6 +414,7 @@ def chat(messages, tools=None, tool_choice=None, timeout=None,
         "n": 1,
         "max_tokens": int(max_tokens or cfg["max_tokens"]),
         "temperature": cfg["temperature"] if temperature is None else temperature,
+        "enable_thinking": cfg.get("enable_thinking", False),
     }
     if tools:
         payload["tools"] = tools
