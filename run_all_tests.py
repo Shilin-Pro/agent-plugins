@@ -60,6 +60,7 @@ SUITES = [
     ("plugins.kb.tests.selftest_kb", "知识库插件", "offline"),
     ("plugins.e2s.tests.test_rules", "规则生成与双重复核", "offline"),
     ("tests.unit.test_schema_store", "schema 知识块存储", "offline"),
+    ("platform_app.tests.test_learning_brute", "自学习暴力测试", "offline"),
     ("tests.team.test_platform_smoke", "团队验收·平台冒烟与知识库问答", "offline"),
     ("tests.team.test_cache_time", "团队验收·缓存时间隔离", "offline"),
     ("tests.team.test_login_simple", "团队验收·登录简化", "offline"),

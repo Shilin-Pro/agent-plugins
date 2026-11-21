@@ -42,6 +42,7 @@ from platform_app import analysis as analysismod  # noqa: E402
 from platform_app import context as ctxmod  # noqa: E402
 from platform_app import store as storemod  # noqa: E402
 from platform_app import transcript  # noqa: E402
+from platform_app import learning as learnmod  # noqa: E402
 
 DATA_DIR = os.path.join(ROOT, "data", "platform")
 STORE = storemod.Store(os.path.join(DATA_DIR, "platform.db"))
@@ -1754,6 +1755,199 @@ class Handler(BaseHTTPRequestHandler):
             out["hint"] = err.get("hint") or ""
         return self._send_json(out, 200 if ok else 400)
 
+    # ---------------- 自学习 ----------------
+    def _semantics(self, db):
+        try:
+            from plugins.nl2s import metrics as metricmod
+            return metricmod.load(db) or {}
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def _prev_has_sql(self, sid):
+        for m in STORE.recent_messages(sid, limit=6, role="assistant"):
+            if (m.get("meta") or {}).get("sql"):
+                return True
+        return False
+
+    def _last_sql_answer(self, sid):
+        for m in STORE.recent_messages(sid, limit=6, role="assistant"):
+            meta = m.get("meta") or {}
+            if meta.get("sql"):
+                return {"question": "", "sql": meta["sql"], "db": meta.get("db") or "",
+                        "rows": [{"rows": meta.get("row_count") or 0}]}
+        return None
+
+    def _learning_chat_fn(self):
+        def chat_fn(msgs):
+            r = ollm.chat(msgs, timeout=120)
+            return (r.get("message") or {}).get("content") or ""
+        return chat_fn
+
+    def _learning_turn(self, sid, text, card, user):
+        """纠错回合：联合学习 → 澄清/候选，消息与卡片状态一起落库。"""
+        if card is None:
+            prev = self._last_sql_answer(sid)
+            if not prev:
+                return self._send_json(
+                    {"ok": False,
+                     "error": "没有可纠正的数据回答（只有查数结果能纠错）"}, 400)
+            ev = {"question": prev["question"], "sql": prev["sql"],
+                  "db": prev["db"], "rows": prev["rows"],
+                  "correction": text, "history": [], "clarify_question": ""}
+            card_id = STORE.learning_start(sid, prev["db"], prev["question"],
+                                           prev["sql"], "other", ev,
+                                           created_by=(user or {}).get("id"))
+            card = STORE.learning_get(card_id)
+        else:
+            card_id = card["id"]
+            if learnmod.is_cancel(text):
+                STORE.learning_update(card_id, status="rejected")
+                STORE.add_message(sid, "assistant", "已取消，这条纠错不会进入知识库。",
+                                  {"learning_card": card_id, "kind": "learning"})
+                STORE.add_audit(sid, "learning", "cancel",
+                                {"card": card_id}, True, "", 0, user=user)
+                return self._send_json({"ok": True, "cancelled": True})
+
+        ev = json.loads(card["evidence"] or "{}")
+        state = {"question": ev.get("question") or card["question"],
+                 "sql": ev.get("sql") or card["sql_text"],
+                 "db": card["db_name"],
+                 "rows_preview": ev.get("rows") or [],
+                 "correction": ev.get("correction") or "",
+                 "history": ev.get("history") or [],
+                 "clarify_question": ev.get("clarify_question") or "",
+                 "semantics": self._semantics(card["db_name"])}
+
+        out = learnmod.analyze(state, self._learning_chat_fn(),
+                               tables=None, columns_of=None)
+
+        # 澄清轮次管理：最多 ROUNDS_MAX 轮，学不明白就转人工
+        rounds = int(card.get("rounds") or 0)
+        status = "clarifying"
+        note = ""
+        if out.get("clarify"):
+            rounds += 1
+            ev["clarify_question"] = out["clarify"]["question"]
+            if rounds >= learnmod.ROUNDS_MAX:
+                status = "needs_human"
+                note = "已达澄清上限"
+        if out.get("card"):
+            ev["tables"] = out["card"].get("tables") or []
+            ev["columns"] = out["card"].get("columns") or []
+            status = "pending"
+            conflict = 1 if out["card"].get("kind") == "metric" else 0
+            STORE.learning_update(card_id, status=status, rounds=rounds,
+                                  kind=out["card"].get("kind") or "rule",
+                                  text=out["card"].get("text") or "",
+                                  category=out.get("category") or "",
+                                  evidence=json.dumps(ev, ensure_ascii=False),
+                                  conflict=conflict)
+            STORE.add_audit(sid, "learning", "candidate",
+                            {"card": card_id, "kind": out["card"].get("kind")},
+                            True, out["card"].get("text") or "", 0, user=user)
+        else:
+            if status == "clarifying":
+                ev["history"] = ev.get("history") or []
+                ev["history"].append({"q": ev.get("clarify_question") or "",
+                                      "a": text if card["status"] == "clarifying"
+                                      and card_id != (card.get("id") if card else None)
+                                      else text})
+            STORE.learning_update(card_id, status=status, rounds=rounds,
+                                  category=out.get("category") or "",
+                                  evidence=json.dumps(ev, ensure_ascii=False))
+            if status == "needs_human":
+                STORE.add_audit(sid, "learning", "needs_human",
+                                {"card": card_id}, True, note or out.get("diagnosis"),
+                                0, user=user)
+
+        reply = out.get("reply") or "这条纠错已记录，待人工补充口径。"
+        STORE.add_message(sid, "assistant", reply,
+                          {"learning_card": card_id, "kind": "learning",
+                           "learning_status": status})
+        STORE.add_audit(sid, "learning", "turn",
+                        {"card": card_id, "status": status,
+                         "category": out.get("category")},
+                        True, out.get("diagnosis") or "", 0, user=user)
+        return self._send_json({"ok": True, "reply": reply,
+                                "learning_card": card_id,
+                                "learning_status": status})
+
+    def _learning_approve(self, body, user):
+        """审批：approve=核对引用后写入向量库；reject=驳回。"""
+        try:
+            card_id = int(body.get("card_id") or 0)
+        except (TypeError, ValueError):
+            return self._send_json({"ok": False, "error": "card_id 非法"}, 400)
+        card = STORE.learning_get(card_id)
+        if not card or card["status"] != "pending":
+            return self._send_json(
+                {"ok": False, "error": "知识卡不存在或不在待审批状态"}, 409)
+        decision = (body.get("decision") or "").strip().lower()
+        if decision not in ("approve", "reject"):
+            return self._send_json({"ok": False, "error": "decision 必须是 approve/reject"},
+                                   400)
+        if decision == "reject":
+            STORE.learning_update(card_id, status="rejected",
+                                  updated_by=(user or {}).get("id"))
+            STORE.add_audit(None, "learning", "reject", {"card": card_id},
+                            True, "", 0, user=user)
+            return self._send_json({"ok": True, "decision": "reject"})
+
+        ev = json.loads(card["evidence"] or "{}")
+        db = card["db_name"]
+        cand = {"kind": card["kind"], "text": card["text"],
+                "tables": ev.get("tables") or [],
+                "columns": ev.get("columns") or []}
+        try:
+            from plugins.nl2s import columns as ncols
+            tables = ncols.catalog_tables(opaths.CATALOG_DIR, db)
+            def columns_of(t):
+                return {c.get("name") for c in
+                        (ncols.table_columns(opaths.CATALOG_DIR, db, t) or [])}
+            why = learnmod.refs_error(cand, set(tables), columns_of)
+        except Exception as e:  # noqa: BLE001
+            why = "catalog 校验失败：%s" % e
+        if why:
+            return self._send_json(
+                {"ok": False, "error": "规则引用无法核对：%s" % why}, 409)
+
+        kind = "metric" if card["kind"] == "metric" else "rule"
+        chunk = {"kind": kind, "table_name": "",
+                 "heading": "card:%d" % card_id,
+                 "text": "%s（涉及 %s）" % (card["text"],
+                                           "、".join(cand["tables"]) or "全库"),
+                 "payload": json.dumps({"card": card_id,
+                                        "question": card["question"],
+                                        "sql": card["sql_text"],
+                                        "by": (user or {}).get("id")},
+                                       ensure_ascii=False)}
+        chunk_err = ""
+        try:
+            from pluginlib.schema_store import SchemaStore, embed_available
+            st = SchemaStore()
+            try:
+                stat = st.upsert(db, [chunk], do_embed=embed_available())
+            finally:
+                st.close()
+        except Exception as e:  # noqa: BLE001
+            stat = {}
+            chunk_err = "%s: %s" % (type(e).__name__, e)
+
+        STORE.learning_update(card_id, status="confirmed",
+                              updated_by=(user or {}).get("id"))
+        STORE.add_audit(None, "learning", "approve",
+                        {"card": card_id, "kind": kind, "db": db},
+                        not chunk_err,
+                        json.dumps(stat, ensure_ascii=False)[:400] if stat
+                        else chunk_err,
+                        0, user=user,
+                        error_code="" if not chunk_err else "KB_WRITE_FAILED")
+        out = {"ok": not chunk_err, "decision": "approve", "chunk_stat": stat}
+        if chunk_err:
+            out["error"] = ("审批已确认，但写入向量库失败：%s（规则文本在 _rules 状态里保留）"
+                            % chunk_err)
+        return self._send_json(out, 200 if not chunk_err else 500)
+
     def _send_json(self, obj, code=200, headers=None):
         body = json.dumps(obj, ensure_ascii=False, default=_json_serial).encode("utf-8")
         self.send_response(code)
@@ -2129,6 +2323,17 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/import/preview":
                 return self._import_preview(body, user)
+            if path == "/api/learning/pending":
+                if user.get("role") not in ("boss", "ops"):
+                    return self._send_json(
+                        {"ok": False, "error": "仅 boss/ops 可审批知识卡"}, 403)
+                return self._send_json({"ok": True,
+                                        "items": STORE.learning_pending()})
+            if path == "/api/learning/approve":
+                if user.get("role") not in ("boss", "ops"):
+                    return self._send_json(
+                        {"ok": False, "error": "仅 boss/ops 可审批知识卡"}, 403)
+                return self._learning_approve(body, user)
             if path == "/api/import/commit":
                 return self._import_commit(body, user)
 
@@ -2138,6 +2343,15 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/chat":
                 sid = body.get("session_id")
                 text = (body.get("text") or "").strip()
+                # ---- 自学习拦截（在正常问答链路之前）----
+                # 触发优先级：进行中的澄清卡 > 纠正句式。
+                # 误判的代价被设计成无害：学习 agent 最多多问一句澄清，
+                # 不确认就永不进知识库。
+                open_card = STORE.learning_open_by_session(sid)
+                if open_card and open_card["status"] == "clarifying":
+                    return self._learning_turn(sid, text, open_card, user)
+                if learnmod.looks_like_correction(text, self._prev_has_sql(sid)):
+                    return self._learning_turn(sid, text, None, user)
                 # 注意：body 里的 user_id 一律忽略，身份只来自会话
                 if not text:
                     return self._send_json({"ok": False, "error": "消息为空"}, 400)

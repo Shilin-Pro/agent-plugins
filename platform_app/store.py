@@ -207,6 +207,26 @@ CREATE TABLE IF NOT EXISTS confirm_task (
   finished_at REAL,
   result TEXT
 );
+
+CREATE TABLE IF NOT EXISTS knowledge_card (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT,
+  db_name TEXT DEFAULT '',
+  question TEXT DEFAULT '',
+  sql_text TEXT DEFAULT '',
+  category TEXT DEFAULT '',
+  kind TEXT DEFAULT 'rule',
+  text TEXT DEFAULT '',
+  evidence TEXT DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'clarifying',
+  rounds INTEGER NOT NULL DEFAULT 0,
+  conflict INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT DEFAULT '',
+  created_at REAL,
+  updated_at REAL,
+  updated_by TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_kc_status ON knowledge_card(status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ct_status ON confirm_task(status, expires_at);
 CREATE INDEX IF NOT EXISTS idx_ct_sess ON confirm_task(session_id, created_at DESC);
 """
@@ -219,7 +239,8 @@ def _migrate(conn):
             return {r[1] for r in conn.execute("PRAGMA table_info(%s)" % table).fetchall()}
         except Exception:
             return set()
-    for table, add in (("audit", [("user_id", "TEXT"), ("dept", "TEXT"),
+    for table, add in (("knowledge_card", [("updated_by", "TEXT")]),
+                       ("audit", [("user_id", "TEXT"), ("dept", "TEXT"),
                                   ("role", "TEXT"), ("error_code", "TEXT")]),
                        ("sessions", [("user_id", "TEXT")]),
                        ("users", [("password_hash", "TEXT")]),
@@ -350,6 +371,78 @@ class Store(object):
             conn.execute("PRAGMA busy_timeout=30000")
             self._conn_obj = conn
         return self._conn_obj
+
+    def recent_messages(self, sid, limit=6, role=None):
+        """最近消息（新→旧）。meta 解析成 dict；供自学习取上一答。"""
+        sql = ("SELECT id, role, content, meta, created_at FROM messages"
+               " WHERE session_id=?")
+        args = [sid]
+        if role:
+            sql += " AND role=?"
+            args.append(role)
+        sql += " ORDER BY id DESC LIMIT ?"
+        args.append(limit)
+        with self._lock, self._conn() as c:
+            out = []
+            for r in c.execute(sql, args):
+                d = dict(r)
+                try:
+                    d["meta"] = json.loads(d["meta"] or "{}")
+                except ValueError:
+                    d["meta"] = {}
+                out.append(d)
+            return out
+
+    # ---------------- 知识卡（自学习） ----------------
+    def learning_start(self, sid, db, question, sql_text, category,
+                       evidence, created_by):
+        now = time.time()
+        with self._lock, self._conn() as c:
+            cur = c.execute(
+                "INSERT INTO knowledge_card (session_id, db_name, question,"
+                " sql_text, category, evidence, status, rounds, created_by,"
+                " created_at, updated_at) VALUES (?,?,?,?,?,?, 'clarifying',0,?,?,?)",
+                (sid, db, question, sql_text, category,
+                 json.dumps(evidence, ensure_ascii=False), created_by, now, now))
+            return cur.lastrowid
+
+    def learning_get(self, card_id):
+        with self._lock, self._conn() as c:
+            r = c.execute("SELECT * FROM knowledge_card WHERE id=?",
+                          (card_id,)).fetchone()
+            return dict(r) if r else None
+
+    def learning_open_by_session(self, sid):
+        """该会话最新的未结卡（clarifying/pending）。没有则 None。"""
+        with self._lock, self._conn() as c:
+            r = c.execute(
+                "SELECT * FROM knowledge_card WHERE session_id=? AND"
+                " status IN ('clarifying','pending') ORDER BY id DESC LIMIT 1",
+                (sid,)).fetchone()
+            return dict(r) if r else None
+
+    def learning_update(self, card_id, **fields):
+        fields = dict(fields)
+        fields["updated_at"] = time.time()
+        sets = ", ".join("%s=?" % k for k in fields)
+        with self._lock, self._conn() as c:
+            c.execute("UPDATE knowledge_card SET %s WHERE id=?" % sets,
+                      list(fields.values()) + [card_id])
+
+    def learning_pending(self, limit=50):
+        with self._lock, self._conn() as c:
+            rows = c.execute(
+                "SELECT * FROM knowledge_card WHERE status='pending'"
+                " ORDER BY updated_at DESC LIMIT ?", (limit,)).fetchall()
+            return [dict(r) for r in rows]
+
+    def learning_stats(self, days=30):
+        since = time.time() - days * 86400
+        with self._lock, self._conn() as c:
+            rows = c.execute(
+                "SELECT status, COUNT(*) n FROM knowledge_card WHERE created_at>=?"
+                " GROUP BY status", (since,)).fetchall()
+            return {r["status"]: r["n"] for r in rows}
 
     def close(self):
         with self._lock:

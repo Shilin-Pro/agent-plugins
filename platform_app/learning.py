@@ -1,0 +1,188 @@
+# -*- coding: utf-8 -*-
+"""自学习 agent：把「用户纠正」变成可审批的知识候选。
+
+分工（用户 2026-11-21 定稿）：
+  - 普通用户：完成**强关联**——上一问 + 上一答 + 纠正句 联合学习，
+    信息不够时 agent 反问（用户作答），产出知识候选
+  - boss/ops：**审批**——候选只有审批通过才写入知识库，防止越学越乱
+  - 本模块只负责"提出候选"，不含任何写知识库的动作
+
+设计要点：
+  - 触发用确定性信号（上一条是数据回答 + 纠正句式/「纠正：」前缀），
+    不赌 LLM 分类；宁可漏触发（用户还有按钮），不要误触发
+  - 联合学习输出**结构化** JSON（类别/诊断/澄清问句/候选），
+    候选带 tables/columns 引用，进库前能被程序核对
+  - 澄清最多 ROUNDS_MAX 轮：agent 没学明白就明说"存成待办，人工补充"，
+    不能无限追问把用户拖死
+  - 反问的选项尽量来自真实口径（status_groups/枚举），用户点选而不是打字
+"""
+import json
+import re
+
+CORRECTION_RE = re.compile(
+    r"(不对|错了|查错|没查对|不是这个|不是我要|应该是|我说的是|"
+    r"重新查|纠正|答案不对|数字不对|口径不对|怎么是)")
+ROUNDS_MAX = 2
+
+SYSTEM = """你是业务数据问答系统的「知识纠偏员」。用户对上一个数据回答不满意，
+给出了一句纠正。你的任务：
+1. 结合【上一问/上一答 SQL/结果摘要/纠正句】，判断错在哪一类：
+   metric=口径错, filter=缺过滤条件, join=关联错, entity=取值/实体错, other
+2. 决定下一步：
+   - 信息足够 → 给出知识候选（一句话规则，供人工审批后进知识库）
+   - 信息不够 → 提一个**用户能直接回答**的澄清问题；
+     如果选项能从给定枚举/口径里取，必须给 options（用户点选，不让他打字）
+3. 规则候选只能引用【真实结构】里存在的表和列（列写成 表名.列名）。
+4. 不确定就不要编。宁可多问一句，也不要把猜测写成规则。
+
+只输出 JSON，不要解释：
+{"category":"filter",
+ "diagnosis":"缺了状态过滤",
+ "need_clarify":false,
+ "clarify":null,
+ "candidate":{"kind":"rule","text":"…","tables":["…"],"columns":["表.列"]}}
+need_clarify=true 时 candidate 必须为 null，clarify 形如
+{"question":"按哪种状态统计？","options":["已完成","已发货","已退款"]}。
+"""
+
+
+def looks_like_correction(text, prev_has_sql=False):
+    """是否触发学习 agent。宁缺勿滥：没有上一条数据回答就绝不触发。"""
+    t = (text or "").strip()
+    if not prev_has_sql or not t:
+        return False
+    if t.startswith("纠正："):
+        return True
+    return bool(CORRECTION_RE.search(t))
+
+
+def is_cancel(text):
+    return (text or "").strip() in ("取消", "算了", "不用了", "不学了")
+
+
+def _parse_json(reply):
+    i, j = (reply or "").find("{"), (reply or "").rfind("}")
+    if i < 0 or j < 0:
+        return None
+    try:
+        return json.loads((reply or "")[i:j + 1])
+    except ValueError:
+        return None
+
+
+def refs_error(candidate, tables, columns_of):
+    """候选引用核对。tables=该库全部表名；columns_of(t)=该表全部列名。"""
+    if not isinstance(candidate, dict):
+        return "候选不是对象"
+    if not (candidate.get("text") or "").strip():
+        return "候选内容为空"
+    for t in (candidate.get("tables") or []):
+        if str(t) not in tables:
+            return "表 %s 不存在" % t
+    for c in (candidate.get("columns") or []):
+        c = str(c).strip("` ")
+        if "." in c:
+            t, col = c.split(".", 1)
+            if t not in tables:
+                return "表 %s 不存在" % t
+            if col not in columns_of(t):
+                return "%s 没有列 %s" % (t, col)
+        else:
+            if not any(c in columns_of(t) for t in tables):
+                return "列 %s 不存在" % c
+    return ""
+
+
+def analyze(state, chat_fn, tables=None, columns_of=None, options_hint=None):
+    """联合学习。返回 dict：
+      {category, diagnosis, reply, card:{kind,text,tables,columns}|None,
+       clarify:{question,options}|None, refs_error, raw_ok}
+    chat_fn(messages)->str：LLM 调用（可注入假实现）。
+    options_hint：真实口径/枚举（给澄清问题提供可点选项）。
+    """
+    q = (state.get("question") or "").strip()
+    sql = (state.get("sql") or "").strip()
+    rows_preview = json.dumps(state.get("rows_preview") or [], ensure_ascii=False)[:400]
+    corr = (state.get("correction") or "").strip()
+    history = state.get("history") or []
+    sem = state.get("semantics") or {}
+
+    user = json.dumps({
+        "上一问": q, "上一答SQL": sql[:900], "结果摘要": rows_preview,
+        "纠正句": corr,
+        "此前澄清问答": history[-6:],
+        "真实口径提示": {k: sem[k] for k in ("status_groups", "notes") if sem.get(k)},
+        "枚举选项提示": options_hint or [],
+    }, ensure_ascii=False)
+
+    reply = ""
+    data = None
+    try:
+        reply = chat_fn([{"role": "system", "content": SYSTEM},
+                         {"role": "user", "content": user}])
+        data = _parse_json(reply)
+    except Exception as e:  # noqa: BLE001  学习失败不能拖垮对话
+        return {"category": "other", "diagnosis": "学习服务异常：%s" % e,
+                "reply": "知识纠偏暂时不可用（%s）。这条问答先记下来，稍后再试。"
+                         % type(e).__name__,
+                "card": None, "clarify": None, "refs_error": "service", "raw_ok": False}
+
+    if not isinstance(data, dict):
+        return {"category": "other", "diagnosis": "输出无法解析",
+                "reply": "没能理解这次纠正，请换种说法（比如「应该是按已发货统计」）。",
+                "card": None, "clarify": None, "refs_error": "parse", "raw_ok": False}
+
+    cat = str(data.get("category") or "other")
+    diag = str(data.get("diagnosis") or "").strip()
+    need_clarify = bool(data.get("need_clarify"))
+    cand = data.get("candidate") if isinstance(data.get("candidate"), dict) else None
+    cla = data.get("clarify") if isinstance(data.get("clarify"), dict) else None
+
+    out = {"category": cat, "diagnosis": diag, "raw_ok": True,
+           "card": None, "clarify": None, "refs_error": ""}
+
+    if need_clarify or (not cand and isinstance(cla, dict) and cla.get("question")):
+        q = str((cla or {}).get("question") or "").strip()
+        opts = [str(x) for x in ((cla or {}).get("options") or [])][:8]
+        if options_hint and not opts:
+            opts = [str(x) for x in options_hint][:8]
+        if not q:  # 模型说要多问却没给出问题 → 降级为候选缺失
+            out["reply"] = "知道了。这条纠错先记下，需要人工补充口径（暂未生成候选）。"
+            return out
+        out["clarify"] = {"question": q, "options": opts}
+        out["reply"] = q
+        return out
+
+    if cand and (cand.get("text") or "").strip():
+        err = refs_error(cand, tables or set(), columns_of or (lambda t: set()))
+        out["refs_error"] = err
+        if err:
+            # 引用编造：不产生候选，转为澄清——把真实表/列给它看，让它重新组织
+            out["clarify"] = {"question": (
+                "你说的「%s」在库结构里对不上（%s）。"
+                "能换个说法吗？比如具体想按哪个字段/哪类状态统计？"
+                % ((cand.get("text") or "")[:60], err)), "options": []}
+            out["reply"] = out["clarify"]["question"]
+            return out
+        out["card"] = {"kind": str(cand.get("kind") or "rule"),
+                       "text": str(cand.get("text")).strip(),
+                       "tables": [str(x) for x in (cand.get("tables") or [])],
+                       "columns": [str(x) for x in (cand.get("columns") or [])]}
+        out["reply"] = ("我理解是这样：%s\n\n"
+                        "拟记入知识库的规则：**%s**\n（需 %s 审批后生效）"
+                        % (diag or "已对照上一问与纠正。", out["card"]["text"],
+                           "boss/ops"))
+        return out
+
+    out["reply"] = (diag or "这条纠错先记下来，需要人工补充口径。")
+    return out
+
+
+def merge_answer(state, answer):
+    """把用户对澄清问题的回答并进上下文（联合学习的第二轮输入）。"""
+    st = dict(state)
+    st["history"] = list(st.get("history") or []) + [
+        {"q": state.get("clarify_question") or "", "a": (answer or "").strip()}]
+    st["correction"] = ((state.get("correction") or "") + "；补充：" +
+                        (answer or "").strip())[:600]
+    return st

@@ -269,6 +269,10 @@ tbody tr:hover td{background:#fafbfc}
 .imp-fitem b:hover{color:var(--bad)}
 .imp-ddl{margin-top:10px;font-size:12.5px;color:var(--muted)}
 .imp-ddl summary{cursor:pointer;color:var(--blue)}
+.learn-act{margin-top:6px}
+.learn-btn{font-size:12px;color:var(--muted);border:1px solid var(--line);
+  border-radius:6px;padding:3px 9px;background:#fff}
+.learn-btn:hover{color:var(--blue);border-color:var(--blue)}
 .imp-ok{margin-top:12px;padding:10px 12px;border-radius:var(--radius-sm);
   background:var(--ok-weak);color:var(--ok);font-size:13px}
 .imp-err{margin-top:12px;padding:10px 12px;border-radius:var(--radius-sm);
@@ -951,6 +955,22 @@ async function importCommit(ack){
   });
 })();
 
+async function learnApprove(id, decision){
+  const d=await api("/api/learning/approve",
+    {method:"POST",body:JSON.stringify({card_id:id,decision:decision})});
+  if(!d.ok){ toast(d.error||"操作失败"); }
+  else{ toast(decision==="approve"?"已通过并写入知识库":"已驳回"); }
+  loadDashboard();
+}
+
+function startCorrect(mid){
+  const inp=document.getElementById("input");
+  if(!inp) return;
+  inp.value="纠正：";
+  inp.focus();
+  toast("已进入纠错：说明哪里不对，或直接回答系统的问题（输入「取消」退出）");
+}
+
 function askImported(db){
   const sel=document.getElementById("dbSel");
   if(sel){
@@ -1023,6 +1043,8 @@ function msgHtml(m){
   let sqlHtml="";
   if(meta.sql){
     const src=meta.sql_source||(meta.cache_hit?"cache":(meta.path||"llm"));
+    extra+='<div class="learn-act"><button class="learn-btn" '
+      +'onclick="startCorrect(\''+esc(m.id)+'\')">✎ 纠正这条</button></div>';
     sqlHtml='<details class="sqlbox"><summary>查看 SQL<span class="src">'+esc(src)+
       '</span></summary><pre>'+esc(meta.sql)+"</pre></details>";
   }
@@ -1102,6 +1124,20 @@ function card(k,v,s,color){
 async function loadDashboard(){
   const s=await api("/api/stats/summary?days=30");
   const qs=await api("/api/stats/questions?days=30");
+  const kn=await api("/api/learning/pending").catch(function(){return {items:[]};});
+  if(kn.items&&kn.items.length){
+    let k='<div class="panel"><h3>知识审批 <span class="sub">自学习候选，boss/ops 决定是否入库</span></h3><table><tbody>';
+    kn.items.forEach(function(c){
+      k+='<tr><td><b>#'+c.id+'</b> ['+esc(c.kind)+'] '+esc(c.text||"")+
+        '<div class="sub">问：'+esc(c.question||"")+'　DB：<code>'+esc(c.db_name||"")+'</code>　'+
+        (c.conflict?'<span style="color:#b26b00">⚠ 涉及口径，请人工裁决</span>':'')+
+        '</div><div class="acts" style="margin-top:6px">'+
+        '<button class="btn ok" onclick="learnApprove('+c.id+',\'approve\')">通过入库</button>'+
+        '<button class="btn no" onclick="learnApprove('+c.id+',\'reject\')">驳回</button></div></td></tr>';
+    });
+    k+='</tbody></table></div>';
+    h+=k;
+  }
   let h='<div class="cards">'+
     card("总调用",s.total||0,"近 "+(s.days||30)+" 天")+
     card("成功率",(s.success_rate||0)+"%",(s.ok||0)+" 次成功",(s.success_rate||0)>=90?"#12865a":"#b26b00")+
