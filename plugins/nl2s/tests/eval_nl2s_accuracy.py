@@ -1,0 +1,481 @@
+# -*- coding: utf-8 -*-
+"""自由 NL2SQL 路径的执行准确率评测（execution accuracy）。
+
+为什么单独有这一个文件
+----------------------
+`eval_metrics_200` 测的是**指标语义层**：问题被 `metrics.try_answer` 命中，
+SQL 由配置模板拼出来，100% 覆盖/准确是设计使然。
+
+但用户真正常问的、语义层覆盖不到的问题，走的是 `plugin._run` 的 LLM 全链路：
+选表 → 拼 prompt → 模型写 SQL → 护栏 → 执行。这条路径此前只有 `eval_e2e`
+的 12 题，而且只判「SQL 有没有执行成功」，**不判结果对不对**——
+「用错字段但能跑通」的错误会被记成通过。
+
+本文件按 `eval_metrics_200` 的方法论补齐这条路径：
+每一题手写一条**独立的 gold SQL**（不复用 metrics.render、不参考模型输出），
+运行时先执行 gold 拿期望值，再跑被测链路，按**结果集**比对而不是按 SQL 字符串比对。
+
+三个口径（分开统计，不能混为一谈）
+--------------------------------
+    exec_ok    SQL 执行成功          —— 「能跑」
+    shape_ok   结果集形状一致        —— 「列数/行数对得上」
+    value_ok   结果值一致            —— 「答对了」
+
+只有 value_ok 才是 execution accuracy。把「跑通」当「答对」是这类评测最常见的自欺。
+
+比对规则（刻意的宽松与刻意的严格）
+--------------------------------
+- **列序无关**：`SELECT 渠道, 笔数` 与 `SELECT 笔数, 渠道` 视为等价。
+  做法是把每行元素按（先字符串后数值）规范化排序后再比。
+- **行序无关**（默认）：分组结果的顺序不该影响正确性；
+  `ORDER BY ... LIMIT 1` 这类题用 mode="top"，只比第一行，
+  且允许模型多带列（问"哪个订单"顺手带上签收时间不算错，
+  只要 gold 的值都能在它那一行里找到）。多行结果仍要求列数严格相等——
+  多带一列可能改变分组语义，不能放过。
+- **数值按 2 位小数比较**：`ROUND(x,4)` 与 `ROUND(x,2)` 视为同值，
+  但 1234.56 与 1234.57 判为不同。不用「按数量级放宽」的相对容差——
+  那会让 3009 与 3010 这种 ID 误判相等（实测踩过）。
+
+已知局限（如实写在这里，别当成 bug）
+--------------------------------
+1. 数据是脏的（如个别 `receive_time` 早于 `ship_time`，`ship_status` 与
+   `receive_time` 自相矛盾），凡口径本身有歧义的题（平均签收时长、
+   "还没签收"）一律不收，避免 gold 与「另一种合理写法」打架。
+2. 同一问题存在多种正确写法且结果不同时（如"退货件数"既可能是
+   `refund_qty` 列，也可能是退货单关联的 `quantity`），本题集无法判定谁对，
+   靠题面写清口径来规避——第一版曾收过这类题，实测制造假阴性，已替换。
+3. 演示库只有 20 单，部分题（复购客户数）期望值退化为 0，区分度低，已更换问法。
+
+跑法：
+    python -m plugins.nl2s.tests.eval_nl2s_accuracy
+    python -m plugins.nl2s.tests.eval_nl2s_accuracy --only 支付 --json out.json
+    python -m plugins.nl2s.tests.eval_nl2s_accuracy --min-acc 0.9
+
+退出码：结果正确率 < min-acc（默认 0.9）返回 1。
+    执行失败本身就算"不正确"，所以只有一个门槛、一个数字，
+    不搞"跑通率"和"正确率"两套真相。
+"""
+import argparse
+import json
+import os
+import sys
+import time
+import traceback
+from decimal import Decimal
+
+from .. import plugin
+
+DB = "excel_import"
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_AGENT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
+CATALOG = (os.environ.get("CATALOG_DIR")
+           or os.path.join(_AGENT_ROOT, "data", "catalog"))
+
+# 数值比较精度：统一按 2 位小数比。等价于"允许 ROUND 位数不同，但不允许真差异"。
+# 不用相对容差：3009 与 3010 这类 ID 会被 0.1% 的相对容差误判相等（实测踩过）。
+VALUE_DECIMALS = 2
+
+
+# ---------------------------------------------------------------- 题集
+# (问题, gold SQL, 比对模式, 覆盖类型)
+# mode: "set" 行序无关的多行结果；"top" 只比第一行（等价于 ORDER BY ... LIMIT 1）
+# 题面故意写得**口语化且明确**：不写"大概""最好"这类需要额外解释的词。
+QUESTIONS = [
+    ("各支付渠道的支付笔数",
+     "SELECT pay_channel, COUNT(*) AS cnt FROM 06_fact_payment GROUP BY pay_channel",
+     "set", "分组计数"),
+
+    ("各快递公司的发货单量",
+     "SELECT express_company, COUNT(*) AS cnt FROM 07_fact_shipment GROUP BY express_company",
+     "set", "分组计数"),
+
+    ("各仓库的发货单量",
+     "SELECT warehouse, COUNT(*) AS cnt FROM 07_fact_shipment GROUP BY warehouse",
+     "set", "分组计数"),
+
+    ("评价的平均评分是多少",
+     "SELECT ROUND(AVG(rating), 2) AS v FROM 09_fact_review",
+     "set", "单值聚合"),
+
+    ("有图评价有多少条",
+     "SELECT COUNT(*) AS v FROM 09_fact_review WHERE has_image = 1",
+     "set", "条件计数"),
+
+    ("各退款原因的退款笔数",
+     "SELECT refund_reason, COUNT(*) AS cnt FROM 08_fact_refund GROUP BY refund_reason",
+     "set", "分组计数"),
+
+    ("各退款类型的退款笔数",
+     "SELECT refund_type, COUNT(*) AS cnt FROM 08_fact_refund GROUP BY refund_type",
+     "set", "分组计数"),
+
+    # 原先问"有多少笔发货还没有签收"，gold 用 receive_time IS NULL、
+    # 模型用 ship_status='shipped'，两者在脏数据下结论不同（0 vs 2），属题面歧义。
+    # 改成按状态分组：口径唯一，同时仍考"分组计数 + 状态字段"。
+    ("各发货状态的发货单量",
+     "SELECT ship_status, COUNT(*) AS cnt FROM 07_fact_shipment GROUP BY ship_status",
+     "set", "分组计数"),
+
+    ("最晚签收的是哪个订单",
+     "SELECT order_id FROM 07_fact_shipment"
+     " WHERE receive_time IS NOT NULL ORDER BY receive_time DESC LIMIT 1",
+     "top", "排序取第一"),
+
+    ("使用分期付款的支付笔数是多少",
+     "SELECT COUNT(*) AS v FROM 06_fact_payment WHERE installments > 1",
+     "set", "条件计数"),
+
+    ("使用了优惠券的订单数是多少",
+     "SELECT COUNT(*) AS v FROM 04_fact_order"
+     " WHERE coupon_code IS NOT NULL AND coupon_code <> ''",
+     "set", "空值判断"),
+
+    ("所有订单的优惠金额合计是多少",
+     "SELECT ROUND(SUM(discount_amount), 2) AS v FROM 04_fact_order",
+     "set", "单值聚合"),
+
+    ("所有订单的运费合计是多少",
+     "SELECT ROUND(SUM(freight_amount), 2) AS v FROM 04_fact_order",
+     "set", "单值聚合"),
+
+    ("每单平均商品件数是多少",
+     "SELECT ROUND(SUM(quantity) / COUNT(DISTINCT order_id), 2) AS v"
+     " FROM 05_fact_order_item",
+     "set", "比率"),
+
+    ("每个客户下了多少单",
+     "SELECT customer_id, COUNT(*) AS cnt FROM 04_fact_order GROUP BY customer_id",
+     "set", "分组计数"),
+
+    ("有库存但从未卖出过的商品有多少个",
+     "SELECT COUNT(*) AS v FROM 03_dim_product p WHERE p.stock_qty > 0"
+     " AND p.product_id NOT IN (SELECT product_id FROM 05_fact_order_item)",
+     "set", "反连接"),
+
+    ("各品牌的平均评分是多少",
+     "SELECT p.brand, ROUND(AVG(r.rating), 2) AS v FROM 09_fact_review r"
+     " JOIN 03_dim_product p ON p.product_id = r.product_id GROUP BY p.brand",
+     "set", "多表 JOIN + 聚合"),
+
+    # 问"哪个订单"就该按订单汇总——单笔退款金额最大的那一行只是"最贵的一次退款"，
+    # 不是"退款总额最高的订单"。第一版 gold 写成单行取最大，模型按订单 SUM，
+    # 反而是模型的读法更对，已改 gold。
+    ("退款金额最高的订单号是哪个",
+     "SELECT order_id, ROUND(SUM(refund_amount), 2) AS v FROM 08_fact_refund"
+     " GROUP BY order_id ORDER BY v DESC LIMIT 1",
+     "top", "分组后排序取第一"),
+
+    # 原先问"所有退货的商品件数"，refund_qty 列与关联明细的 quantity 是两套口径，
+    # 结果 3 vs 2，属题面歧义。改成按退款类型汇总金额：口径唯一。
+    ("各退款类型的退款金额合计是多少",
+     "SELECT refund_type, ROUND(SUM(refund_amount), 2) AS v FROM 08_fact_refund"
+     " GROUP BY refund_type",
+     "set", "分组聚合"),
+
+    ("一级分类有多少个",
+     "SELECT COUNT(*) AS v FROM 01_dim_category WHERE category_level = 1",
+     "set", "条件计数"),
+
+    ("负面情感的评价有多少条",
+     "SELECT COUNT(*) AS v FROM 09_fact_review WHERE sentiment = 'negative'",
+     "set", "条件计数"),
+
+    ("各分类层级各有多少个分类",
+     "SELECT category_level, COUNT(*) AS cnt FROM 01_dim_category GROUP BY category_level",
+     "set", "分组计数"),
+]
+
+
+# ---------------------------------------------------------------- 结果规范化
+def _as_num(v):
+    """能转成 float 就转，转不了返回 None（字符串/日期走精确比对）。"""
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, Decimal):
+        return float(v)
+    if isinstance(v, str):
+        try:
+            return float(v)
+        except ValueError:
+            return None
+    return None
+
+
+def _canon_row(values):
+    """把一行规范化成可比对的元组。
+
+    排序键：字符串在前、数值在后；同类内按值升序。
+    目的是让 `(渠道, 笔数)` 与 `(笔数, 渠道)` 得到同一个规范形——
+    列序不同是写法差异，不是算错。
+    日期/时间统一转成字符串，避免 datetime 与 str 不可比。
+    """
+    items = []
+    for v in values:
+        n = _as_num(v)
+        if n is not None:
+            items.append((1, n, n))
+        else:
+            s = "" if v is None else str(v)
+            items.append((0, s, s))
+    # 只按 (类型优先级, 值) 排；第三位仅为让元组同构，不参与语义
+    items.sort(key=lambda x: (x[0], x[1]))
+    return tuple(x[2] for x in items)
+
+
+def _values_equal(a, b):
+    """单值比较：数值按固定小数位比，其余精确比较。
+
+    为什么要 round 而不是容差：BI 答案的"对"是业务口径上的对，
+    1234.56 与 1234.57 就是两个数，不能因为量级大就放过；
+    而 33.3333 与 33.33 只是 ROUND 位数不同，应该算对。
+    """
+    na, nb = _as_num(a), _as_num(b)
+    if na is not None and nb is not None:
+        return round(na, VALUE_DECIMALS) == round(nb, VALUE_DECIMALS)
+    sa = "" if a is None else str(a).strip()
+    sb = "" if b is None else str(b).strip()
+    return sa == sb
+
+
+def _rows_to_canon(rows, cols):
+    """rows 是 list[dict]，按 cols 取序；缺列时退化为按行内值顺序。"""
+    out = []
+    for r in rows or []:
+        if isinstance(r, dict):
+            if cols:
+                vals = [r.get(c) for c in cols]
+            else:
+                vals = list(r.values())
+        else:
+            vals = list(r)
+        out.append(_canon_row(vals))
+    return out
+
+
+def _row_values(r, cols):
+    """取一行按列序排列的原始值（保留原始类型，便于区分 int/str）。"""
+    if isinstance(r, dict):
+        return [r.get(c) for c in cols] if cols else list(r.values())
+    return list(r)
+
+
+def _contains_all(gold_vals, got_vals):
+    """gold 的每个值都能在 got 里找到（一对一，不复用）。
+
+    只用于 top 模式：问"哪个订单"时模型顺手带上 order_id 与签收时间，
+    信息冗余但不是算错。多行结果不走这条，否则"列越多越容易蒙对"。
+    """
+    used = [False] * len(got_vals)
+    for gv in gold_vals:
+        hit = False
+        for i, av in enumerate(got_vals):
+            if used[i]:
+                continue
+            if _values_equal(gv, av):
+                used[i] = True
+                hit = True
+                break
+        if not hit:
+            return False
+    return True
+
+
+def _compare(gold_rows, gold_cols, got_rows, got_cols, mode):
+    """返回 (shape_ok, value_ok, note)。"""
+    if mode == "top":
+        if not gold_rows or not got_rows:
+            return False, False, "空结果"
+        gv = _row_values(gold_rows[0], gold_cols)
+        av = _row_values(got_rows[0], got_cols)
+        if len(av) < len(gv):
+            return False, False, "列数 %d vs %d" % (len(av), len(gv))
+        if _contains_all(gv, av):
+            return True, True, ""
+        return True, False, "值不符：期望 %s 实得 %s" % (_brief(tuple(gv)), _brief(tuple(av)))
+
+    g = _rows_to_canon(gold_rows, gold_cols)
+    a = _rows_to_canon(got_rows, got_cols)
+
+    if len(gold_cols or []) != len(got_cols or []):
+        return False, False, "列数 %d vs %d" % (len(got_cols or []), len(gold_cols or []))
+    if len(g) != len(a):
+        return False, False, "行数 %d vs %d" % (len(a), len(g))
+
+    # 多重集比对：两边排序后逐项比（不用 set，避免重复行被吞掉）
+    gs = sorted(g, key=_sort_key)
+    as_ = sorted(a, key=_sort_key)
+    for x, y in zip(gs, as_):
+        if not _tuple_equal(x, y):
+            return True, False, "值不符：期望 %s 实得 %s" % (_brief(x), _brief(y))
+    return True, True, ""
+
+
+def _sort_key(t):
+    return tuple((0, x) if isinstance(x, str) else (1, x) for x in t)
+
+
+def _tuple_equal(x, y):
+    if len(x) != len(y):
+        return False
+    return all(_values_equal(i, j) for i, j in zip(x, y))
+
+
+def _brief(t, n=80):
+    s = str(t)
+    return s if len(s) <= n else s[:n] + "..."
+
+
+# ---------------------------------------------------------------- 执行
+def _run_gold(gold_sql):
+    """跑 gold SQL 拿期望值。gold 自己也过一遍 guard，避免写错权限。"""
+    from .. import api as nl2s_api
+    rows, cols, err = nl2s_api.guard_and_execute(gold_sql, DB, max_rows=200)
+    if err:
+        return None, None, err
+    return rows, cols, None
+
+
+def _run_free(question):
+    """跑被测链路（LLM 全链路，含可能的指标快路径）。"""
+    ctx = {"data_dir": os.path.join(_AGENT_ROOT, "data"),
+           "catalog_dir": CATALOG, "timeout_s": 120, "dry_run": False}
+    t0 = time.time()
+    env = plugin.run({"db": DB, "question": question, "max_rows": 100}, ctx)
+    elapsed = int((time.time() - t0) * 1000)
+    d = env.get("data") or {}
+    return {
+        "ok": bool(env.get("ok")),
+        "error_code": (env.get("error") or {}).get("code"),
+        "error_msg": (env.get("error") or {}).get("message", "")[:160],
+        "sql": d.get("sql") or "",
+        "rows": d.get("rows") or [],
+        "cols": d.get("columns") or [],
+        "path": d.get("path") or (("metric" if d.get("metric") else "llm") if d else ""),
+        "repairs": d.get("repairs", 0),
+        "prompt_chars": d.get("prompt_chars") or 0,
+        "elapsed_ms": elapsed,
+    }
+
+
+def run_one(question, gold_sql, mode, kind):
+    g_rows, g_cols, g_err = _run_gold(gold_sql)
+    rec = {"question": question, "kind": kind, "mode": mode,
+           "gold_sql": gold_sql, "gold_error": g_err,
+           "gold_rows_n": len(g_rows or [])}
+    if g_err:
+        rec.update(ok=False, exec_ok=False, shape_ok=False, value_ok=False,
+                   note="GOLD_ERROR: " + str(g_err)[:120])
+        return rec
+    if not g_rows:
+        rec.update(ok=False, exec_ok=False, shape_ok=False, value_ok=False,
+                   note="GOLD_EMPTY: 数据前置条件不满足，本题不计入分母")
+        return rec
+
+    try:
+        got = _run_free(question)
+    except Exception as e:  # noqa: BLE001  单题异常不该中断整轮
+        traceback.print_exc()
+        got = {"ok": False, "error_code": "EXCEPTION",
+               "error_msg": "%s: %s" % (type(e).__name__, str(e)[:120]),
+               "sql": "", "rows": [], "cols": [], "path": "", "repairs": 0,
+               "prompt_chars": 0, "elapsed_ms": 0}
+
+    rec.update(got)
+    rec["exec_ok"] = bool(got.get("ok"))
+    if not rec["exec_ok"]:
+        rec["shape_ok"] = False
+        rec["value_ok"] = False
+        rec["note"] = rec.get("error_code") or ""
+        return rec
+
+    shape_ok, value_ok, note = _compare(g_rows, g_cols, got["rows"], got["cols"], mode)
+    rec["shape_ok"] = shape_ok
+    rec["value_ok"] = value_ok
+    rec["note"] = note
+    return rec
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--only", default="", help="只跑题面包含该子串的题")
+    ap.add_argument("--json", default="", help="结果写入指定 JSON")
+    ap.add_argument("--min-acc", type=float, default=0.9,
+                    help="结果正确率门槛，默认 0.9（初始基线 90.9%%，"
+                         "再掉一题就会失败；调高到 1.0 即要求全对）")
+    args = ap.parse_args()
+
+    cases = [q for q in QUESTIONS if args.only in q[0]] if args.only else QUESTIONS
+    if not cases:
+        print("没有匹配的题目：%s" % args.only)
+        return 2
+
+    rows = []
+    for q, gold, mode, kind in cases:
+        r = run_one(q, gold, mode, kind)
+        rows.append(r)
+        flag = "OK " if r.get("value_ok") else ("~~ " if r.get("shape_ok") else "XX ")
+        print("%s %-26s %-14s path=%-6s rows=%-4s %s"
+              % (flag, q[:26], kind[:14], r.get("path") or "-",
+                 r.get("gold_rows_n"), (r.get("sql") or "")[:70]))
+        if r.get("note"):
+            print("     %s" % r["note"])
+
+    # 只把「gold 有效」的题计入分母：数据前置条件不满足不属于模型错误
+    valid = [r for r in rows if not str(r.get("note") or "").startswith(("GOLD_ERROR", "GOLD_EMPTY"))]
+    n = len(valid)
+    if not n:
+        print("没有有效题目（gold 全部失败/为空），检查数据库是否已初始化")
+        return 2
+
+    exec_ok = sum(1 for r in valid if r.get("exec_ok"))
+    shape_ok = sum(1 for r in valid if r.get("shape_ok"))
+    value_ok = sum(1 for r in valid if r.get("value_ok"))
+    metric_path = sum(1 for r in valid if (r.get("path") or "") == "metric")
+
+    print()
+    print("=" * 92)
+    print("执行成功: %d/%d" % (exec_ok, n))
+    print("形状一致: %d/%d = %.1f%%" % (shape_ok, n, shape_ok * 100.0 / n))
+    print("结果正确: %d/%d = %.1f%%   <- execution accuracy" % (value_ok, n, value_ok * 100.0 / n))
+    if metric_path:
+        # 本题集是用来测「自由 LLM 路径」的；命中指标快路径说明题目被语义层覆盖了，
+        # 这样的题对本评测没有区分度，应该换掉。
+        print("警告：%d 题走了指标快路径（本题集本应覆盖语义层之外的问题）" % metric_path)
+
+    bad = [r for r in valid if not r.get("value_ok")]
+    if bad:
+        print("错题明细：")
+        for r in bad:
+            print("  - %-24s %s" % (r["question"], r.get("note") or r.get("error_code")))
+            if r.get("sql"):
+                print("      生成: %s" % r["sql"][:110])
+
+    latency = [r["elapsed_ms"] for r in valid if r.get("elapsed_ms")]
+    if latency:
+        latency.sort()
+        print("单题耗时: P50 %dms  P95 %dms"
+              % (latency[len(latency) // 2], latency[min(len(latency) - 1, int(len(latency) * 0.95))]))
+
+    acc = value_ok * 100.0 / n
+    out = args.json or os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                    "eval_accuracy_result.json")
+    if out:
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump({"db": DB, "n": n, "exec_ok": exec_ok, "shape_ok": shape_ok,
+                       "value_ok": value_ok, "accuracy_pct": round(acc, 2),
+                       "metric_path": metric_path, "rows": rows},
+                      f, ensure_ascii=False, indent=2)
+        print("结果已写入 %s" % out)
+
+    if acc < args.min_acc * 100.0:
+        print("未通过：结果正确率 %.1f%% < 门槛 %.1f%%" % (acc, args.min_acc * 100.0))
+        return 1
+    print("通过：执行 %d/%d，结果正确 %.1f%%（门槛 %.1f%%）"
+          % (exec_ok, n, acc, args.min_acc * 100.0))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
