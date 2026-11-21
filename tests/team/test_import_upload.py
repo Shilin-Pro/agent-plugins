@@ -66,6 +66,7 @@ class ImportUploadTest(unittest.TestCase):
         cls.db = "zz_t_import_%d" % random.randint(100000, 999999)
         # 第二个库专门验证「再导一张表不要冲掉已有索引」
         cls.db2 = cls.db + "_b"
+        cls.db3 = cls.db + "_c"     # 验证"同名表会被重建"的预警
         cls.uploads = []          # 本类上传产生的目录，结束时删掉
 
     @classmethod
@@ -73,11 +74,12 @@ class ImportUploadTest(unittest.TestCase):
         try:
             cls._drop_db(cls.db)
             cls._drop_db(cls.db2)
+            cls._drop_db(cls.db3)
             for d in set(cls.uploads):
                 shutil.rmtree(d, ignore_errors=True)
             # catalog 目录也要清：e2s 导入会写 data/catalog/<db>/，
             # 只 drop 库不删目录会留下一堆 zz_* 目录污染 git status。
-            for db in (cls.db, cls.db2):
+            for db in (cls.db, cls.db2, cls.db3):
                 shutil.rmtree(os.path.join(cls._catalog_root(), db),
                               ignore_errors=True)
         finally:
@@ -142,13 +144,19 @@ class ImportUploadTest(unittest.TestCase):
         ck = self._login("u_boss")
         csv = "城市,金额\n深圳,100\n广州,200\n".encode("utf-8")
         st, body = _raw_post(
-            self.base + "/api/import/upload?name=%E6%B5%8B%E8%AF%95%E5%AF%BC%E5%85%A5.csv&db="
-            + self.db, csv, {"Cookie": ck})
+            self.base + "/api/import/upload?name=%E6%B5%8B%E8%AF%95%E5%AF%BC%E5%85%A5.csv",
+            csv, {"Cookie": ck})
         self.assertEqual(st, 200, body)
         self.assertTrue(body.get("ok"), body)
-        path = body.get("path")
-        self.assertTrue(path.startswith("data/uploads/"), path)
-        self._remember(path)
+        batch = body.get("batch")
+        self.assertTrue(batch, body)
+        self._remember_batch(batch)
+
+        # 上传只落盘：不预检、更不写库
+        st, _, body = http("POST", self.base + "/api/import/preview",
+                           {"batch": batch}, headers={"Cookie": ck}, timeout=120)
+        self.assertEqual(st, 200, body)
+        self.assertTrue(body.get("ok"), body)
         tabs = body.get("tables") or []
         self.assertEqual(len(tabs), 1, body)
         cols = [c.get("name") for c in (tabs[0].get("columns") or [])]
@@ -159,7 +167,7 @@ class ImportUploadTest(unittest.TestCase):
                          "inspect 不应该写库")
 
         st, _, body = http("POST", self.base + "/api/import/commit",
-                           {"path": path, "db": self.db, "table": "t_import_demo"},
+                           {"batch": batch, "db": self.db, "table": "t_import_demo"},
                            headers={"Cookie": ck}, timeout=300)
         self.assertEqual(st, 200, body)
         self.assertTrue(body.get("ok"), body)
@@ -168,6 +176,14 @@ class ImportUploadTest(unittest.TestCase):
         self.assertEqual(len(d.get("tables") or []), 1, d)
         self.assertEqual(int((d["tables"][0] or {}).get("rows") or 0), 2)
         self.assertTrue(self._table_exists(self.db, "t_import_demo"))
+        # 导入结果要带建表 SQL（页面上能看见"到底生成了什么"）
+        ddl = (d["tables"][0] or {}).get("ddl") or ""
+        self.assertIn("CREATE TABLE", ddl.upper(), ddl[:200])
+        self.assertIn("t_import_demo", ddl)
+        # 「路由到 SQL 生成知识库」必须可验证：nl2s 的 loader 读得到才算通
+        reg = body.get("registered") or {}
+        self.assertTrue(reg.get("ok"), reg)
+        self.assertIn("t_import_demo", reg.get("names") or [], reg)
 
         # 导入后新库必须出现在库选择器里（即使查询账号还没被授权，
         # 列表用「实时库 ∪ catalog 目录」的并集，否则用户导完看不到）
@@ -206,12 +222,13 @@ class ImportUploadTest(unittest.TestCase):
         for name, table in (("第一批.csv", "t_first"), ("第二批.csv", "t_second")):
             csv = ("地区,数量\n华南,1\n华北,2\n").encode("utf-8")
             st, body = _raw_post(
-                self.base + "/api/import/upload?name=" + urllib.parse.quote(name)
-                + "&db=" + self.db2, csv, {"Cookie": ck})
+                self.base + "/api/import/upload?name=" + urllib.parse.quote(name),
+                csv, {"Cookie": ck})
             self.assertEqual(st, 200, body)
-            self._remember(body["path"])
+            batch = body["batch"]
+            self._remember_batch(batch)
             st, _, body = http("POST", self.base + "/api/import/commit",
-                               {"path": body["path"], "db": self.db2, "table": table},
+                               {"batch": batch, "db": self.db2, "table": table},
                                headers={"Cookie": ck}, timeout=300)
             self.assertEqual(st, 200, body)
             self.assertTrue(body.get("ok"), body)
@@ -223,6 +240,88 @@ class ImportUploadTest(unittest.TestCase):
             names = [t["name"] for t in (json.load(f).get("tables") or [])]
         self.assertIn("t_first", names, "第二次导入把第一张表从索引里弄丢了：%s" % names)
         self.assertIn("t_second", names, names)
+
+    def test_7_multi_file_batch_imports_together(self):
+        """一次选多个文件 → 一个批次 → 一次导入建多张表（表名参数作前缀）。
+
+        这是 e2s 原生的目录批量：不是前端循环 N 次，而是一次调用。
+        """
+        ck = self._login("u_boss")
+        batch = ""
+        for name, body in (("订单.csv", "地区,金额\n华南,10\n"), 
+                           ("退款.csv", "地区,金额\n华北,20\n")):
+            st, resp = _raw_post(
+                self.base + "/api/import/upload?name=" + urllib.parse.quote(name)
+                + (("&batch=" + batch) if batch else ""),
+                body.encode("utf-8"), {"Cookie": ck})
+            self.assertEqual(st, 200, resp)
+            batch = resp["batch"]
+            self._remember_batch(batch)
+
+        self.assertEqual(resp.get("count"), 2, resp)
+
+        st, _, pv = http("POST", self.base + "/api/import/preview",
+                         {"batch": batch}, headers={"Cookie": ck}, timeout=120)
+        self.assertEqual(st, 200, pv)
+        self.assertEqual(len(pv.get("tables") or []), 2, pv)
+
+        st, _, res = http("POST", self.base + "/api/import/commit",
+                          {"batch": batch, "db": self.db2, "table": "grp"},
+                          headers={"Cookie": ck}, timeout=300)
+        self.assertEqual(st, 200, res)
+        self.assertTrue(res.get("ok"), res)
+        names = [t["name"] for t in (res.get("data") or {}).get("tables") or []]
+        self.assertEqual(len(names), 2, names)
+        for n in names:
+            self.assertTrue(n.startswith("grp"), names)
+            self.assertTrue(self._table_exists(self.db2, n), n)
+
+    def test_8_overwrite_needs_explicit_ack(self):
+        """同名表必须"预警 + 二次确认"：e2s 用 drop_and_create，旧数据不可恢复。
+
+        注意预检要带 table 参数，否则 e2s 按文件 stem 报名字，
+        预警会对着错的表名查——这个坑是实测出来的。
+        """
+        ck = self._login("u_boss")
+        st, up = _raw_post(
+            self.base + "/api/import/upload?name=%E9%87%8D%E5%A4%8D.csv",
+            "地区,数量\n华南,1\n".encode("utf-8"), {"Cookie": ck})
+        batch = up["batch"]
+        self._remember_batch(batch)
+
+        st, _, pv = http("POST", self.base + "/api/import/preview",
+                         {"batch": batch, "db": self.db3, "table": "dup_t"},
+                         headers={"Cookie": ck}, timeout=120)
+        self.assertEqual(st, 200, pv)
+        self.assertEqual([t["name"] for t in pv.get("tables") or []], ["dup_t"], pv)
+        self.assertEqual(pv.get("existing_tables"), [], pv)
+
+        st, _, res = http("POST", self.base + "/api/import/commit",
+                          {"batch": batch, "db": self.db3, "table": "dup_t",
+                           "expect_names": ["dup_t"]},
+                          headers={"Cookie": ck}, timeout=300)
+        self.assertTrue(res.get("ok"), res)
+
+        # 再导一次：预检要报冲突，提交要 409
+        st, _, pv2 = http("POST", self.base + "/api/import/preview",
+                          {"batch": batch, "db": self.db3, "table": "dup_t"},
+                          headers={"Cookie": ck}, timeout=120)
+        self.assertEqual(pv2.get("existing_tables"), ["dup_t"], pv2)
+
+        st, _, res2 = http("POST", self.base + "/api/import/commit",
+                           {"batch": batch, "db": self.db3, "table": "dup_t",
+                            "expect_names": ["dup_t"]},
+                           headers={"Cookie": ck}, timeout=300)
+        self.assertEqual(st, 409, res2)
+        self.assertTrue(res2.get("need_ack"), res2)
+
+        # 显式确认后才允许覆盖
+        st, _, res3 = http("POST", self.base + "/api/import/commit",
+                           {"batch": batch, "db": self.db3, "table": "dup_t",
+                            "expect_names": ["dup_t"], "ack_overwrite": True},
+                           headers={"Cookie": ck}, timeout=300)
+        self.assertEqual(st, 200, res3)
+        self.assertTrue(res3.get("ok"), res3)
 
     def test_6_browser_origin_allowed_same_site_rejected(self):
         """浏览器一定会带 Origin：同源必须放行，跨源必须拒绝。
@@ -241,6 +340,12 @@ class ImportUploadTest(unittest.TestCase):
                              b"a\n1\n",
                              {"Cookie": ck, "Origin": "http://evil.example"})
         self.assertEqual(st, 403, body)
+
+    def _remember_batch(self, batch):
+        """批次目录 = data/uploads/<batch>，记下来供 teardown 删除。"""
+        root = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__)))), "data", "uploads")
+        self.__class__.uploads.append(os.path.join(root, batch))
 
     def _remember(self, rel_path):
         """记下上传目录，测试结束删掉，别把 data/uploads 越攒越多。"""

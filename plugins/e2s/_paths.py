@@ -15,9 +15,13 @@ PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
 PLUGINS_DIR = os.path.dirname(PLUGIN_DIR)          # .../agent-plugins/plugins
 AGENT_ROOT = os.path.dirname(PLUGINS_DIR)          # .../agent-plugins
 
-# 契约第 7 节约定的 catalog 根目录；ctx 没给 catalog_dir 时用它
-DEFAULT_CATALOG_DIR = os.path.join(AGENT_ROOT, "data", "catalog")
-DEFAULT_DATA_DIR = os.path.join(AGENT_ROOT, "data")
+# 契约第 7 节约定的 catalog 根目录；ctx 没给 catalog_dir 时用它。
+# 必须和 nl2s 用同一个表达式（都认 CATALOG_DIR）：子进程模式下 ctx 传不过来，
+# 只认硬编码目录的话，e2s 会把目录写到默认位置、nl2s 却去 CATALOG_DIR 读，
+# 结果是「导入成功但查不到这张表」——最难排查的一种。
+DEFAULT_CATALOG_DIR = (os.environ.get("CATALOG_DIR")
+                       or os.path.join(AGENT_ROOT, "data", "catalog"))
+DEFAULT_DATA_DIR = os.environ.get("AGENT_DATA_DIR") or os.path.join(AGENT_ROOT, "data")
 
 
 def _bootstrap():

@@ -70,6 +70,13 @@ MAX_UPLOAD_BYTES = max(1024 * 1024,
                        _env_int("PLATFORM_MAX_UPLOAD_MB", 20) * 1024 * 1024)
 IMPORT_TIMEOUT_S = max(60, _env_int("PLATFORM_IMPORT_TIMEOUT", 600))
 _DB_NAME_RE = re.compile(r"^[A-Za-z0-9_\u4e00-\u9fff]{1,64}$")
+# 一个批次的目录名。批次 = 一次导入动作，可以把多个文件放进去，
+# 再把整个目录交给 e2s —— 这样「一次导入多个」走的就是 e2s 原生的目录批量，
+# 而不是前端循环调 N 次（那会建成 N 个库/表集合，语义完全不同）。
+_BATCH_RE = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{8}$")
+MAX_BATCH_FILES = max(1, _env_int("PLATFORM_MAX_BATCH_FILES", 20))
+# 与 e2s 默认上限一致：单文件 50MB、合计 200MB（e2s 还会再查一次）
+MAX_BATCH_BYTES = max(1, _env_int("PLATFORM_MAX_BATCH_MB", 200)) * 1024 * 1024
 
 
 def safe_upload_name(raw):
@@ -93,12 +100,35 @@ def safe_upload_name(raw):
     return name
 
 
-def new_upload_path(safe_name, ts=None):
-    """每次上传一个独立子目录：同名文件不会互相覆盖，也方便以后做批量导入。"""
-    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(ts or time.time()))
-    sub = os.path.join(UPLOAD_ROOT, "%s-%s" % (stamp, uuid.uuid4().hex[:8]))
-    os.makedirs(sub, exist_ok=True)
-    return os.path.join(sub, safe_name)
+def new_batch_id(ts=None):
+    """一次导入 = 一个批次目录，名字带时间戳便于排查。"""
+    return "%s-%s" % (time.strftime("%Y%m%d-%H%M%S",
+                                    time.localtime(ts or time.time())),
+                      uuid.uuid4().hex[:8])
+
+
+def batch_dir(batch, create=False):
+    """按批次号取目录，顺带做白名单校验（批次号来自前端，不能拿来拼路径）。"""
+    b = (batch or "").strip()
+    if not _BATCH_RE.match(b):
+        raise ValueError("批次号不合法")
+    p = os.path.join(UPLOAD_ROOT, b)
+    if create:
+        os.makedirs(p, exist_ok=True)
+    elif not os.path.isdir(p):
+        raise ValueError("上传批次不存在（可能已被清理），请重新上传")
+    return p
+
+
+def unique_file_path(dirpath, safe_name):
+    """同一批次里重名不覆盖：a.xlsx 已存在就写 a-2.xlsx。"""
+    base, ext = os.path.splitext(safe_name)
+    cand = os.path.join(dirpath, safe_name)
+    i = 2
+    while os.path.exists(cand):
+        cand = os.path.join(dirpath, "%s-%d%s" % (base, i, ext))
+        i += 1
+    return cand
 
 
 def resolve_upload_path(rel):
@@ -1467,15 +1497,48 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("文件传输不完整，请重试")
         return data
 
-    def _import_upload(self, u, user):
-        """POST /api/import/upload?name=xx.xlsx&db=yyy
+    def _batch_files(self, dirpath):
+        """批次目录里的表格文件（与 e2s 收的扩展名保持一致）。"""
+        try:
+            return sorted(n for n in os.listdir(dirpath)
+                          if os.path.splitext(n)[1].lower() in IMPORT_EXTS)
+        except OSError:
+            return []
 
-        只做两件事：落盘 + 让 e2s 以 inspect 模式预检（不写库）。
-        真正的写入在 /api/import/commit——预检阶段绝不能碰数据库。
+    def _batch_target(self, body):
+        """解析「要预检/导入的目标」：批次目录优先，兼容老的单个 path。
+
+        批量导入不是前端循环调 N 次导入——那是 N 次建库动作，语义完全不同。
+        正确做法是把同批文件放进一个目录，把目录交给 e2s：
+        它原生支持目录递归，表名参数会当批次前缀（xxx_1、xxx_2）。
+        """
+        batch = (body.get("batch") or "").strip()
+        if batch:
+            d = batch_dir(batch)
+            files = self._batch_files(d)
+            if not files:
+                raise ValueError("这个批次里没有可导入的表格文件")
+            return d, batch, files
+        rel = (body.get("path") or "").strip()
+        if rel:
+            real = resolve_upload_path(rel)
+            return real, "", [os.path.basename(real)]
+        raise ValueError("缺少批次号（batch）")
+
+    def _import_upload(self, u, user):
+        """POST /api/import/upload?name=xx.xlsx&batch=<批次号|省略>
+
+        只落盘：不预检、不写库。
+        为什么把预检拆出去：批量传 N 个文件时，每传一个就预检一次，
+        等于把整批文件重复解析 N 遍（e2s 每次都读全目录）。
+        传完再统一调 /api/import/preview 一次就够。
+
+        batch 省略时新建批次：一次导入动作对应一个目录，
+        最后整目录交给 e2s，走它的目录批量。
         """
         qs = parse_qs(u.query)
         raw_name = (qs.get("name") or [""])[0]
-        db = (qs.get("db") or [""])[0].strip()
+        batch = (qs.get("batch") or [""])[0].strip()
         try:
             safe = safe_upload_name(raw_name)
         except ValueError as e:
@@ -1485,12 +1548,35 @@ class Handler(BaseHTTPRequestHandler):
         except OverflowError:
             return self._send_json(
                 {"ok": False,
-                 "error": "文件超过上限 %.0f MB（可用 PLATFORM_MAX_UPLOAD_MB 调整）"
+                 "error": "单个文件超过上限 %.0f MB（PLATFORM_MAX_UPLOAD_MB 可调）"
                           % (MAX_UPLOAD_BYTES / 1024.0 / 1024.0)}, 413)
         except ValueError as e:
             return self._send_json({"ok": False, "error": str(e)}, 400)
 
-        path = new_upload_path(safe)
+        try:
+            if batch:
+                d = batch_dir(batch)
+            else:
+                batch = new_batch_id()
+                d = batch_dir(batch, create=True)
+        except ValueError as e:
+            return self._send_json({"ok": False, "error": str(e)}, 400)
+
+        # 数量与总量上限在服务端挡：前端能改，服务端不能信
+        existing = self._batch_files(d)
+        if len(existing) >= MAX_BATCH_FILES:
+            return self._send_json(
+                {"ok": False, "batch": batch,
+                 "error": "一次最多导入 %d 个文件（当前批次已有 %d 个）"
+                          % (MAX_BATCH_FILES, len(existing))}, 400)
+        total = sum(os.path.getsize(os.path.join(d, n)) for n in existing)
+        if total + len(data) > MAX_BATCH_BYTES:
+            return self._send_json(
+                {"ok": False, "batch": batch,
+                 "error": "批次总大小超过 %.0f MB" % (MAX_BATCH_BYTES / 1024.0 / 1024.0)},
+                413)
+
+        path = unique_file_path(d, safe)
         try:
             with open(path, "wb") as f:
                 f.write(data)
@@ -1498,35 +1584,82 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(
                 {"ok": False, "error": "写入上传目录失败：%s" % e}, 500)
 
-        rel = rel_upload(path)
-        # db 只用于让 e2s 知道目标，inspect 不建库；没填时给个占位名
-        env, _info, why = self._run_e2s(
-            {"path": rel, "db": db or "_preview", "mode": "inspect"}, 180)
+        files = self._batch_files(d)
+        return self._send_json({
+            "ok": True, "batch": batch, "file": os.path.basename(path),
+            "files": files, "count": len(files),
+            "bytes": len(data),
+            "total_bytes": total + len(data),
+        })
+
+    def _existing_tables(self, db, names):
+        """目标库里已存在的同名表。
+
+        为什么必须查：e2s 建表用的是 drop_and_create——同名表会**先删再建**，
+        旧数据直接没了。页面上不提前说，用户会以为"同名就覆盖几行"。
+        """
+        if not db or not names or not _DB_NAME_RE.match(db):
+            return []
+        try:
+            from plugins.e2s import _paths
+            eng = _paths.load_core().make_engine(None)
+        except Exception:  # noqa: BLE001
+            return []
+        try:
+            with eng.connect() as conn:
+                rows = conn.exec_driver_sql(
+                    "SELECT table_name FROM information_schema.tables "
+                    "WHERE table_schema=%s", (db,)).fetchall()
+            have = {str(r[0]) for r in rows}
+            return [n for n in names if n in have]
+        except Exception:  # noqa: BLE001
+            return []
+        finally:
+            try:
+                eng.dispose()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _import_preview(self, body, user):
+        """POST /api/import/preview {batch, db?} → e2s inspect（只读，不建库）。"""
+        try:
+            target, batch, files = self._batch_target(body)
+        except ValueError as e:
+            return self._send_json({"ok": False, "error": str(e)}, 400)
+        rel = rel_upload(target)
+        # table 要一起传：单文件是指定表名、多文件是前缀。
+        # 不传的话 e2s 按文件 stem 报名字，预警就会对着错的表名查（实测漏报）。
+        pv_params = {"path": rel, "db": "_preview", "mode": "inspect"}
+        table_param = (body.get("table") or "").strip()
+        if table_param:
+            pv_params["table"] = table_param
+        env, _info, why = self._run_e2s(pv_params, 300)
         if env is None:
             return self._send_json({"ok": False, "error": why}, 503)
         if not env.get("ok"):
             err = env.get("error") or {}
             return self._send_json(
-                {"ok": False, "path": rel, "name": safe,
+                {"ok": False, "batch": batch, "files": files, "path": rel,
                  "error": err.get("message") or "预检失败",
                  "code": err.get("code") or "INSPECT_FAILED",
                  "hint": err.get("hint") or ""}, 400)
-
         d = env.get("data") or {}
-        return self._send_json({"ok": True, "path": rel, "name": safe,
-                                "bytes": len(data),
-                                "tables": d.get("tables") or [],
-                                "db": db})
+        tabs = d.get("tables") or []
+        db = (body.get("db") or "").strip()
+        existing = self._existing_tables(db, [t.get("name") for t in tabs])
+        return self._send_json({"ok": True, "batch": batch, "files": files,
+                                "path": rel, "tables": tabs,
+                                "db": db, "existing_tables": existing})
 
     def _import_commit(self, body, user):
-        """POST /api/import/commit {path, db, table?}
+        """POST /api/import/commit {batch, db, table?}
 
         这是写操作，但**不走 Gate**：Gate 是给「模型发起、用户确认」用的；
         这里的发起人就是用户本人，点击「确认导入」即人工确认。
         仍然照常写审计，事后可追溯谁导了什么。
         """
         try:
-            real = resolve_upload_path(body.get("path"))
+            target, _batch, files = self._batch_target(body)
         except ValueError as e:
             return self._send_json({"ok": False, "error": str(e)}, 400)
         db = (body.get("db") or "").strip()
@@ -1539,7 +1672,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(
                 {"ok": False, "error": "表名只能用字母、数字、下划线或中文"}, 400)
 
-        params = {"path": rel_upload(real), "db": db, "mode": "import"}
+        # 覆盖检查不能只靠预检：用户可能在预检之后改了表名。
+        # 前端把预检时的表名带回来（expect_names），服务端再查一次；
+        # 真要覆盖必须显式 ack_overwrite=true —— DROP 重建是不可逆的。
+        expect = [str(n) for n in (body.get("expect_names") or []) if str(n).strip()]
+        existing = self._existing_tables(db, expect)
+        if existing and not body.get("ack_overwrite"):
+            return self._send_json(
+                {"ok": False, "need_ack": True, "existing_tables": existing,
+                 "error": "以下表已存在，导入会 DROP 重建并丢失旧数据：%s"
+                          % "、".join(existing),
+                 "hint": "确认要覆盖就带 ack_overwrite=true 重新提交"}, 409)
+
+        params = {"path": rel_upload(target), "db": db, "mode": "import"}
         if table:
             params["table"] = table
         t0 = time.time()
@@ -1556,12 +1701,33 @@ class Handler(BaseHTTPRequestHandler):
                         operator=(user or {}).get("id"),
                         user=user,
                         error_code="" if ok else (err.get("code") or ""))
-        out = {"ok": ok, "path": params["path"], "db": db,
+        out = {"ok": ok, "path": params["path"], "db": db, "files": files,
                "elapsed_ms": int((time.time() - t0) * 1000)}
         if ok:
-            out["data"] = {"tables": d.get("tables") or [],
+            tabs = []
+            for t in (d.get("tables") or []):
+                t2 = dict(t)
+                # DDL 可能几千字符（几十列），截断后给页面折叠展示
+                if t2.get("ddl"):
+                    t2["ddl"] = str(t2["ddl"])[:4000]
+                tabs.append(t2)
+            out["data"] = {"tables": tabs,
                            "failed_files": d.get("failed_files") or [],
                            "catalog_path": d.get("catalog_path") or ""}
+            # 「路由到 SQL 生成知识库」不能只看 e2s 说写成功了——
+            # 用 nl2s 自己的 loader 回读一次：它读得到，才说明生成 SQL 时真能用上。
+            # （e2s 写 data/catalog/<db>，nl2s 从同一个根读；两边目录必须一致。）
+            try:
+                from plugins.nl2s import columns as ncols
+                cat_tables = ncols.catalog_tables(opaths.CATALOG_DIR, db)
+            except Exception:  # noqa: BLE001
+                cat_tables = []
+            out["registered"] = {
+                "tables": len(cat_tables),
+                "names": cat_tables[:20],
+                "catalog_dir": os.path.join(opaths.CATALOG_DIR, db),
+                "ok": bool(cat_tables),
+            }
             # 导入成功 ≠ 马上能查：查询走的是只读账号，MySQL 只列出它有权限的库。
             # 不主动 GRANT（改权限是运维动作，不该由一次上传偷偷完成），
             # 但必须把"还差一步"说清楚，否则用户会以为导入失败了。
@@ -1572,12 +1738,12 @@ class Handler(BaseHTTPRequestHandler):
                 visible = False
             out["query_ready"] = visible
             if not visible:
-                user = (os.environ.get("NL2S_DB_USER") or "只读账号").strip()
+                ro_user = (os.environ.get("NL2S_DB_USER") or "只读账号").strip()
                 out["grant_hint"] = (
                     "查询账号 %s 还看不到这个库（MySQL 只列出有权限的库）。"
                     "请用管理账号执行一次授权，然后刷新即可查询：\n"
                     "GRANT SELECT ON `%s`.* TO '%s'@'%%';\nFLUSH PRIVILEGES;"
-                    % (user, db, user))
+                    % (ro_user, db, ro_user))
         else:
             out["error"] = err.get("message") or "导入失败"
             out["code"] = err.get("code") or "IMPORT_FAILED"
@@ -1957,6 +2123,8 @@ class Handler(BaseHTTPRequestHandler):
             if not self._allowed_page(user, path):
                 return self._send_json({"ok": False, "error": "当前角色无权执行该操作"}, 403)
 
+            if path == "/api/import/preview":
+                return self._import_preview(body, user)
             if path == "/api/import/commit":
                 return self._import_commit(body, user)
 

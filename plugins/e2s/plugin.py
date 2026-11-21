@@ -428,7 +428,10 @@ def _run_impl(params, ctx, t0):
                 n = core.insert_data(engine, db, tname, coerced)
                 created.append({"name": tname, "rows": int(n),
                                 "cols": int(job["df"].shape[1]),
-                                "file": job["file"], "sheet": job["sheet_name"]})
+                                "file": job["file"], "sheet": job["sheet_name"],
+                                # DDL 带回去：页面上要能看见"到底建成了什么 SQL"，
+                                # 也便于贴给 DBA 复核。截断在服务端做。
+                                "ddl": job.get("ddl") or ""})
                 trace("导入 %s：%d 行 x %d 列" % (tname, n, job["df"].shape[1]))
             except SystemExit:
                 db_failed.append({"table": tname, "file": job["file"],
