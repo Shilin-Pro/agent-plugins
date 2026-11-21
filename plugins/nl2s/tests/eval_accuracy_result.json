@@ -17,7 +17,7 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT pay_channel, COUNT(*) AS payment_count FROM excel_import.06_fact_payment GROUP BY pay_channel ORDER BY payment_count DESC LIMIT 100",
+      "sql": "SELECT pay_channel, COUNT(*) AS payment_count FROM excel_import.06_fact_payment GROUP BY pay_channel LIMIT 100",
       "rows": [
         {
           "pay_channel": "alipay",
@@ -47,7 +47,7 @@
       "path": "llm",
       "repairs": 0,
       "prompt_chars": 2000,
-      "elapsed_ms": 3586,
+      "elapsed_ms": 856,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -63,7 +63,7 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT express_company, COUNT(DISTINCT shipment_id) AS shipment_count FROM excel_import.07_fact_shipment GROUP BY express_company ORDER BY shipment_count DESC LIMIT 100",
+      "sql": "SELECT express_company, COUNT(*) AS shipment_count FROM excel_import.07_fact_shipment GROUP BY express_company ORDER BY shipment_count DESC LIMIT 100",
       "rows": [
         {
           "express_company": "顺丰",
@@ -93,7 +93,7 @@
       "path": "llm",
       "repairs": 0,
       "prompt_chars": 1998,
-      "elapsed_ms": 1334,
+      "elapsed_ms": 792,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -109,7 +109,7 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT warehouse, COUNT(DISTINCT shipment_id) AS shipment_count FROM excel_import.07_fact_shipment GROUP BY warehouse ORDER BY shipment_count DESC LIMIT 100",
+      "sql": "SELECT warehouse, COUNT(*) AS shipment_count FROM excel_import.07_fact_shipment GROUP BY warehouse ORDER BY shipment_count DESC LIMIT 100",
       "rows": [
         {
           "warehouse": "天津仓",
@@ -131,7 +131,7 @@
       "path": "llm",
       "repairs": 0,
       "prompt_chars": 1996,
-      "elapsed_ms": 1310,
+      "elapsed_ms": 912,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -147,19 +147,19 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT ROUND(AVG(rating),4) FROM `excel_import`.`09_fact_review` LIMIT 100",
+      "sql": "SELECT ROUND(AVG(rating), 4) AS avg_rating FROM `excel_import`.`09_fact_review` LIMIT 100",
       "rows": [
         {
-          "ROUND(AVG(rating),4)": 4.0
+          "avg_rating": 4.0
         }
       ],
       "cols": [
-        "ROUND(AVG(rating),4)"
+        "avg_rating"
       ],
       "path": "llm",
       "repairs": 0,
       "prompt_chars": 1936,
-      "elapsed_ms": 1092,
+      "elapsed_ms": 799,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -187,7 +187,7 @@
       "path": "llm",
       "repairs": 0,
       "prompt_chars": 1833,
-      "elapsed_ms": 2057,
+      "elapsed_ms": 2538,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -203,7 +203,7 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT refund_reason, COUNT(*) AS refund_count FROM excel_import.08_fact_refund GROUP BY refund_reason ORDER BY refund_count DESC LIMIT 100",
+      "sql": "SELECT refund_reason, COUNT(*) AS refund_count FROM `excel_import`.`08_fact_refund` GROUP BY refund_reason ORDER BY refund_count DESC LIMIT 100",
       "rows": [
         {
           "refund_reason": "商品与描述不符",
@@ -237,7 +237,7 @@
       "path": "llm",
       "repairs": 0,
       "prompt_chars": 2000,
-      "elapsed_ms": 1522,
+      "elapsed_ms": 770,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -253,7 +253,7 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT refund_type, COUNT(*) AS refund_count FROM excel_import.08_fact_refund GROUP BY refund_type ORDER BY refund_count DESC LIMIT 100",
+      "sql": "SELECT refund_type, COUNT(*) AS refund_count FROM excel_import.08_fact_refund GROUP BY refund_type LIMIT 100",
       "rows": [
         {
           "refund_type": "refund_only",
@@ -275,7 +275,7 @@
       "path": "llm",
       "repairs": 0,
       "prompt_chars": 2000,
-      "elapsed_ms": 1083,
+      "elapsed_ms": 1236,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -309,7 +309,7 @@
       "path": "llm",
       "repairs": 0,
       "prompt_chars": 2000,
-      "elapsed_ms": 1071,
+      "elapsed_ms": 874,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -325,7 +325,7 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT order_id, receive_time FROM excel_import.07_fact_shipment WHERE receive_time IS NOT NULL ORDER BY receive_time DESC LIMIT 1",
+      "sql": "SELECT order_id, receive_time FROM `excel_import`.`07_fact_shipment` WHERE receive_time IS NOT NULL ORDER BY receive_time DESC LIMIT 1",
       "rows": [
         {
           "order_id": 3019,
@@ -339,7 +339,7 @@
       "path": "llm",
       "repairs": 0,
       "prompt_chars": 1996,
-      "elapsed_ms": 2137,
+      "elapsed_ms": 1530,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -355,7 +355,7 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT COUNT(*) FROM `excel_import`.`06_fact_payment` WHERE installments > 1 LIMIT 100",
+      "sql": "SELECT COUNT(*) FROM `excel_import`.`06_fact_payment` WHERE pay_channel = 'credit_card' LIMIT 100",
       "rows": [
         {
           "COUNT(*)": 1
@@ -367,7 +367,7 @@
       "path": "llm",
       "repairs": 0,
       "prompt_chars": 2000,
-      "elapsed_ms": 3076,
+      "elapsed_ms": 1833,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -383,7 +383,7 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT COUNT(DISTINCT order_id) FROM excel_import.04_fact_order WHERE discount_amount > 0 LIMIT 100",
+      "sql": "SELECT COUNT(DISTINCT order_id) FROM `excel_import`.`04_fact_order` WHERE discount_amount > 0 LIMIT 100",
       "rows": [
         {
           "COUNT(DISTINCT order_id)": 6
@@ -395,7 +395,7 @@
       "path": "llm",
       "repairs": 0,
       "prompt_chars": 2000,
-      "elapsed_ms": 2690,
+      "elapsed_ms": 2084,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": false,
@@ -423,7 +423,7 @@
       "path": "llm",
       "repairs": 0,
       "prompt_chars": 2000,
-      "elapsed_ms": 1848,
+      "elapsed_ms": 2007,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -451,7 +451,7 @@
       "path": "llm",
       "repairs": 0,
       "prompt_chars": 2000,
-      "elapsed_ms": 1796,
+      "elapsed_ms": 1599,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -467,7 +467,7 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT ROUND(SUM(quantity) * 1.0 / COUNT(DISTINCT order_id), 4) FROM excel_import.05_fact_order_item LIMIT 100",
+      "sql": "SELECT ROUND(SUM(quantity) * 1.0 / COUNT(DISTINCT order_id), 4) FROM `excel_import`.`05_fact_order_item` LIMIT 100",
       "rows": [
         {
           "ROUND(SUM(quantity) * 1.0 / COUNT(DISTINCT order_id), 4)": 1.3
@@ -479,7 +479,7 @@
       "path": "llm",
       "repairs": 0,
       "prompt_chars": 1971,
-      "elapsed_ms": 1214,
+      "elapsed_ms": 1575,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -585,7 +585,7 @@
       "path": "llm",
       "repairs": 0,
       "prompt_chars": 2000,
-      "elapsed_ms": 1329,
+      "elapsed_ms": 827,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -604,7 +604,7 @@
       "sql": "SELECT COUNT(*) FROM `excel_import`.`03_dim_product` p WHERE p.stock_qty > 0 AND NOT EXISTS (SELECT 1 FROM `excel_import`.`05_fact_order_item` oi WHERE oi.product_id = p.product_id) LIMIT 100",
       "rows": [
         {
-          "COUNT(*)": 49
+          "COUNT(*)": 60
         }
       ],
       "cols": [
@@ -613,7 +613,7 @@
       "path": "llm",
       "repairs": 1,
       "prompt_chars": 1938,
-      "elapsed_ms": 2354,
+      "elapsed_ms": 1736,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -629,7 +629,7 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT p.brand, ROUND(AVG(r.rating),4) AS avg_rating FROM excel_import.`09_fact_review` r JOIN excel_import.`03_dim_product` p ON r.product_id = p.product_id GROUP BY p.brand LIMIT 100",
+      "sql": "SELECT p.brand, ROUND(AVG(r.rating),4) AS avg_rating FROM excel_import.09_fact_review r JOIN excel_import.03_dim_product p ON r.product_id = p.product_id GROUP BY p.brand LIMIT 100",
       "rows": [
         {
           "brand": "Apple",
@@ -691,7 +691,7 @@
       "path": "llm",
       "repairs": 0,
       "prompt_chars": 1937,
-      "elapsed_ms": 1275,
+      "elapsed_ms": 1216,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -721,7 +721,7 @@
       "path": "llm",
       "repairs": 0,
       "prompt_chars": 2000,
-      "elapsed_ms": 1175,
+      "elapsed_ms": 861,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -759,7 +759,7 @@
       "path": "llm",
       "repairs": 0,
       "prompt_chars": 2000,
-      "elapsed_ms": 1871,
+      "elapsed_ms": 772,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -775,7 +775,7 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT COUNT(DISTINCT category_id) FROM excel_import.01_dim_category WHERE category_level = 1 AND is_active = 1 LIMIT 100",
+      "sql": "SELECT COUNT(DISTINCT category_id) FROM `excel_import`.`01_dim_category` WHERE category_level = 1 AND is_active = 1 LIMIT 100",
       "rows": [
         {
           "COUNT(DISTINCT category_id)": 6
@@ -787,7 +787,7 @@
       "path": "llm",
       "repairs": 0,
       "prompt_chars": 1784,
-      "elapsed_ms": 2448,
+      "elapsed_ms": 2164,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -815,7 +815,7 @@
       "path": "llm",
       "repairs": 0,
       "prompt_chars": 1920,
-      "elapsed_ms": 1380,
+      "elapsed_ms": 1046,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -831,7 +831,7 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT category_level, COUNT(*) AS category_count FROM excel_import.01_dim_category GROUP BY category_level ORDER BY category_level LIMIT 100",
+      "sql": "SELECT category_level, COUNT(*) AS category_count FROM `excel_import`.`01_dim_category` GROUP BY category_level ORDER BY category_level LIMIT 100",
       "rows": [
         {
           "category_level": 1,
@@ -853,7 +853,7 @@
       "path": "llm",
       "repairs": 0,
       "prompt_chars": 1932,
-      "elapsed_ms": 1192,
+      "elapsed_ms": 1259,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,

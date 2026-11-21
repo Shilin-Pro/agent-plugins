@@ -1,0 +1,208 @@
+{
+ "cities": [
+  {
+   "city": "上海",
+   "c": 1
+  },
+  {
+   "city": "东莞",
+   "c": 1
+  },
+  {
+   "city": "北京",
+   "c": 1
+  },
+  {
+   "city": "南京",
+   "c": 1
+  },
+  {
+   "city": "南宁",
+   "c": 1
+  },
+  {
+   "city": "南昌",
+   "c": 1
+  },
+  {
+   "city": "厦门",
+   "c": 1
+  },
+  {
+   "city": "合肥",
+   "c": 1
+  },
+  {
+   "city": "天津",
+   "c": 1
+  },
+  {
+   "city": "广州",
+   "c": 1
+  },
+  {
+   "city": "成都",
+   "c": 1
+  },
+  {
+   "city": "杭州",
+   "c": 1
+  },
+  {
+   "city": "武汉",
+   "c": 1
+  },
+  {
+   "city": "沈阳",
+   "c": 1
+  },
+  {
+   "city": "深圳",
+   "c": 1
+  },
+  {
+   "city": "西安",
+   "c": 1
+  },
+  {
+   "city": "郑州",
+   "c": 1
+  },
+  {
+   "city": "重庆",
+   "c": 1
+  },
+  {
+   "city": "长沙",
+   "c": 1
+  },
+  {
+   "city": "青岛",
+   "c": 1
+  }
+ ],
+ "cities_paid_metric_expect": [
+  {
+   "city": "上海",
+   "c": 1
+  },
+  {
+   "city": "东莞",
+   "c": 1
+  },
+  {
+   "city": "南京",
+   "c": 1
+  },
+  {
+   "city": "南昌",
+   "c": 1
+  },
+  {
+   "city": "厦门",
+   "c": 1
+  },
+  {
+   "city": "合肥",
+   "c": 1
+  },
+  {
+   "city": "天津",
+   "c": 1
+  },
+  {
+   "city": "广州",
+   "c": 1
+  },
+  {
+   "city": "成都",
+   "c": 1
+  },
+  {
+   "city": "杭州",
+   "c": 1
+  },
+  {
+   "city": "武汉",
+   "c": 1
+  },
+  {
+   "city": "深圳",
+   "c": 1
+  },
+  {
+   "city": "西安",
+   "c": 1
+  },
+  {
+   "city": "郑州",
+   "c": 1
+  },
+  {
+   "city": "重庆",
+   "c": 1
+  },
+  {
+   "city": "青岛",
+   "c": 1
+  }
+ ],
+ "orders_3001_4001": [
+  {
+   "order_id": 3001,
+   "order_no": "SO202601050001",
+   "order_status": "completed",
+   "is_deleted": 0,
+   "remark": "客户要求周末送货客户要求周末送货"
+  }
+ ],
+ "order_by_no_so202601050001": [
+  {
+   "order_id": 3001,
+   "order_no": "SO202601050001",
+   "order_status": "completed"
+  }
+ ],
+ "ticket_count": [
+  {
+   "c": 12
+  }
+ ],
+ "top5_products": [
+  {
+   "product_id": 2002,
+   "product_name": "Mate 60 Pro 256G 雅川青",
+   "amt": 6299.0
+  },
+  {
+   "product_id": 2001,
+   "product_name": "iPhone 15 128G 蓝色",
+   "amt": 5699.0
+  },
+  {
+   "product_id": 2006,
+   "product_name": "联想小新Pro14 酷睿版",
+   "amt": 5399.0
+  },
+  {
+   "product_id": 2003,
+   "product_name": "小米14 256G 白色",
+   "amt": 3999.0
+  },
+  {
+   "product_id": 2004,
+   "product_name": "AirPods Pro 2 降噪耳机",
+   "amt": 3398.0
+  }
+ ],
+ "remark_of_3001_before": [
+  {
+   "remark": "客户要求周末送货客户要求周末送货"
+  }
+ ],
+ "paid_sales_total": [
+  {
+   "total": 31269.7
+  }
+ ]
+}

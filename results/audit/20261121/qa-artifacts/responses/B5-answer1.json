@@ -1,0 +1,55 @@
+{
+ "status": 200,
+ "ms": 14,
+ "headers": {
+  "Content-Type": "application/json; charset=utf-8"
+ },
+ "body": {
+  "ok": true,
+  "answer": "**12**\n\n<details><summary>查看 SQL</summary>\n\n```sql\nSELECT COUNT(DISTINCT t.ticket_id) AS value FROM 03_fact_ticket t WHERE 1=1 LIMIT 100\n```\n</details>\n\n_口径：**工单量**（`ticket_count`）；单位：单_",
+  "plugin": "nl2s",
+  "path": "metric",
+  "metric": "ticket_count",
+  "db": "demo_aftersale",
+  "sql": "SELECT COUNT(DISTINCT t.ticket_id) AS value FROM 03_fact_ticket t WHERE 1=1 LIMIT 100",
+  "sql_source": "metric",
+  "decision": {
+   "action": "metric",
+   "plugin": "nl2s",
+   "params": {
+    "db": "demo_aftersale",
+    "question": "工单量"
+   }
+  },
+  "envelope": {
+   "ok": true,
+   "data": {
+    "rows": [
+     {
+      "value": 12
+     }
+    ],
+    "columns": [
+     "value"
+    ],
+    "sql": "SELECT COUNT(DISTINCT t.ticket_id) AS value FROM 03_fact_ticket t WHERE 1=1 LIMIT 100",
+    "table_used": [
+     "03_fact_ticket"
+    ],
+    "row_count": 1,
+    "path": "metric",
+    "metric": "ticket_count",
+    "metric_name": "工单量"
+   },
+   "meta": {
+    "plugin": "nl2s",
+    "version": "metric",
+    "elapsed_ms": 0
+   }
+  },
+  "llm_hops": 0,
+  "direct_render": true,
+  "trace_id": "tr_20d3d9cfe480",
+  "session_id": "s_1795236824709_6545"
+ }
+}

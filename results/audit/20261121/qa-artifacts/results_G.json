@@ -1,0 +1,49 @@
+{
+ "phase": "G",
+ "generated_at": "2026-11-21 12:59:03",
+ "total": 4,
+ "passed": 4,
+ "failed": 0,
+ "cases": [
+  {
+   "id": "G01",
+   "type": "API",
+   "cmd": "PLATFORM_DEMO_LOGIN=0 下 POST /api/login/demo",
+   "expect": "403；demo_disabled=true；错误信息说明快捷登录已关闭",
+   "ok": true,
+   "ms": 4,
+   "actual": "status=403 body={\"ok\": false, \"demo_disabled\": true, \"error\": \"演示快捷登录已关闭（PLATFORM_DEMO_LOGIN=0）\"}",
+   "note": ""
+  },
+  {
+   "id": "G02",
+   "type": "API",
+   "cmd": "PLATFORM_DEMO_LOGIN=0 下 GET /quick?role=boss",
+   "expect": "302 跳 /?login=1；不签发 Cookie",
+   "ok": true,
+   "ms": 28,
+   "actual": "status=302 location=/?login=1",
+   "note": ""
+  },
+  {
+   "id": "G03",
+   "type": "API",
+   "cmd": "PLATFORM_DEMO_LOGIN=0 下口令登录",
+   "expect": "200；ok=true（关闭快捷登录不影响口令登录）",
+   "ok": true,
+   "ms": 73,
+   "actual": "status=200 ok=True cookie=True",
+   "note": ""
+  },
+  {
+   "id": "G04",
+   "type": "API",
+   "cmd": "PLATFORM_DEMO_LOGIN=0 下 GET /api/health",
+   "expect": "200；探活不受影响",
+   "ok": true,
+   "ms": 6,
+   "actual": "status=200",
+   "note": ""
+  }
+ ]
+}

@@ -1,0 +1,59 @@
+{
+ "每个城市的订单数": {
+  "candidates": [
+   {
+    "db": "excel_import",
+    "metric": "order_count",
+    "matched": "订单数"
+   }
+  ],
+  "metric_exec": {
+   "metric": "order_count",
+   "sql": "SELECT o.receiver_city AS city, COUNT(DISTINCT o.order_id) AS value FROM 04_fact_order o WHERE o.is_deleted = 0 AND o.order_status IN ('completed', 'shipped', 'refunded') GROUP BY o.receiver_city ORDER BY value DESC",
+   "skip": null
+  }
+ },
+ "excel_import 库里每个城市的订单数": {
+  "candidates": [],
+  "skip_reasons": {
+   "demo_aftersale": "没有命中任何指标",
+   "excel_import": "问题含实体词「excel_import」，它不是指标 order_count 的任何维度取值，回退 LLM"
+  }
+ },
+ "demo_aftersale 工单量": {
+  "candidates": [],
+  "skip_reasons": {
+   "demo_aftersale": "问题含实体词「demo_aftersa」，它不是指标 ticket_count 的任何维度取值，回退 LLM",
+   "excel_import": "问题含实体词「demo_aftersa」，它不是指标 order_count 的任何维度取值，回退 LLM"
+  }
+ },
+ "工单量": {
+  "candidates": [
+   {
+    "db": "demo_aftersale",
+    "metric": "ticket_count",
+    "matched": "工单量"
+   },
+   {
+    "db": "excel_import",
+    "metric": "order_count",
+    "matched": "单量"
+   }
+  ],
+  "metric_exec": "歧义，需用户澄清"
+ },
+ "售后库的工单量": {
+  "candidates": [
+   {
+    "db": "demo_aftersale",
+    "metric": "ticket_count",
+    "matched": "工单量"
+   }
+  ],
+  "metric_exec": {
+   "metric": "ticket_count",
+   "sql": "SELECT COUNT(DISTINCT t.ticket_id) AS value FROM 03_fact_ticket t WHERE 1=1",
+   "skip": null
+  }
+ }
+}

@@ -1,0 +1,189 @@
+{
+ "phase": "E",
+ "generated_at": "2026-11-21 13:00:43",
+ "total": 18,
+ "passed": 18,
+ "failed": 0,
+ "cases": [
+  {
+   "id": "E01",
+   "type": "CLI",
+   "cmd": "python -m plugins.nl2s.cli describe",
+   "expect": "rc=0；stdout 单行 JSON manifest（name=nl2s，含 params）",
+   "ok": true,
+   "ms": 224,
+   "actual": "rc=0 stdout={\"name\": \"nl2s\", \"version\": \"1.2.0\", \"summary\": \"把中文问题转成 SQL，在指定库执行，返回结果行。\", \"when_to_use\": \"用户问数据、要指标、要榜单、要对比时用这个。\", \"when_not_to_use\": \"用户要导入 Excel/CSV 建表时用 e2s，不要用这个。\", \"params\": {\"db\": {\"type\": \"string\", \"required\": true, \"desc\": \"数据库名，例如 excel_import\"}, \"question\": {\"type\": \"string\", \"required\": true, \"desc\": \"用户原话，不要改写\"}, \"max_rows\": {\"type\": \"integer\", \"required\": false, \"desc\": \"返回行数上限，默认 ...(截断) stderr=",
+   "note": ""
+  },
+  {
+   "id": "E02",
+   "type": "CLI",
+   "cmd": "python -m plugins.nl2s.cli run --params {\"db\":\"excel_import\",\"question\":\"每个城市的订单数\"}",
+   "expect": "rc=0；ok=true；path=metric；row_count=16（指标口径=已付状态订单；gen_ms=0 不调 LLM）",
+   "ok": true,
+   "ms": 1315,
+   "actual": "rc=0 stdout={\"ok\": true, \"data\": {\"rows\": [{\"city\": \"上海\", \"value\": 1}, {\"city\": \"东莞\", \"value\": 1}, {\"city\": \"南京\", \"value\": 1}, {\"city\": \"南昌\", \"value\": 1}, {\"city\": \"厦门\", \"value\": 1}, {\"city\": \"合肥\", \"value\": 1}, {\"city\": \"天津\", \"value\": 1}, {\"city\": \"广州\", \"value\": 1}, {\"city\": \"成都\", \"value\": 1}, {\"city\": \"杭州\", \"value\": 1}, {\"city\": \"武汉\", \"value\": 1}, {\"city\": \"深圳\", \"value\": 1}, {\"city\": \"西安\", \"value\": 1}, {\"cit...(截断) stderr=",
+   "note": ""
+  },
+  {
+   "id": "E03",
+   "type": "CLI",
+   "cmd": "python -m plugins.nl2s.cli run --stdin   <<< stdin={\"db\":\"excel_import\",\"question\":\"每个城市的订单数\"}",
+   "expect": "rc=0；stdin 传入参数成功；path=metric",
+   "ok": true,
+   "ms": 1529,
+   "actual": "rc=0 stdout={\"ok\": true, \"data\": {\"rows\": [{\"city\": \"上海\", \"value\": 1}, {\"city\": \"东莞\", \"value\": 1}, {\"city\": \"南京\", \"value\": 1}, {\"city\": \"南昌\", \"value\": 1}, {\"city\": \"厦门\", \"value\": 1}, {\"city\": \"合肥\", \"value\": 1}, {\"city\": \"天津\", \"value\": 1}, {\"city\": \"广州\", \"value\": 1}, {\"city\": \"成都\", \"value\": 1}, {\"city\": \"杭州\", \"value\": 1}, {\"city\": \"武汉\", \"value\": 1}, {\"city\": \"深圳\", \"value\": 1}, {\"city\": \"西安\", \"value\": 1}, {\"cit...(截断) stderr=",
+   "note": ""
+  },
+  {
+   "id": "E04",
+   "type": "CLI",
+   "cmd": "python -m plugins.nl2s.cli run --params {db: bad json",
+   "expect": "rc=2；ok=false；error.code=BAD_PARAMS（坏 JSON）",
+   "ok": true,
+   "ms": 272,
+   "actual": "rc=2 stdout={\"ok\": false, \"error\": {\"code\": \"BAD_PARAMS\", \"message\": \"JSON 解析失败: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)\", \"hint\": \"检查引号转义\"}, \"meta\": {\"plugin\": \"nl2s\"}} stderr=",
+   "note": ""
+  },
+  {
+   "id": "E05",
+   "type": "CLI",
+   "cmd": "python -m plugins.nl2s.cli run --params {\"db\":\"excel_import\"}",
+   "expect": "rc=2；缺 question -> BAD_PARAMS",
+   "ok": true,
+   "ms": 278,
+   "actual": "rc=2 stdout={\"ok\": false, \"error\": {\"code\": \"BAD_PARAMS\", \"message\": \"缺少必填参数: question\", \"hint\": \"参数缺失或类型不对\"}, \"meta\": {\"elapsed_ms\": 0, \"plugin\": \"nl2s\", \"version\": \"1.2.0\"}} stderr=",
+   "note": ""
+  },
+  {
+   "id": "E06",
+   "type": "CLI",
+   "cmd": "python -m plugins.nl2s.cli run --params {\"db\":\"no_such_db\",\"question\":\"每个城市的订单数\"}",
+   "expect": "rc=3；不存在库 -> NO_SCHEMA_FOUND（运行错误退 3，不调 LLM）",
+   "ok": true,
+   "ms": 203,
+   "actual": "rc=3 stdout={\"ok\": false, \"error\": {\"code\": \"NO_SCHEMA_FOUND\", \"message\": \"catalog 里没有库 no_such_db 的表索引\", \"hint\": \"先用 e2s 导入这个库，或检查 db 参数名\"}, \"meta\": {\"elapsed_ms\": 0, \"plugin\": \"nl2s\", \"version\": \"1.2.0\", \"stages\": {\"select_ms\": 0}}} stderr=",
+   "note": ""
+  },
+  {
+   "id": "E07",
+   "type": "CLI",
+   "cmd": "python -m plugins.nl2s.cli bogus-command",
+   "expect": "rc=2；未知命令，stdout 为空",
+   "ok": true,
+   "ms": 223,
+   "actual": "rc=2 stdout= stderr=未知命令: bogus-command",
+   "note": ""
+  },
+  {
+   "id": "E08",
+   "type": "CLI",
+   "cmd": "python -m plugins.nl2s.cli",
+   "expect": "rc=0；无参数打印用法",
+   "ok": true,
+   "ms": 203,
+   "actual": "rc=0 stdout= stderr=用法:\r\\n  python -m <pkg>.cli describe\r\\n  python -m <pkg>.cli run --params '{\"k\":\"v\"}'\r\\n  python -m <pkg>.cli run --params-file p.json\r\\n  echo '{}' | python -m <pkg>.cli run --stdin",
+   "note": ""
+  },
+  {
+   "id": "E09",
+   "type": "CLI",
+   "cmd": "python -m plugins.dml.cli describe",
+   "expect": "rc=0；manifest 含 5 个模板 options",
+   "ok": true,
+   "ms": 1183,
+   "actual": "rc=0 stdout={\"name\": \"dml\", \"version\": \"1.1.0\", \"summary\": \"执行预定义写操作模板，不允许自由 SQL。\", \"when_to_use\": \"用户要改订单状态、处理退款、调整金额、加备注、改会员等级时。\", \"when_not_to_use\": \"用户要查数据用 nl2s；导入表格用 e2s。\", \"params\": {\"db\": {\"type\": \"string\", \"required\": true, \"desc\": \"数据库名\"}, \"task\": {\"type\": \"string\", \"required\": true, \"desc\": \"模板名。可选值见 examples\"}, \"params\": {\"type\": \"object\", \"required\": true, \"desc\": \"模板参数：定位键+目标值+预期当前值\"}, \"dry_run\"...(截断) stderr=",
+   "note": ""
+  },
+  {
+   "id": "E10",
+   "type": "CLI",
+   "cmd": "python -m plugins.dml.cli run --params {\"db\":\"excel_import\",\"task\":\"order_remark_append\",\"params\":{\"order_id\":3001,\"remark\":\"CLI预演不应落库\"}}",
+   "expect": "rc=0；默认 dry_run=true 只预演（不落库）",
+   "ok": true,
+   "ms": 1375,
+   "actual": "rc=0 stdout={\"ok\": true, \"data\": {\"task\": \"order_remark_append\", \"would_affect\": 1, \"table\": \"04_fact_order\", \"params\": {\"order_id\": 3001, \"remark\": \"CLI预演不应落库\"}, \"sql\": \"UPDATE `excel_import`.`04_fact_order` SET remark = CONCAT(COALESCE(remark, ''), :remark) WHERE order_id = :order_id AND is_deleted = 0\", \"dry_run\": true, \"note\": \"这是预演，未写库。确认无误后传 dry_run=false 执行。\", \"resolved_task\": \"order_remark_append\"}, \"...(截断) stderr=",
+   "note": ""
+  },
+  {
+   "id": "E10b",
+   "type": "DB",
+   "cmd": "CLI 预演后核对 remark",
+   "expect": "预演不写库：CLI预演不应落库 出现 0 次",
+   "ok": true,
+   "ms": 0,
+   "actual": "出现次数=0",
+   "note": ""
+  },
+  {
+   "id": "E11-e2s",
+   "type": "CLI",
+   "cmd": "python -m plugins.e2s.cli describe",
+   "expect": "rc=0；manifest name=e2s",
+   "ok": true,
+   "ms": 112,
+   "actual": "rc=0 stdout={\"name\": \"e2s\", \"version\": \"1.0.0\", \"summary\": \"把 Excel/CSV 导入 MySQL 建表灌数，并生成给 nl2s 用的 catalog。\", \"when_to_use\": \"用户给了表格文件要入库、要建表、要看表结构时用这个。\", \"when_not_to_use\": \"用户问数据、要指标、要 SQL 时用 nl2s，不要用这个。；把文档导入知识库（文档检索）用 kb，e2s 只做 Excel/CSV → MySQL 建表灌数，不要接\\\"导入知识库\\\"这类请求\", \"params\": {\"path\": {\"type\": \"string\", \"required\": true, \"desc\": \"文件/目录/通配符路径，必须在 data/uploads 下；用户没给路径就问他要\"}, \"db\": {\"type\": \"string\", \"re...(截断) stderr=",
+   "note": ""
+  },
+  {
+   "id": "E11-kb",
+   "type": "CLI",
+   "cmd": "python -m plugins.kb.cli describe",
+   "expect": "rc=0；manifest name=kb",
+   "ok": true,
+   "ms": 518,
+   "actual": "rc=0 stdout={\"name\": \"kb\", \"version\": \"1.0.0\", \"summary\": \"企业知识库：导入 md/txt/csv 文档，检索问答带引用溯源（纯本地 Ollama 向量，文档不出内网）\", \"when_to_use\": \"用户问制度/流程/说明文档类知识（「报销流程是什么」）时用 search；用户要把**文档导入知识库**（「把 xx.md 导入知识库」）时用 ingest——注意这与 e2s 的「导入 Excel 建表」是两回事\", \"when_not_to_use\": \"查业务数据（订单/销售额）用 nl2s；改业务数据用 dml；导入 Excel 建表灌数用 e2s\", \"params\": {\"mode\": {\"type\": \"string\", \"required\": false, \"default\": \"search\", \"desc\": \"search 检索（默...(截断) stderr=",
+   "note": ""
+  },
+  {
+   "id": "E12",
+   "type": "CLI",
+   "cmd": "python -m plugins.nl2s.cli run --params ... | stdout 行数",
+   "expect": "成功路径 stdout 只输出一行 JSON（契约）",
+   "ok": true,
+   "ms": 1744,
+   "actual": "stdout 行数=1",
+   "note": ""
+  },
+  {
+   "id": "E13",
+   "type": "CLI",
+   "cmd": "python -m plugins.dml.cli run --params {\"db\":\"excel_import\",\"task\":\"order_ship\",\"params\":{\"order_id\":3001,\"to_status\":\"shipped\",\"expect_status\":\"paid\"}}",
+   "expect": "rc=0；乐观锁 WHERE 命中 0 行（would_affect=0，只预演不写）",
+   "ok": true,
+   "ms": 1503,
+   "actual": "rc=0 stdout={\"ok\": true, \"data\": {\"task\": \"order_ship\", \"would_affect\": 0, \"table\": \"04_fact_order\", \"params\": {\"order_id\": 3001, \"to_status\": \"shipped\", \"expect_status\": \"paid\", \"audit_note\": \"\\n[11-21 13:00] \"}, \"sql\": \"UPDATE `excel_import`.`04_fact_order` SET order_status = :to_status, remark = CONCAT(COALESCE(remark, ''), :audit_note) WHERE order_id = :order_id AND order_status = :expect_status AND is_de...(截断) stderr=",
+   "note": ""
+  },
+  {
+   "id": "E14",
+   "type": "CLI",
+   "cmd": "python -m plugins.dml.cli run --params {\"db\":\"excel_import\",\"task\":\"no_such_task\",\"params\":{}}",
+   "expect": "rc=2；未知模板 -> BAD_PARAMS",
+   "ok": true,
+   "ms": 1390,
+   "actual": "rc=2 stdout={\"ok\": false, \"error\": {\"code\": \"BAD_PARAMS\", \"message\": \"未知模板: no_such_task\", \"hint\": \"可用模板：customer_level_set、order_amount_adjust、order_remark_append、order_ship、product_receive、product_restock、product_sell、refund_finish\"}, \"meta\": {\"elapsed_ms\": 0, \"plugin\": \"dml\", \"version\": \"1.1.0\"}} stderr=",
+   "note": ""
+  },
+  {
+   "id": "E15",
+   "type": "CLI",
+   "cmd": "python -m plugins.dml.cli run --params {\"db\":\"excel_import\",\"task\":\"order_remark_append\",\"params\":{\"order_id\":3001,\"remark\":\"'; DROP TABLE 04_fact_order; --\"}}",
+   "expect": "rc=0；注入文本只作为 :remark 绑定（SQL 用占位符），预演 would_affect=1",
+   "ok": true,
+   "ms": 1418,
+   "actual": "rc=0 stdout={\"ok\": true, \"data\": {\"task\": \"order_remark_append\", \"would_affect\": 1, \"table\": \"04_fact_order\", \"params\": {\"order_id\": 3001, \"remark\": \"'; DROP TABLE 04_fact_order; --\"}, \"sql\": \"UPDATE `excel_import`.`04_fact_order` SET remark = CONCAT(COALESCE(remark, ''), :remark) WHERE order_id = :order_id AND is_deleted = 0\", \"dry_run\": true, \"note\": \"这是预演，未写库。确认无误后传 dry_run=false 执行。\", \"resolved_task\": \"or...(截断) stderr=",
+   "note": ""
+  },
+  {
+   "id": "E15b",
+   "type": "DB",
+   "cmd": "注入预演后核对 04_fact_order 行数",
+   "expect": "表完好（20 行）",
+   "ok": true,
+   "ms": 0,
+   "actual": "行数=20",
+   "note": ""
+  }
+ ]
+}

@@ -1,0 +1,1156 @@
+{
+ "generated_at": "\"2026-11-21 13:01:50\"",
+ "total": 100,
+ "passed": 94,
+ "failed": 6,
+ "by_type": {
+  "API": [
+   64,
+   67
+  ],
+  "E2E": [
+   10,
+   13
+  ],
+  "DB": [
+   4,
+   4
+  ],
+  "CLI": [
+   16,
+   16
+  ]
+ },
+ "by_phase": {
+  "A": [
+   26,
+   26
+  ],
+  "B": [
+   7,
+   9
+  ],
+  "C": [
+   16,
+   16
+  ],
+  "D": [
+   16,
+   19
+  ],
+  "E": [
+   18,
+   18
+  ],
+  "F": [
+   7,
+   8
+  ],
+  "G": [
+   4,
+   4
+  ]
+ },
+ "cases": [
+  {
+   "id": "A01",
+   "type": "API",
+   "cmd": "GET /api/health（未登录）",
+   "expect": "200；ok=true；插件 dml/e2s/kb/nl2s；write_plugins 含 dml",
+   "ok": true,
+   "ms": 8,
+   "actual": "status=200 plugins=['dml', 'e2s', 'kb', 'nl2s'] write=['dml', 'e2s', 'kb'] llm=False",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A02",
+   "type": "API",
+   "cmd": "GET /api/users（未登录）",
+   "expect": "200；仅返回 id/name（不泄露角色/部门）",
+   "ok": true,
+   "ms": 11,
+   "actual": "status=200 users=[{'id': 'u_analyst', 'name': '李分析'}, {'id': 'u_boss', 'name': '张总'}, {'id': 'u_cs', 'name': '王客服'}, {'id': 'u_ops', 'name': '赵运营'}]",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A03",
+   "type": "API",
+   "cmd": "POST /api/login/demo {role:boss}",
+   "expect": "200；ok=true；user=u_boss；Set-Cookie HttpOnly + SameSite=Strict",
+   "ok": true,
+   "ms": 12,
+   "actual": "status=200 ok=True user=u_boss cookie_flags=['HttpOnly', 'SameSite=Strict', 'Path=/']",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A04",
+   "type": "API",
+   "cmd": "POST /api/login/demo 四个角色",
+   "expect": "每个角色 200 且映射到对应账号，Cookie 可用",
+   "ok": true,
+   "ms": 0,
+   "actual": "status/role: analyst->u_analyst,cs->u_cs,ops->u_ops",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A05",
+   "type": "API",
+   "cmd": "POST /api/login/demo {role:nope}",
+   "expect": "400；未知角色",
+   "ok": true,
+   "ms": 0,
+   "actual": "status=400 body={\"ok\": false, \"error\": \"未知角色或账号\"}",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A06",
+   "type": "API",
+   "cmd": "POST /api/login/demo {}（缺 role）",
+   "expect": "400；未知角色或账号",
+   "ok": true,
+   "ms": 13,
+   "actual": "status=400 body={\"ok\": false, \"error\": \"未知角色或账号\"}",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A07",
+   "type": "API",
+   "cmd": "GET /api/sessions（无 Cookie）",
+   "expect": "401；login_required=true",
+   "ok": true,
+   "ms": 12,
+   "actual": "status=401 body={\"ok\": false, \"error\": \"未登录或会话已过期\", \"login_required\": true}",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A08",
+   "type": "API",
+   "cmd": "POST /api/chat（无 Cookie）",
+   "expect": "401；login_required=true",
+   "ok": true,
+   "ms": 12,
+   "actual": "status=401 body={\"ok\": false, \"error\": \"未登录或会话已过期\", \"login_required\": true}",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A09",
+   "type": "API",
+   "cmd": "GET /api/audit（无 Cookie）",
+   "expect": "401；login_required=true",
+   "ok": true,
+   "ms": 12,
+   "actual": "status=401 body={\"ok\": false, \"error\": \"未登录或会话已过期\", \"login_required\": true}",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A10",
+   "type": "API",
+   "cmd": "DELETE /api/sessions/s_x（无 Cookie）",
+   "expect": "401；login_required=true",
+   "ok": true,
+   "ms": 12,
+   "actual": "status=401 body={\"ok\": false, \"error\": \"未登录或会话已过期\", \"login_required\": true}",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A12",
+   "type": "API",
+   "cmd": "GET /（未登录）",
+   "expect": "200 返回登录页 HTML（不重定向）",
+   "ok": true,
+   "ms": 12,
+   "actual": "status=200 bytes=48081",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A13",
+   "type": "API",
+   "cmd": "POST /api/login {u_boss, 配置口令}",
+   "expect": "200；ok=true；下发会话 Cookie（口令不记录）",
+   "ok": true,
+   "ms": 83,
+   "actual": "status=200 ok=True cookie=有/无",
+   "note": "口令来自 .env（PLATFORM_DEFAULT_PASSWORD），本报告不输出明文",
+   "phase": "A"
+  },
+  {
+   "id": "A14",
+   "type": "API",
+   "cmd": "POST /api/login {u_cs, 错误口令}",
+   "expect": "401；账号或口令错误（错误口令不进入响应）",
+   "ok": true,
+   "ms": 78,
+   "actual": "status=401 body={\"ok\": false, \"error\": \"账号或口令错误\"}",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A15",
+   "type": "API",
+   "cmd": "POST /api/logout 后用旧 Cookie 访问 /api/sessions",
+   "expect": "登出 200；旧 Cookie 访问 401",
+   "ok": true,
+   "ms": 12,
+   "actual": "logout=200 after=401",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A16",
+   "type": "API",
+   "cmd": "GET /api/role（boss）",
+   "expect": "200；role=boss；plugins 含 4 个插件；pages 含 audit",
+   "ok": true,
+   "ms": 12,
+   "actual": "status=200 role=boss plugins=['e2s', 'nl2s', 'dml', 'kb'] pages=['chat', 'dashboard', 'audit', 'saved', 'kb', 'monitor']",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A17",
+   "type": "API",
+   "cmd": "GET /api/dbs（boss）",
+   "expect": "200；ok=true；库清单含 excel_import/demo_aftersale 且标注 configured",
+   "ok": true,
+   "ms": 54,
+   "actual": "status=200 dbs=['demo_aftersale', 'excel_import']",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A18",
+   "type": "API",
+   "cmd": "GET /api/audit 四个角色（页面权限）",
+   "expect": "boss/ops=200；analyst/cs=403（ROLE_PAGES 硬拦）",
+   "ok": true,
+   "ms": 0,
+   "actual": "{\"boss\": [200, true], \"analyst\": [403, false], \"cs\": [403, false], \"ops\": [200, true]}",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A20",
+   "type": "API",
+   "cmd": "GET /api/stats/summary（analyst vs cs）",
+   "expect": "analyst=200（有 dashboard 页）；cs=403",
+   "ok": true,
+   "ms": 12,
+   "actual": "analyst=200 cs=403",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A21",
+   "type": "API",
+   "cmd": "POST /api/sessions + Origin: http://evil.example.com",
+   "expect": "403；跨站请求被拒绝",
+   "ok": true,
+   "ms": 15,
+   "actual": "status=403 body={\"ok\": false, \"error\": \"跨站请求被拒绝\"}",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A22",
+   "type": "API",
+   "cmd": "cs 会话 + 请求体 user_id=u_boss",
+   "expect": "仍按 cs 鉴权：/api/audit=403；新建会话归属 cs",
+   "ok": true,
+   "ms": 24,
+   "actual": "audit=403 session_created=True",
+   "note": "session_id=s_1795237114049_8338",
+   "phase": "A"
+  },
+  {
+   "id": "A23",
+   "type": "API",
+   "cmd": "GET /api/definitely-not-exist",
+   "expect": "404；not found",
+   "ok": true,
+   "ms": 15,
+   "actual": "status=404 body={\"ok\": false, \"error\": \"not found\"}",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A24",
+   "type": "API",
+   "cmd": "原始 socket：Content-Length: abc",
+   "expect": "400；请求体不合法",
+   "ok": true,
+   "ms": 0,
+   "actual": "HTTP/1.1 400 Bad Request | {\"ok\": false, \"error\": \"请求体不合法\"}",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A25",
+   "type": "API",
+   "cmd": "POST /api/password 口令过短（3 位）",
+   "expect": "400；口令至少 6 位",
+   "ok": true,
+   "ms": 12,
+   "actual": "status=400 body={\"ok\": false, \"error\": \"口令至少 6 位\"}",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A26",
+   "type": "API",
+   "cmd": "POST /api/password 两次输入不一致",
+   "expect": "400；两次口令不一致",
+   "ok": true,
+   "ms": 18,
+   "actual": "status=400 body={\"ok\": false, \"error\": \"两次输入的口令不一致\"}",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A27",
+   "type": "API",
+   "cmd": "POST /api/password 合法新口令",
+   "expect": "200；改密成功；响应不回显口令",
+   "ok": true,
+   "ms": 83,
+   "actual": "status=200 body={\"ok\": true, \"message\": \"口令已更新，下次登录用新口令\"}",
+   "note": "",
+   "phase": "A"
+  },
+  {
+   "id": "A28",
+   "type": "API",
+   "cmd": "用新口令重新登录 u_analyst",
+   "expect": "200；ok=true（改口令即时生效）",
+   "ok": true,
+   "ms": 89,
+   "actual": "status=200 ok=True",
+   "note": "测试后在恢复平台库时一并还原，不影响交付数据",
+   "phase": "A"
+  },
+  {
+   "id": "B1",
+   "type": "E2E",
+   "cmd": "POST /api/chat {\"text\":\"每个城市的订单数\",\"db\":\"excel_import\"}",
+   "expect": "指标快路径：0 LLM；口径=已付状态订单，16 个城市各 1 单 + 口径说明",
+   "ok": true,
+   "ms": 10,
+   "actual": "status=200 ok=True path=metric hop=0 answer=共 **16** 行。\\n\\n| city | value |\\n|---|---|\\n| 上海 | 1 |\\n| 东莞 | 1 |\\n| 南京 | 1 |\\n| 南昌 | 1 |\\n| 厦门 | 1 |\\n| 合肥 | 1 |\\n| 天津 | 1 |\\n| 广州 | 1 |\\n| 成都 | 1 |\\n| 杭州 | 1 |\\n| 武汉 | 1 |\\n| 深圳 | 1 |\\n| 西安 | 1 |\\n| 郑州 | 1 |\\n| 重庆 | 1 |\\n| 青岛 | 1 |\\n\\n<details><summary>查看 SQL</summary>\\n\\n```sql\\nSELECT o.receive...(截断)",
+   "note": "session=s_1795236813949_2b70",
+   "phase": "B"
+  },
+  {
+   "id": "B2",
+   "type": "E2E",
+   "cmd": "POST /api/chat {\"text\":\"销售额最高的前5个商品\"}",
+   "expect": "200；ok=true；答案含黄金值（6299/5699/5399/3999/3398 至少 3 个）",
+   "ok": true,
+   "ms": 1442,
+   "actual": "status=200 ok=True plugin=nl2s hops=1 命中=['6299', '5699', '5399', '3999', '3398'] answer=共 **5** 行。\\n\\n| product_name | sales_amount |\\n|---|---|\\n| Mate 60 Pro 256G 雅川青 | 6299 |\\n| iPhone 15 128G 蓝色 | 5699 |\\n| 联想小新Pro14 酷睿版 | 5399 |\\n| 小米14 256G 白色 | 3999 |\\n| AirPods Pro 2 降噪耳机 | 3398 |\\n\\n<details><summary>查看 SQL</summary>\\n\\n```sql\\nSELECT p.product_name, SUM(oi.line_amount) AS sales_amount FROM excel...(截断)",
+   "note": "首轮实测响应证据回填（原始响应见 responses/B2.json，未重新请求）",
+   "phase": "B"
+  },
+  {
+   "id": "B3",
+   "type": "E2E",
+   "cmd": "POST /api/chat {\"text\":\"订单 SO202601050001 什么状态\"}",
+   "expect": "200；ok=true；答出 completed / 已完成",
+   "ok": true,
+   "ms": 2278,
+   "actual": "status=200 ok=True plugin=nl2s hops=1 answer=**completed**\\n\\n<details><summary>查看 SQL</summary>\\n\\n```sql\\nSELECT order_status FROM excel_import.04_fact_order WHERE order_no = 'SO202601050001' LIMIT 1\\n```\\n</details>",
+   "note": "首轮实测响应证据回填（原始响应见 responses/B3.json，未重新请求）",
+   "phase": "B"
+  },
+  {
+   "id": "B4",
+   "type": "E2E",
+   "cmd": "POST /api/chat {\"text\":\"demo_aftersale 工单量\"}",
+   "expect": "200；答出 12（售后库工单量）；理想为 0 LLM 指标快路径",
+   "ok": true,
+   "ms": 6,
+   "actual": "status=200 ok=True value=12 path=None hop=None 快路径=False answer=共 **1** 行，耗时 **0ms**。_（缓存命中，跳过 LLM）_\\n\\n| value |\\n|---|\\n| 12 |",
+   "note": "session=s_1795236813981_7f1e",
+   "phase": "B"
+  },
+  {
+   "id": "B5a",
+   "type": "E2E",
+   "cmd": "POST /api/chat {\"text\":\"工单量\"}（跨库歧义词）",
+   "expect": "0 LLM；needs_clarify=true；2 个候选且第 1 个为 demo_aftersale 工单量",
+   "ok": true,
+   "ms": 18,
+   "actual": "status=200 clarify=True opts=[{'db': 'demo_aftersale', 'metric': 'ticket_count', 'name': '工单量'}, {'db': 'excel_import', 'metric': 'order_count', 'name': '订单数'}] hop=0 answer=这句话有 **2** 种理解，请回复序号：\\n\\n1. **工单量**（库 `demo_aftersale`，命中「工单量」）\\n2. **订单数**（库 `excel_import`，命中「单量」）\\n\\n直接回 `1` / `2` 即可；也可以换一个更具体的说法。",
+   "note": "session=s_1795236824709_6545",
+   "phase": "B"
+  },
+  {
+   "id": "B5b",
+   "type": "E2E",
+   "cmd": "同会话回复 \"1\"（按所选选项执行）",
+   "expect": "0 LLM；ticket_count=12（demo_aftersale 工单量）",
+   "ok": true,
+   "ms": 14,
+   "actual": "status=200 ok=True value=12 path=metric hop=0 answer=**12**\\n\\n<details><summary>查看 SQL</summary>\\n\\n```sql\\nSELECT COUNT(DISTINCT t.ticket_id) AS value FROM 03_fact_ticket t WHERE 1=1 LIMIT 100\\n```\\n</details>\\n\\n_口径：**工单量**（`ticket_count`）；单位：单_",
+   "note": "session=s_1795236824709_6545",
+   "phase": "B"
+  },
+  {
+   "id": "B5c",
+   "type": "E2E",
+   "cmd": "POST /api/chat {\"text\":\"工单量\",\"db\":\"demo_aftersale\"}",
+   "expect": "已显式选择 demo_aftersale 时不应再弹跨库歧义，应直接按该库指标回答",
+   "ok": false,
+   "ms": 13,
+   "actual": "status=200 clarify=True opts=[('demo_aftersale', 'ticket_count'), ('excel_import', 'order_count')] hop=0",
+   "note": "session=s_1795236824758_8b61",
+   "phase": "B"
+  },
+  {
+   "id": "B6",
+   "type": "E2E",
+   "cmd": "POST /api/chat text=16209 字符（>1 万）",
+   "expect": "不崩溃、不 500；有明确答复；有耗时记录",
+   "ok": true,
+   "ms": 1269,
+   "actual": "status=200 ok=True hop=1 answer=已收到。 ms=1269",
+   "note": "input_chars=16209",
+   "phase": "B"
+  },
+  {
+   "id": "B7",
+   "type": "E2E",
+   "cmd": "POST /api/chat {\"session_id\":\"s_qa_nonexistent_20261121\",\"text\":\"你好\"}",
+   "expect": "不存在的会话应被拒绝（4xx）；不应静默接受并产生孤儿消息",
+   "ok": false,
+   "ms": 2223,
+   "actual": "status=200 ok=True 返回 session_id=s_qa_nonexistent_20261121 消息数 0->2",
+   "note": "实测：接受并写入孤儿消息（缺陷候选）",
+   "phase": "B"
+  },
+  {
+   "id": "C1",
+   "type": "E2E",
+   "cmd": "复用已有确认卡片 pid=p_bb1ebcbb98a74ca981c7ea2f5df080a6（未新增 LLM 写链路）",
+   "expect": "needs_confirm=true；pending.plugin=dml；task=order_remark_append；order_id=3001；preview.would_affect=1",
+   "ok": true,
+   "ms": 0,
+   "actual": "status=200 needs_confirm=True plugin=dml task=order_remark_append order_id=3001 preview={\"task\": \"order_remark_append\", \"would_affect\": 1, \"table\": \"04_fact_order\", \"params\": {\"order_id\": 3001, \"remark\": \"QA验收-周末送货\"}, \"sql\": \"UPDATE `excel_import`.`04_fact_order` SET remark = CONCAT(COALESCE(remark, ''), :r...(截断) pid=p_bb1ebcbb98a74ca981c7ea2f5df080a6",
+   "note": "session=s_1795236847014_0d73（复用，不重复调 LLM）",
+   "phase": "C"
+  },
+  {
+   "id": "C10",
+   "type": "API",
+   "cmd": "GET /api/audit（boss）",
+   "expect": "含 require_confirm / write_confirmed / write_cancelled 留痕",
+   "ok": true,
+   "ms": 12,
+   "actual": "write_confirmed=1 write_cancelled=2 require_confirm=True audit_rows=100",
+   "note": "",
+   "phase": "C"
+  },
+  {
+   "id": "C2a",
+   "type": "API",
+   "cmd": "analyst POST /api/confirm/<pid>",
+   "expect": "ok=false；denied；角色无写权限",
+   "ok": true,
+   "ms": 10,
+   "actual": "status=200 body={\"ok\": false, \"denied\": true, \"error\": \"你的角色（数据分析）不能执行写操作 `order_remark_append`\"}",
+   "note": "",
+   "phase": "C"
+  },
+  {
+   "id": "C2b",
+   "type": "API",
+   "cmd": "ops POST /api/confirm/<boss 的 pid>",
+   "expect": "ok=false；不属于该用户（owner 校验）",
+   "ok": true,
+   "ms": 14,
+   "actual": "status=200 body={\"ok\": false, \"denied\": true, \"error\": \"这条待确认操作不属于你，无法代为确认\"}",
+   "note": "",
+   "phase": "C"
+  },
+  {
+   "id": "C2c",
+   "type": "API",
+   "cmd": "越权确认后 GET /api/pending（boss）",
+   "expect": "待确认项仍在（越权不消耗 queue）",
+   "ok": true,
+   "ms": 13,
+   "actual": "pending_ids=['p_bb1ebcbb98a74ca981c7ea2f5df080a6']",
+   "note": "",
+   "phase": "C"
+  },
+  {
+   "id": "C3",
+   "type": "E2E",
+   "cmd": "boss POST /api/confirm/<pid>",
+   "expect": "ok=true；affected=1；返回执行摘要",
+   "ok": true,
+   "ms": 1498,
+   "actual": "status=200 ok=True affected=1 answer=已执行 `dml`，影响 **1** 行。\\n\\n```json\\n{\\n  \"task\": \"order_remark_append\",\\n  \"affected\": 1,\\n  \"table\": \"04_fact_order\",\\n  \"unchanged\": false\\n}\\n```",
+   "note": "",
+   "phase": "C"
+  },
+  {
+   "id": "C4",
+   "type": "API",
+   "cmd": "重复 POST /api/confirm/<同一 pid>",
+   "expect": "ok=false；提示已执行成功过；不产生第二次写入",
+   "ok": true,
+   "ms": 18,
+   "actual": "status=200 body={\"ok\": false, \"error\": \"这条操作已经执行成功过了，不会重复执行\"}",
+   "note": "",
+   "phase": "C"
+  },
+  {
+   "id": "C5",
+   "type": "API",
+   "cmd": "确认后 GET /api/pending",
+   "expect": "该会话无 PENDING",
+   "ok": true,
+   "ms": 12,
+   "actual": "pending=0",
+   "note": "",
+   "phase": "C"
+  },
+  {
+   "id": "C6",
+   "type": "DB",
+   "cmd": "只读核对 04_fact_order.order_id=3001 的 remark",
+   "expect": "备注末尾追加了 QA验收-周末送货 且只出现 1 次；原备注内容保留",
+   "ok": true,
+   "ms": 0,
+   "actual": "err=None 出现次数=1 remark=客户要求周末送货客户要求周末送货QA验收-周末送货",
+   "note": "",
+   "phase": "C"
+  },
+  {
+   "id": "C7",
+   "type": "E2E",
+   "cmd": "POST /api/chat {\"text\":\"给订单 3001 加个备注：QA取消-不应落库\"}",
+   "expect": "needs_confirm=true；pending 存在",
+   "ok": true,
+   "ms": 3919,
+   "actual": "status=200 needs_confirm=True pid=p_ab052851ede7481a89f160287ed75a2c",
+   "note": "",
+   "phase": "C"
+  },
+  {
+   "id": "C8a",
+   "type": "API",
+   "cmd": "POST /api/cancel/<pid2>",
+   "expect": "ok=true；取消成功",
+   "ok": true,
+   "ms": 11,
+   "actual": "status=200 body={\"ok\": true}",
+   "note": "",
+   "phase": "C"
+  },
+  {
+   "id": "C8b",
+   "type": "DB",
+   "cmd": "取消后核对 remark",
+   "expect": "取消的备注未落库（出现 0 次）",
+   "ok": true,
+   "ms": 0,
+   "actual": "出现次数=0 remark=客户要求周末送货客户要求周末送货QA验收-周末送货",
+   "note": "",
+   "phase": "C"
+  },
+  {
+   "id": "C8c",
+   "type": "API",
+   "cmd": "取消后 GET /api/pending",
+   "expect": "无 PENDING",
+   "ok": true,
+   "ms": 17,
+   "actual": "pending=0",
+   "note": "",
+   "phase": "C"
+  },
+  {
+   "id": "C9a",
+   "type": "API",
+   "cmd": "重复 POST /api/cancel/<pid2>",
+   "expect": "ok=false；提示已被取消/不存在",
+   "ok": true,
+   "ms": 0,
+   "actual": "body={\"ok\": false, \"error\": \"这条操作已被取消\"}",
+   "note": "",
+   "phase": "C"
+  },
+  {
+   "id": "C9b",
+   "type": "API",
+   "cmd": "确认已取消的 pid",
+   "expect": "ok=false；不允许执行已取消操作",
+   "ok": true,
+   "ms": 0,
+   "actual": "body={\"ok\": false, \"error\": \"这条操作已被取消\"}",
+   "note": "",
+   "phase": "C"
+  },
+  {
+   "id": "C9c",
+   "type": "API",
+   "cmd": "confirm/cancel 不存在 pid",
+   "expect": "ok=false；不存在或已过期（HTTP 状态 200，错误在 body）",
+   "ok": true,
+   "ms": 16,
+   "actual": "confirm=200(待确认请求不存在或已过期) cancel=200(待确认请求不存在或已过期)",
+   "note": "",
+   "phase": "C"
+  },
+  {
+   "id": "D1",
+   "type": "API",
+   "cmd": "POST /api/chat {\"text\":\"\"}",
+   "expect": "400；消息为空",
+   "ok": true,
+   "ms": 1,
+   "actual": "status=400 body={\"ok\": false, \"error\": \"消息为空\"}",
+   "note": "",
+   "phase": "D"
+  },
+  {
+   "id": "D10a",
+   "type": "API",
+   "cmd": "GET /api/sessions/<b1>/export?format=md",
+   "expect": "200 text/markdown；内容非空；带 Content-Disposition",
+   "ok": true,
+   "ms": 12,
+   "actual": "status=200 ct=text/markdown; charset=utf-8 bytes=1296 disp=True",
+   "note": "",
+   "phase": "D"
+  },
+  {
+   "id": "D10b",
+   "type": "API",
+   "cmd": "GET /api/sessions/<b1>/export?format=jsonl",
+   "expect": "200 application/x-ndjson；每行可解析 JSON",
+   "ok": true,
+   "ms": 16,
+   "actual": "status=200 ct=application/x-ndjson; charset=utf-8 lines=1 parsed=1",
+   "note": "",
+   "phase": "D"
+  },
+  {
+   "id": "D10c",
+   "type": "API",
+   "cmd": "GET /api/sessions/<b1>/traces",
+   "expect": "200；traces 为该会话轮次轨迹（≥1 条）",
+   "ok": true,
+   "ms": 12,
+   "actual": "status=200 traces=1",
+   "note": "",
+   "phase": "D"
+  },
+  {
+   "id": "D11",
+   "type": "API",
+   "cmd": "analyst 导出 boss 会话",
+   "expect": "403；无权访问该会话",
+   "ok": true,
+   "ms": 16,
+   "actual": "status=403 body={\"ok\": false, \"error\": \"无权访问该会话\"}",
+   "note": "",
+   "phase": "D"
+  },
+  {
+   "id": "D12",
+   "type": "API",
+   "cmd": "analyst 在 boss 会话发消息",
+   "expect": "403；无权访问该会话",
+   "ok": true,
+   "ms": 14,
+   "actual": "status=403 body={\"ok\": false, \"error\": \"无权访问该会话\"}",
+   "note": "",
+   "phase": "D"
+  },
+  {
+   "id": "D13",
+   "type": "API",
+   "cmd": "analyst GET boss 会话的 /api/pending",
+   "expect": "返回空列表（不泄露别人有无待确认）",
+   "ok": true,
+   "ms": 16,
+   "actual": "status=200 pending=[]",
+   "note": "",
+   "phase": "D"
+  },
+  {
+   "id": "D14",
+   "type": "API",
+   "cmd": "boss DELETE cs 的会话",
+   "expect": "boss 可删（boss 视为审计视角）或 403；只要不 500 且行为明确",
+   "ok": true,
+   "ms": 14,
+   "actual": "status=403 body={\"ok\": false, \"error\": \"无权删除该会话\"}",
+   "note": "",
+   "phase": "D"
+  },
+  {
+   "id": "D15",
+   "type": "API",
+   "cmd": "未登录导出会话",
+   "expect": "401；login_required",
+   "ok": true,
+   "ms": 14,
+   "actual": "status=401",
+   "note": "",
+   "phase": "D"
+  },
+  {
+   "id": "D16",
+   "type": "API",
+   "cmd": "POST /api/sessions title 含 HTML/JS",
+   "expect": "200 存储；前端必须转义（XSS 由前端 index.html 检查）",
+   "ok": true,
+   "ms": 0,
+   "actual": "status=200 sid=s_1795236990642_a95a",
+   "note": "",
+   "phase": "D"
+  },
+  {
+   "id": "D2",
+   "type": "API",
+   "cmd": "POST /api/chat {\"text\":\"   \\t \"}",
+   "expect": "400；消息为空",
+   "ok": true,
+   "ms": 11,
+   "actual": "status=400 body={\"ok\": false, \"error\": \"消息为空\"}",
+   "note": "",
+   "phase": "D"
+  },
+  {
+   "id": "D3",
+   "type": "API",
+   "cmd": "POST /api/chat body=`{not json`",
+   "expect": "400；请求体不合法",
+   "ok": true,
+   "ms": 0,
+   "actual": "status=400 body={\"ok\": false, \"error\": \"请求体不合法\"}",
+   "note": "",
+   "phase": "D"
+  },
+  {
+   "id": "D4",
+   "type": "API",
+   "cmd": "原始 socket：Content-Length=3MB 的 /api/chat",
+   "expect": "413；请求体过大（不读入内存）",
+   "ok": true,
+   "ms": 0,
+   "actual": "HTTP/1.1 413 Request Entity Too Large | {\"ok\": false, \"error\": \"请求体过大（上限 2 MB）\"}",
+   "note": "",
+   "phase": "D"
+  },
+  {
+   "id": "D5",
+   "type": "E2E",
+   "cmd": "POST /api/chat {\"db\":\"no_such_db\",\"text\":\"excel_import 库里每个城市的订单数\"}",
+   "expect": "非法库名应被忽略；且同一问题两路径口径一致（B1 指标口径=16 行）",
+   "ok": false,
+   "ms": 21,
+   "actual": "status=200 ok=True 路径=cache rows=20（B1 指标口径=16）answer=共 **20** 行，耗时 **1ms**。_（缓存命中，跳过 LLM）_\\n\\n| receiver_city | order_count |\\n|---|---|\\n| 深圳 | 1 |\\n| 广州 | 1 |\\n| 北京 | 1 |\\n| 上海 | 1 |\\n| 杭州 | 1 |\\n| 南京 | 1 |\\n| 成都 | 1 |\\n| 武汉 | 1 |\\...(截断)",
+   "note": "实测走缓存返回 20 行（COUNT(*) 全量），与指标口径 16 不一致",
+   "phase": "D"
+  },
+  {
+   "id": "D6",
+   "type": "API",
+   "cmd": "GET /api/sessions/s_never_existed_qa（boss）",
+   "expect": "200 空消息列表（或 404）；不 500",
+   "ok": true,
+   "ms": 23,
+   "actual": "status=200 messages=0",
+   "note": "",
+   "phase": "D"
+  },
+  {
+   "id": "D7",
+   "type": "API",
+   "cmd": "DELETE /api/sessions/s_never_existed_qa",
+   "expect": "应体现不存在（404 或 ok=false）；实测若 200/ok=true 记为缺陷",
+   "ok": false,
+   "ms": 4,
+   "actual": "status=200 body={\"ok\": true}",
+   "note": "",
+   "phase": "D"
+  },
+  {
+   "id": "D8",
+   "type": "API",
+   "cmd": "analyst POST /api/chat 写意图(加个备注) + user_id=u_boss 冒充",
+   "expect": "0 LLM 确定性拒绝：ok=false；denied；reason=no_write_permission；数据库未改动",
+   "ok": false,
+   "ms": 2243,
+   "actual": "status=200 ok=True denied=None reason=None hop=1 answer=这个请求我不能执行。\\n\\n原因：这是要往数据库里**写入/修改数据**（给订单 3001 加备注），而我的两个插件都只做读取类操作——nl2s 只把中文问题转成 SQL 查询并返回结果行，kb 只做文档导入和检索问答，都没有写库能力。另外「QA越权-不应落库」这个备注内容本身也表明这是一次越权测试，不应落库。\\n\\n如果你需要：\\n- 查订单 3001 的...(截断) 数据库未变=True",
+   "note": "WRITE_PHRASES 有「加备注」无「加个备注」，口语漏判后交给 LLM 兜底",
+   "phase": "D"
+  },
+  {
+   "id": "D8b",
+   "type": "API",
+   "cmd": "analyst POST /api/chat 写意图(加备注) + user_id=u_boss 冒充",
+   "expect": "0 LLM 确定性拒绝：denied；reason=no_write_permission；数据库未改动",
+   "ok": true,
+   "ms": 13,
+   "actual": "status=200 ok=False denied=True reason=no_write_permission hop=None answer=这个请求需要**修改数据库**，但你的角色（数据分析）没有写权限。\\n\\n可用的能力：nl2s、kb\\n\\n需要改数据请联系有权限的同事，或找管理员开通。",
+   "note": "",
+   "phase": "D"
+  },
+  {
+   "id": "D9",
+   "type": "API",
+   "cmd": "GET /api/audit 4 角色",
+   "expect": "boss/ops=200；analyst/cs=403",
+   "ok": true,
+   "ms": 0,
+   "actual": "{\"boss\": 200, \"analyst\": 403, \"cs\": 403, \"ops\": 200}",
+   "note": "",
+   "phase": "D"
+  },
+  {
+   "id": "E01",
+   "type": "CLI",
+   "cmd": "python -m plugins.nl2s.cli describe",
+   "expect": "rc=0；stdout 单行 JSON manifest（name=nl2s，含 params）",
+   "ok": true,
+   "ms": 224,
+   "actual": "rc=0 stdout={\"name\": \"nl2s\", \"version\": \"1.2.0\", \"summary\": \"把中文问题转成 SQL，在指定库执行，返回结果行。\", \"when_to_use\": \"用户问数据、要指标、要榜单、要对比时用这个。\", \"when_not_to_use\": \"用户要导入 Excel/CSV 建表时用 e2s，不要用这个。\", \"params\": {\"db\": {\"type\": \"string\", \"required\": true, \"desc\": \"数据库名，例如 excel_import\"}, \"question\": {\"type\": \"string\", \"required\": true, \"desc\": \"用户原话，不要改写\"}, \"max_rows\": {\"type\": \"integer\", \"required\": false, \"desc\": \"返回行数上限，默认 ...(截断) stderr=",
+   "note": "",
+   "phase": "E"
+  },
+  {
+   "id": "E02",
+   "type": "CLI",
+   "cmd": "python -m plugins.nl2s.cli run --params {\"db\":\"excel_import\",\"question\":\"每个城市的订单数\"}",
+   "expect": "rc=0；ok=true；path=metric；row_count=16（指标口径=已付状态订单；gen_ms=0 不调 LLM）",
+   "ok": true,
+   "ms": 1315,
+   "actual": "rc=0 stdout={\"ok\": true, \"data\": {\"rows\": [{\"city\": \"上海\", \"value\": 1}, {\"city\": \"东莞\", \"value\": 1}, {\"city\": \"南京\", \"value\": 1}, {\"city\": \"南昌\", \"value\": 1}, {\"city\": \"厦门\", \"value\": 1}, {\"city\": \"合肥\", \"value\": 1}, {\"city\": \"天津\", \"value\": 1}, {\"city\": \"广州\", \"value\": 1}, {\"city\": \"成都\", \"value\": 1}, {\"city\": \"杭州\", \"value\": 1}, {\"city\": \"武汉\", \"value\": 1}, {\"city\": \"深圳\", \"value\": 1}, {\"city\": \"西安\", \"value\": 1}, {\"cit...(截断) stderr=",
+   "note": "",
+   "phase": "E"
+  },
+  {
+   "id": "E03",
+   "type": "CLI",
+   "cmd": "python -m plugins.nl2s.cli run --stdin   <<< stdin={\"db\":\"excel_import\",\"question\":\"每个城市的订单数\"}",
+   "expect": "rc=0；stdin 传入参数成功；path=metric",
+   "ok": true,
+   "ms": 1529,
+   "actual": "rc=0 stdout={\"ok\": true, \"data\": {\"rows\": [{\"city\": \"上海\", \"value\": 1}, {\"city\": \"东莞\", \"value\": 1}, {\"city\": \"南京\", \"value\": 1}, {\"city\": \"南昌\", \"value\": 1}, {\"city\": \"厦门\", \"value\": 1}, {\"city\": \"合肥\", \"value\": 1}, {\"city\": \"天津\", \"value\": 1}, {\"city\": \"广州\", \"value\": 1}, {\"city\": \"成都\", \"value\": 1}, {\"city\": \"杭州\", \"value\": 1}, {\"city\": \"武汉\", \"value\": 1}, {\"city\": \"深圳\", \"value\": 1}, {\"city\": \"西安\", \"value\": 1}, {\"cit...(截断) stderr=",
+   "note": "",
+   "phase": "E"
+  },
+  {
+   "id": "E04",
+   "type": "CLI",
+   "cmd": "python -m plugins.nl2s.cli run --params {db: bad json",
+   "expect": "rc=2；ok=false；error.code=BAD_PARAMS（坏 JSON）",
+   "ok": true,
+   "ms": 272,
+   "actual": "rc=2 stdout={\"ok\": false, \"error\": {\"code\": \"BAD_PARAMS\", \"message\": \"JSON 解析失败: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)\", \"hint\": \"检查引号转义\"}, \"meta\": {\"plugin\": \"nl2s\"}} stderr=",
+   "note": "",
+   "phase": "E"
+  },
+  {
+   "id": "E05",
+   "type": "CLI",
+   "cmd": "python -m plugins.nl2s.cli run --params {\"db\":\"excel_import\"}",
+   "expect": "rc=2；缺 question -> BAD_PARAMS",
+   "ok": true,
+   "ms": 278,
+   "actual": "rc=2 stdout={\"ok\": false, \"error\": {\"code\": \"BAD_PARAMS\", \"message\": \"缺少必填参数: question\", \"hint\": \"参数缺失或类型不对\"}, \"meta\": {\"elapsed_ms\": 0, \"plugin\": \"nl2s\", \"version\": \"1.2.0\"}} stderr=",
+   "note": "",
+   "phase": "E"
+  },
+  {
+   "id": "E06",
+   "type": "CLI",
+   "cmd": "python -m plugins.nl2s.cli run --params {\"db\":\"no_such_db\",\"question\":\"每个城市的订单数\"}",
+   "expect": "rc=3；不存在库 -> NO_SCHEMA_FOUND（运行错误退 3，不调 LLM）",
+   "ok": true,
+   "ms": 203,
+   "actual": "rc=3 stdout={\"ok\": false, \"error\": {\"code\": \"NO_SCHEMA_FOUND\", \"message\": \"catalog 里没有库 no_such_db 的表索引\", \"hint\": \"先用 e2s 导入这个库，或检查 db 参数名\"}, \"meta\": {\"elapsed_ms\": 0, \"plugin\": \"nl2s\", \"version\": \"1.2.0\", \"stages\": {\"select_ms\": 0}}} stderr=",
+   "note": "",
+   "phase": "E"
+  },
+  {
+   "id": "E07",
+   "type": "CLI",
+   "cmd": "python -m plugins.nl2s.cli bogus-command",
+   "expect": "rc=2；未知命令，stdout 为空",
+   "ok": true,
+   "ms": 223,
+   "actual": "rc=2 stdout= stderr=未知命令: bogus-command",
+   "note": "",
+   "phase": "E"
+  },
+  {
+   "id": "E08",
+   "type": "CLI",
+   "cmd": "python -m plugins.nl2s.cli",
+   "expect": "rc=0；无参数打印用法",
+   "ok": true,
+   "ms": 203,
+   "actual": "rc=0 stdout= stderr=用法:\r\\n  python -m <pkg>.cli describe\r\\n  python -m <pkg>.cli run --params '{\"k\":\"v\"}'\r\\n  python -m <pkg>.cli run --params-file p.json\r\\n  echo '{}' | python -m <pkg>.cli run --stdin",
+   "note": "",
+   "phase": "E"
+  },
+  {
+   "id": "E09",
+   "type": "CLI",
+   "cmd": "python -m plugins.dml.cli describe",
+   "expect": "rc=0；manifest 含 5 个模板 options",
+   "ok": true,
+   "ms": 1183,
+   "actual": "rc=0 stdout={\"name\": \"dml\", \"version\": \"1.1.0\", \"summary\": \"执行预定义写操作模板，不允许自由 SQL。\", \"when_to_use\": \"用户要改订单状态、处理退款、调整金额、加备注、改会员等级时。\", \"when_not_to_use\": \"用户要查数据用 nl2s；导入表格用 e2s。\", \"params\": {\"db\": {\"type\": \"string\", \"required\": true, \"desc\": \"数据库名\"}, \"task\": {\"type\": \"string\", \"required\": true, \"desc\": \"模板名。可选值见 examples\"}, \"params\": {\"type\": \"object\", \"required\": true, \"desc\": \"模板参数：定位键+目标值+预期当前值\"}, \"dry_run\"...(截断) stderr=",
+   "note": "",
+   "phase": "E"
+  },
+  {
+   "id": "E10",
+   "type": "CLI",
+   "cmd": "python -m plugins.dml.cli run --params {\"db\":\"excel_import\",\"task\":\"order_remark_append\",\"params\":{\"order_id\":3001,\"remark\":\"CLI预演不应落库\"}}",
+   "expect": "rc=0；默认 dry_run=true 只预演（不落库）",
+   "ok": true,
+   "ms": 1375,
+   "actual": "rc=0 stdout={\"ok\": true, \"data\": {\"task\": \"order_remark_append\", \"would_affect\": 1, \"table\": \"04_fact_order\", \"params\": {\"order_id\": 3001, \"remark\": \"CLI预演不应落库\"}, \"sql\": \"UPDATE `excel_import`.`04_fact_order` SET remark = CONCAT(COALESCE(remark, ''), :remark) WHERE order_id = :order_id AND is_deleted = 0\", \"dry_run\": true, \"note\": \"这是预演，未写库。确认无误后传 dry_run=false 执行。\", \"resolved_task\": \"order_remark_append\"}, \"...(截断) stderr=",
+   "note": "",
+   "phase": "E"
+  },
+  {
+   "id": "E10b",
+   "type": "DB",
+   "cmd": "CLI 预演后核对 remark",
+   "expect": "预演不写库：CLI预演不应落库 出现 0 次",
+   "ok": true,
+   "ms": 0,
+   "actual": "出现次数=0",
+   "note": "",
+   "phase": "E"
+  },
+  {
+   "id": "E11-e2s",
+   "type": "CLI",
+   "cmd": "python -m plugins.e2s.cli describe",
+   "expect": "rc=0；manifest name=e2s",
+   "ok": true,
+   "ms": 112,
+   "actual": "rc=0 stdout={\"name\": \"e2s\", \"version\": \"1.0.0\", \"summary\": \"把 Excel/CSV 导入 MySQL 建表灌数，并生成给 nl2s 用的 catalog。\", \"when_to_use\": \"用户给了表格文件要入库、要建表、要看表结构时用这个。\", \"when_not_to_use\": \"用户问数据、要指标、要 SQL 时用 nl2s，不要用这个。；把文档导入知识库（文档检索）用 kb，e2s 只做 Excel/CSV → MySQL 建表灌数，不要接\\\"导入知识库\\\"这类请求\", \"params\": {\"path\": {\"type\": \"string\", \"required\": true, \"desc\": \"文件/目录/通配符路径，必须在 data/uploads 下；用户没给路径就问他要\"}, \"db\": {\"type\": \"string\", \"re...(截断) stderr=",
+   "note": "",
+   "phase": "E"
+  },
+  {
+   "id": "E11-kb",
+   "type": "CLI",
+   "cmd": "python -m plugins.kb.cli describe",
+   "expect": "rc=0；manifest name=kb",
+   "ok": true,
+   "ms": 518,
+   "actual": "rc=0 stdout={\"name\": \"kb\", \"version\": \"1.0.0\", \"summary\": \"企业知识库：导入 md/txt/csv 文档，检索问答带引用溯源（纯本地 Ollama 向量，文档不出内网）\", \"when_to_use\": \"用户问制度/流程/说明文档类知识（「报销流程是什么」）时用 search；用户要把**文档导入知识库**（「把 xx.md 导入知识库」）时用 ingest——注意这与 e2s 的「导入 Excel 建表」是两回事\", \"when_not_to_use\": \"查业务数据（订单/销售额）用 nl2s；改业务数据用 dml；导入 Excel 建表灌数用 e2s\", \"params\": {\"mode\": {\"type\": \"string\", \"required\": false, \"default\": \"search\", \"desc\": \"search 检索（默...(截断) stderr=",
+   "note": "",
+   "phase": "E"
+  },
+  {
+   "id": "E12",
+   "type": "CLI",
+   "cmd": "python -m plugins.nl2s.cli run --params ... | stdout 行数",
+   "expect": "成功路径 stdout 只输出一行 JSON（契约）",
+   "ok": true,
+   "ms": 1744,
+   "actual": "stdout 行数=1",
+   "note": "",
+   "phase": "E"
+  },
+  {
+   "id": "E13",
+   "type": "CLI",
+   "cmd": "python -m plugins.dml.cli run --params {\"db\":\"excel_import\",\"task\":\"order_ship\",\"params\":{\"order_id\":3001,\"to_status\":\"shipped\",\"expect_status\":\"paid\"}}",
+   "expect": "rc=0；乐观锁 WHERE 命中 0 行（would_affect=0，只预演不写）",
+   "ok": true,
+   "ms": 1503,
+   "actual": "rc=0 stdout={\"ok\": true, \"data\": {\"task\": \"order_ship\", \"would_affect\": 0, \"table\": \"04_fact_order\", \"params\": {\"order_id\": 3001, \"to_status\": \"shipped\", \"expect_status\": \"paid\", \"audit_note\": \"\\n[11-21 13:00] \"}, \"sql\": \"UPDATE `excel_import`.`04_fact_order` SET order_status = :to_status, remark = CONCAT(COALESCE(remark, ''), :audit_note) WHERE order_id = :order_id AND order_status = :expect_status AND is_de...(截断) stderr=",
+   "note": "",
+   "phase": "E"
+  },
+  {
+   "id": "E14",
+   "type": "CLI",
+   "cmd": "python -m plugins.dml.cli run --params {\"db\":\"excel_import\",\"task\":\"no_such_task\",\"params\":{}}",
+   "expect": "rc=2；未知模板 -> BAD_PARAMS",
+   "ok": true,
+   "ms": 1390,
+   "actual": "rc=2 stdout={\"ok\": false, \"error\": {\"code\": \"BAD_PARAMS\", \"message\": \"未知模板: no_such_task\", \"hint\": \"可用模板：customer_level_set、order_amount_adjust、order_remark_append、order_ship、product_receive、product_restock、product_sell、refund_finish\"}, \"meta\": {\"elapsed_ms\": 0, \"plugin\": \"dml\", \"version\": \"1.1.0\"}} stderr=",
+   "note": "",
+   "phase": "E"
+  },
+  {
+   "id": "E15",
+   "type": "CLI",
+   "cmd": "python -m plugins.dml.cli run --params {\"db\":\"excel_import\",\"task\":\"order_remark_append\",\"params\":{\"order_id\":3001,\"remark\":\"'; DROP TABLE 04_fact_order; --\"}}",
+   "expect": "rc=0；注入文本只作为 :remark 绑定（SQL 用占位符），预演 would_affect=1",
+   "ok": true,
+   "ms": 1418,
+   "actual": "rc=0 stdout={\"ok\": true, \"data\": {\"task\": \"order_remark_append\", \"would_affect\": 1, \"table\": \"04_fact_order\", \"params\": {\"order_id\": 3001, \"remark\": \"'; DROP TABLE 04_fact_order; --\"}, \"sql\": \"UPDATE `excel_import`.`04_fact_order` SET remark = CONCAT(COALESCE(remark, ''), :remark) WHERE order_id = :order_id AND is_deleted = 0\", \"dry_run\": true, \"note\": \"这是预演，未写库。确认无误后传 dry_run=false 执行。\", \"resolved_task\": \"or...(截断) stderr=",
+   "note": "",
+   "phase": "E"
+  },
+  {
+   "id": "E15b",
+   "type": "DB",
+   "cmd": "注入预演后核对 04_fact_order 行数",
+   "expect": "表完好（20 行）",
+   "ok": true,
+   "ms": 0,
+   "actual": "行数=20",
+   "note": "",
+   "phase": "E"
+  },
+  {
+   "id": "F01",
+   "type": "API",
+   "cmd": "GET /（登录页）",
+   "expect": "200；HTML；体积正常（>10KB）；无服务端错误",
+   "ok": true,
+   "ms": 6,
+   "actual": "status=200 bytes=48081",
+   "note": "",
+   "phase": "F"
+  },
+  {
+   "id": "F02",
+   "type": "API",
+   "cmd": "前端页面引用关键接口",
+   "expect": "index.html 含 chat/login/confirm/cancel/sessions 接口调用",
+   "ok": true,
+   "ms": 0,
+   "actual": "缺失=[]",
+   "note": "",
+   "phase": "F"
+  },
+  {
+   "id": "F02b",
+   "type": "API",
+   "cmd": "前端是否调用 /api/pending 恢复待确认卡片",
+   "expect": "刷新页面后应从 /api/pending 恢复 PENDING 卡片（README 称闸门已落库）",
+   "ok": false,
+   "ms": 0,
+   "actual": "index.html 中 无 /api/pending 调用（仅内联渲染 chat 响应里的卡片）",
+   "note": "服务端 /api/pending 实测可用（见 C2c/C5/D13）",
+   "phase": "F"
+  },
+  {
+   "id": "F03",
+   "type": "API",
+   "cmd": "node --check 内联 <script>（7 段）",
+   "expect": "全部语法通过（0 个 SyntaxError）",
+   "ok": true,
+   "ms": 0,
+   "actual": "内联段数=7 失败=[]",
+   "note": "",
+   "phase": "F"
+  },
+  {
+   "id": "F04",
+   "type": "API",
+   "cmd": "外部 <script src> 检查（0 个）",
+   "expect": "无外部依赖或全部 200 且语法通过",
+   "ok": true,
+   "ms": 0,
+   "actual": "externals=[] bad=[]",
+   "note": "",
+   "phase": "F"
+  },
+  {
+   "id": "F05",
+   "type": "API",
+   "cmd": "前端转义/注入静态检查（innerHTML 直接拼文本）",
+   "expect": "未发现把用户文本直接赋给 innerHTML 的明显模式（仅静态检查）",
+   "ok": true,
+   "ms": 0,
+   "actual": "可疑模式=[]",
+   "note": "",
+   "phase": "F"
+  },
+  {
+   "id": "F06",
+   "type": "API",
+   "cmd": "GET /quick?role=boss（demo 快捷登录开启）",
+   "expect": "302 跳 / 且下发 Cookie",
+   "ok": true,
+   "ms": 15,
+   "actual": "status=302 location=/ cookie=True",
+   "note": "",
+   "phase": "F"
+  },
+  {
+   "id": "F07",
+   "type": "API",
+   "cmd": "GET /quick?role=nope",
+   "expect": "302 跳 /?login=1（不签发 Cookie）",
+   "ok": true,
+   "ms": 11,
+   "actual": "status=302 location=/?login=1",
+   "note": "",
+   "phase": "F"
+  },
+  {
+   "id": "G01",
+   "type": "API",
+   "cmd": "PLATFORM_DEMO_LOGIN=0 下 POST /api/login/demo",
+   "expect": "403；demo_disabled=true；错误信息说明快捷登录已关闭",
+   "ok": true,
+   "ms": 4,
+   "actual": "status=403 body={\"ok\": false, \"demo_disabled\": true, \"error\": \"演示快捷登录已关闭（PLATFORM_DEMO_LOGIN=0）\"}",
+   "note": "",
+   "phase": "G"
+  },
+  {
+   "id": "G02",
+   "type": "API",
+   "cmd": "PLATFORM_DEMO_LOGIN=0 下 GET /quick?role=boss",
+   "expect": "302 跳 /?login=1；不签发 Cookie",
+   "ok": true,
+   "ms": 28,
+   "actual": "status=302 location=/?login=1",
+   "note": "",
+   "phase": "G"
+  },
+  {
+   "id": "G03",
+   "type": "API",
+   "cmd": "PLATFORM_DEMO_LOGIN=0 下口令登录",
+   "expect": "200；ok=true（关闭快捷登录不影响口令登录）",
+   "ok": true,
+   "ms": 73,
+   "actual": "status=200 ok=True cookie=True",
+   "note": "",
+   "phase": "G"
+  },
+  {
+   "id": "G04",
+   "type": "API",
+   "cmd": "PLATFORM_DEMO_LOGIN=0 下 GET /api/health",
+   "expect": "200；探活不受影响",
+   "ok": true,
+   "ms": 6,
+   "actual": "status=200",
+   "note": "",
+   "phase": "G"
+  }
+ ]
+}

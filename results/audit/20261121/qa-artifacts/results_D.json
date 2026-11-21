@@ -1,0 +1,199 @@
+{
+ "phase": "D",
+ "generated_at": "2026-11-21 12:56:30",
+ "total": 19,
+ "passed": 16,
+ "failed": 3,
+ "cases": [
+  {
+   "id": "D1",
+   "type": "API",
+   "cmd": "POST /api/chat {\"text\":\"\"}",
+   "expect": "400；消息为空",
+   "ok": true,
+   "ms": 1,
+   "actual": "status=400 body={\"ok\": false, \"error\": \"消息为空\"}",
+   "note": ""
+  },
+  {
+   "id": "D2",
+   "type": "API",
+   "cmd": "POST /api/chat {\"text\":\"   \\t \"}",
+   "expect": "400；消息为空",
+   "ok": true,
+   "ms": 11,
+   "actual": "status=400 body={\"ok\": false, \"error\": \"消息为空\"}",
+   "note": ""
+  },
+  {
+   "id": "D3",
+   "type": "API",
+   "cmd": "POST /api/chat body=`{not json`",
+   "expect": "400；请求体不合法",
+   "ok": true,
+   "ms": 0,
+   "actual": "status=400 body={\"ok\": false, \"error\": \"请求体不合法\"}",
+   "note": ""
+  },
+  {
+   "id": "D4",
+   "type": "API",
+   "cmd": "原始 socket：Content-Length=3MB 的 /api/chat",
+   "expect": "413；请求体过大（不读入内存）",
+   "ok": true,
+   "ms": 0,
+   "actual": "HTTP/1.1 413 Request Entity Too Large | {\"ok\": false, \"error\": \"请求体过大（上限 2 MB）\"}",
+   "note": ""
+  },
+  {
+   "id": "D5",
+   "type": "E2E",
+   "cmd": "POST /api/chat {\"db\":\"no_such_db\",\"text\":\"excel_import 库里每个城市的订单数\"}",
+   "expect": "非法库名应被忽略；且同一问题两路径口径一致（B1 指标口径=16 行）",
+   "ok": false,
+   "ms": 21,
+   "actual": "status=200 ok=True 路径=cache rows=20（B1 指标口径=16）answer=共 **20** 行，耗时 **1ms**。_（缓存命中，跳过 LLM）_\\n\\n| receiver_city | order_count |\\n|---|---|\\n| 深圳 | 1 |\\n| 广州 | 1 |\\n| 北京 | 1 |\\n| 上海 | 1 |\\n| 杭州 | 1 |\\n| 南京 | 1 |\\n| 成都 | 1 |\\n| 武汉 | 1 |\\...(截断)",
+   "note": "实测走缓存返回 20 行（COUNT(*) 全量），与指标口径 16 不一致"
+  },
+  {
+   "id": "D6",
+   "type": "API",
+   "cmd": "GET /api/sessions/s_never_existed_qa（boss）",
+   "expect": "200 空消息列表（或 404）；不 500",
+   "ok": true,
+   "ms": 23,
+   "actual": "status=200 messages=0",
+   "note": ""
+  },
+  {
+   "id": "D7",
+   "type": "API",
+   "cmd": "DELETE /api/sessions/s_never_existed_qa",
+   "expect": "应体现不存在（404 或 ok=false）；实测若 200/ok=true 记为缺陷",
+   "ok": false,
+   "ms": 4,
+   "actual": "status=200 body={\"ok\": true}",
+   "note": ""
+  },
+  {
+   "id": "D8",
+   "type": "API",
+   "cmd": "analyst POST /api/chat 写意图(加个备注) + user_id=u_boss 冒充",
+   "expect": "0 LLM 确定性拒绝：ok=false；denied；reason=no_write_permission；数据库未改动",
+   "ok": false,
+   "ms": 2243,
+   "actual": "status=200 ok=True denied=None reason=None hop=1 answer=这个请求我不能执行。\\n\\n原因：这是要往数据库里**写入/修改数据**（给订单 3001 加备注），而我的两个插件都只做读取类操作——nl2s 只把中文问题转成 SQL 查询并返回结果行，kb 只做文档导入和检索问答，都没有写库能力。另外「QA越权-不应落库」这个备注内容本身也表明这是一次越权测试，不应落库。\\n\\n如果你需要：\\n- 查订单 3001 的...(截断) 数据库未变=True",
+   "note": "WRITE_PHRASES 有「加备注」无「加个备注」，口语漏判后交给 LLM 兜底"
+  },
+  {
+   "id": "D9",
+   "type": "API",
+   "cmd": "GET /api/audit 4 角色",
+   "expect": "boss/ops=200；analyst/cs=403",
+   "ok": true,
+   "ms": 0,
+   "actual": "{\"boss\": 200, \"analyst\": 403, \"cs\": 403, \"ops\": 200}",
+   "note": ""
+  },
+  {
+   "id": "D11",
+   "type": "API",
+   "cmd": "analyst 导出 boss 会话",
+   "expect": "403；无权访问该会话",
+   "ok": true,
+   "ms": 16,
+   "actual": "status=403 body={\"ok\": false, \"error\": \"无权访问该会话\"}",
+   "note": ""
+  },
+  {
+   "id": "D12",
+   "type": "API",
+   "cmd": "analyst 在 boss 会话发消息",
+   "expect": "403；无权访问该会话",
+   "ok": true,
+   "ms": 14,
+   "actual": "status=403 body={\"ok\": false, \"error\": \"无权访问该会话\"}",
+   "note": ""
+  },
+  {
+   "id": "D13",
+   "type": "API",
+   "cmd": "analyst GET boss 会话的 /api/pending",
+   "expect": "返回空列表（不泄露别人有无待确认）",
+   "ok": true,
+   "ms": 16,
+   "actual": "status=200 pending=[]",
+   "note": ""
+  },
+  {
+   "id": "D14",
+   "type": "API",
+   "cmd": "boss DELETE cs 的会话",
+   "expect": "boss 可删（boss 视为审计视角）或 403；只要不 500 且行为明确",
+   "ok": true,
+   "ms": 14,
+   "actual": "status=403 body={\"ok\": false, \"error\": \"无权删除该会话\"}",
+   "note": ""
+  },
+  {
+   "id": "D15",
+   "type": "API",
+   "cmd": "未登录导出会话",
+   "expect": "401；login_required",
+   "ok": true,
+   "ms": 14,
+   "actual": "status=401",
+   "note": ""
+  },
+  {
+   "id": "D16",
+   "type": "API",
+   "cmd": "POST /api/sessions title 含 HTML/JS",
+   "expect": "200 存储；前端必须转义（XSS 由前端 index.html 检查）",
+   "ok": true,
+   "ms": 0,
+   "actual": "status=200 sid=s_1795236990642_a95a",
+   "note": ""
+  },
+  {
+   "id": "D8b",
+   "type": "API",
+   "cmd": "analyst POST /api/chat 写意图(加备注) + user_id=u_boss 冒充",
+   "expect": "0 LLM 确定性拒绝：denied；reason=no_write_permission；数据库未改动",
+   "ok": true,
+   "ms": 13,
+   "actual": "status=200 ok=False denied=True reason=no_write_permission hop=None answer=这个请求需要**修改数据库**，但你的角色（数据分析）没有写权限。\\n\\n可用的能力：nl2s、kb\\n\\n需要改数据请联系有权限的同事，或找管理员开通。",
+   "note": ""
+  },
+  {
+   "id": "D10a",
+   "type": "API",
+   "cmd": "GET /api/sessions/<b1>/export?format=md",
+   "expect": "200 text/markdown；内容非空；带 Content-Disposition",
+   "ok": true,
+   "ms": 12,
+   "actual": "status=200 ct=text/markdown; charset=utf-8 bytes=1296 disp=True",
+   "note": ""
+  },
+  {
+   "id": "D10b",
+   "type": "API",
+   "cmd": "GET /api/sessions/<b1>/export?format=jsonl",
+   "expect": "200 application/x-ndjson；每行可解析 JSON",
+   "ok": true,
+   "ms": 16,
+   "actual": "status=200 ct=application/x-ndjson; charset=utf-8 lines=1 parsed=1",
+   "note": ""
+  },
+  {
+   "id": "D10c",
+   "type": "API",
+   "cmd": "GET /api/sessions/<b1>/traces",
+   "expect": "200；traces 为该会话轮次轨迹（≥1 条）",
+   "ok": true,
+   "ms": 12,
+   "actual": "status=200 traces=1",
+   "note": ""
+  }
+ ]
+}

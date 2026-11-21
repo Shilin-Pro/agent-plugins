@@ -1,0 +1,7 @@
+{
+ "rc": 0,
+ "stdout": "",
+ "stderr": "用法:\r\n  python -m <pkg>.cli describe\r\n  python -m <pkg>.cli run --params '{\"k\":\"v\"}'\r\n  python -m <pkg>.cli run --params-file p.json\r\n  echo '{}' | python -m <pkg>.cli run --stdin",
+ "json": null,
+ "ms": 203
+}

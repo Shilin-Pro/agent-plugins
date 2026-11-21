@@ -1,0 +1,19 @@
+{
+ "rc": 2,
+ "stdout": "{\"ok\": false, \"error\": {\"code\": \"BAD_PARAMS\", \"message\": \"未知模板: no_such_task\", \"hint\": \"可用模板：customer_level_set、order_amount_adjust、order_remark_append、order_ship、product_receive、product_restock、product_sell、refund_finish\"}, \"meta\": {\"elapsed_ms\": 0, \"plugin\": \"dml\", \"version\": \"1.1.0\"}}",
+ "stderr": "",
+ "json": {
+  "ok": false,
+  "error": {
+   "code": "BAD_PARAMS",
+   "message": "未知模板: no_such_task",
+   "hint": "可用模板：customer_level_set、order_amount_adjust、order_remark_append、order_ship、product_receive、product_restock、product_sell、refund_finish"
+  },
+  "meta": {
+   "elapsed_ms": 0,
+   "plugin": "dml",
+   "version": "1.1.0"
+  }
+ },
+ "ms": 1390
+}

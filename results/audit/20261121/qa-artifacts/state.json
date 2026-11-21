@@ -1,0 +1,45 @@
+{
+ "spoof_sid": "s_1795237114049_8338",
+ "cookies_ok": true,
+ "b1_sid": "s_1795236813949_2b70",
+ "b1": {
+  "ok": true,
+  "path": "metric",
+  "llm_hops": 0,
+  "ms": 10
+ },
+ "b4": {
+  "ok": true,
+  "value": "12",
+  "fast_path": false,
+  "path": null,
+  "llm_hops": null,
+  "ms": 6
+ },
+ "b4_degraded": true,
+ "b5": {
+  "clarify_ok": true,
+  "answer_ok": true,
+  "value": "12"
+ },
+ "b6": {
+  "status": 200,
+  "ms": 1269,
+  "chars": 16209
+ },
+ "b7": {
+  "status": 200,
+  "orphan_messages": 2
+ },
+ "c_sid": "s_1795236847014_0d73",
+ "c_pid": "p_bb1ebcbb98a74ca981c7ea2f5df080a6",
+ "c_marker": "QA验收-周末送货",
+ "remark_before": "客户要求周末送货客户要求周末送货",
+ "c_result": {
+  "write_confirmed": 1,
+  "write_cancelled": 2,
+  "remark_after": "客户要求周末送货客户要求周末送货QA验收-周末送货",
+  "marker1_count": 1,
+  "marker2_count": 0
+ }
+}

@@ -1,0 +1,269 @@
+{
+ "phase": "A",
+ "generated_at": "2026-11-21 12:58:34",
+ "total": 26,
+ "passed": 26,
+ "failed": 0,
+ "cases": [
+  {
+   "id": "A01",
+   "type": "API",
+   "cmd": "GET /api/health（未登录）",
+   "expect": "200；ok=true；插件 dml/e2s/kb/nl2s；write_plugins 含 dml",
+   "ok": true,
+   "ms": 8,
+   "actual": "status=200 plugins=['dml', 'e2s', 'kb', 'nl2s'] write=['dml', 'e2s', 'kb'] llm=False",
+   "note": ""
+  },
+  {
+   "id": "A02",
+   "type": "API",
+   "cmd": "GET /api/users（未登录）",
+   "expect": "200；仅返回 id/name（不泄露角色/部门）",
+   "ok": true,
+   "ms": 11,
+   "actual": "status=200 users=[{'id': 'u_analyst', 'name': '李分析'}, {'id': 'u_boss', 'name': '张总'}, {'id': 'u_cs', 'name': '王客服'}, {'id': 'u_ops', 'name': '赵运营'}]",
+   "note": ""
+  },
+  {
+   "id": "A03",
+   "type": "API",
+   "cmd": "POST /api/login/demo {role:boss}",
+   "expect": "200；ok=true；user=u_boss；Set-Cookie HttpOnly + SameSite=Strict",
+   "ok": true,
+   "ms": 12,
+   "actual": "status=200 ok=True user=u_boss cookie_flags=['HttpOnly', 'SameSite=Strict', 'Path=/']",
+   "note": ""
+  },
+  {
+   "id": "A04",
+   "type": "API",
+   "cmd": "POST /api/login/demo 四个角色",
+   "expect": "每个角色 200 且映射到对应账号，Cookie 可用",
+   "ok": true,
+   "ms": 0,
+   "actual": "status/role: analyst->u_analyst,cs->u_cs,ops->u_ops",
+   "note": ""
+  },
+  {
+   "id": "A05",
+   "type": "API",
+   "cmd": "POST /api/login/demo {role:nope}",
+   "expect": "400；未知角色",
+   "ok": true,
+   "ms": 0,
+   "actual": "status=400 body={\"ok\": false, \"error\": \"未知角色或账号\"}",
+   "note": ""
+  },
+  {
+   "id": "A06",
+   "type": "API",
+   "cmd": "POST /api/login/demo {}（缺 role）",
+   "expect": "400；未知角色或账号",
+   "ok": true,
+   "ms": 13,
+   "actual": "status=400 body={\"ok\": false, \"error\": \"未知角色或账号\"}",
+   "note": ""
+  },
+  {
+   "id": "A07",
+   "type": "API",
+   "cmd": "GET /api/sessions（无 Cookie）",
+   "expect": "401；login_required=true",
+   "ok": true,
+   "ms": 12,
+   "actual": "status=401 body={\"ok\": false, \"error\": \"未登录或会话已过期\", \"login_required\": true}",
+   "note": ""
+  },
+  {
+   "id": "A08",
+   "type": "API",
+   "cmd": "POST /api/chat（无 Cookie）",
+   "expect": "401；login_required=true",
+   "ok": true,
+   "ms": 12,
+   "actual": "status=401 body={\"ok\": false, \"error\": \"未登录或会话已过期\", \"login_required\": true}",
+   "note": ""
+  },
+  {
+   "id": "A09",
+   "type": "API",
+   "cmd": "GET /api/audit（无 Cookie）",
+   "expect": "401；login_required=true",
+   "ok": true,
+   "ms": 12,
+   "actual": "status=401 body={\"ok\": false, \"error\": \"未登录或会话已过期\", \"login_required\": true}",
+   "note": ""
+  },
+  {
+   "id": "A10",
+   "type": "API",
+   "cmd": "DELETE /api/sessions/s_x（无 Cookie）",
+   "expect": "401；login_required=true",
+   "ok": true,
+   "ms": 12,
+   "actual": "status=401 body={\"ok\": false, \"error\": \"未登录或会话已过期\", \"login_required\": true}",
+   "note": ""
+  },
+  {
+   "id": "A12",
+   "type": "API",
+   "cmd": "GET /（未登录）",
+   "expect": "200 返回登录页 HTML（不重定向）",
+   "ok": true,
+   "ms": 12,
+   "actual": "status=200 bytes=48081",
+   "note": ""
+  },
+  {
+   "id": "A13",
+   "type": "API",
+   "cmd": "POST /api/login {u_boss, 配置口令}",
+   "expect": "200；ok=true；下发会话 Cookie（口令不记录）",
+   "ok": true,
+   "ms": 83,
+   "actual": "status=200 ok=True cookie=有/无",
+   "note": "口令来自 .env（PLATFORM_DEFAULT_PASSWORD），本报告不输出明文"
+  },
+  {
+   "id": "A14",
+   "type": "API",
+   "cmd": "POST /api/login {u_cs, 错误口令}",
+   "expect": "401；账号或口令错误（错误口令不进入响应）",
+   "ok": true,
+   "ms": 78,
+   "actual": "status=401 body={\"ok\": false, \"error\": \"账号或口令错误\"}",
+   "note": ""
+  },
+  {
+   "id": "A15",
+   "type": "API",
+   "cmd": "POST /api/logout 后用旧 Cookie 访问 /api/sessions",
+   "expect": "登出 200；旧 Cookie 访问 401",
+   "ok": true,
+   "ms": 12,
+   "actual": "logout=200 after=401",
+   "note": ""
+  },
+  {
+   "id": "A16",
+   "type": "API",
+   "cmd": "GET /api/role（boss）",
+   "expect": "200；role=boss；plugins 含 4 个插件；pages 含 audit",
+   "ok": true,
+   "ms": 12,
+   "actual": "status=200 role=boss plugins=['e2s', 'nl2s', 'dml', 'kb'] pages=['chat', 'dashboard', 'audit', 'saved', 'kb', 'monitor']",
+   "note": ""
+  },
+  {
+   "id": "A17",
+   "type": "API",
+   "cmd": "GET /api/dbs（boss）",
+   "expect": "200；ok=true；库清单含 excel_import/demo_aftersale 且标注 configured",
+   "ok": true,
+   "ms": 54,
+   "actual": "status=200 dbs=['demo_aftersale', 'excel_import']",
+   "note": ""
+  },
+  {
+   "id": "A18",
+   "type": "API",
+   "cmd": "GET /api/audit 四个角色（页面权限）",
+   "expect": "boss/ops=200；analyst/cs=403（ROLE_PAGES 硬拦）",
+   "ok": true,
+   "ms": 0,
+   "actual": "{\"boss\": [200, true], \"analyst\": [403, false], \"cs\": [403, false], \"ops\": [200, true]}",
+   "note": ""
+  },
+  {
+   "id": "A20",
+   "type": "API",
+   "cmd": "GET /api/stats/summary（analyst vs cs）",
+   "expect": "analyst=200（有 dashboard 页）；cs=403",
+   "ok": true,
+   "ms": 12,
+   "actual": "analyst=200 cs=403",
+   "note": ""
+  },
+  {
+   "id": "A21",
+   "type": "API",
+   "cmd": "POST /api/sessions + Origin: http://evil.example.com",
+   "expect": "403；跨站请求被拒绝",
+   "ok": true,
+   "ms": 15,
+   "actual": "status=403 body={\"ok\": false, \"error\": \"跨站请求被拒绝\"}",
+   "note": ""
+  },
+  {
+   "id": "A22",
+   "type": "API",
+   "cmd": "cs 会话 + 请求体 user_id=u_boss",
+   "expect": "仍按 cs 鉴权：/api/audit=403；新建会话归属 cs",
+   "ok": true,
+   "ms": 24,
+   "actual": "audit=403 session_created=True",
+   "note": "session_id=s_1795237114049_8338"
+  },
+  {
+   "id": "A23",
+   "type": "API",
+   "cmd": "GET /api/definitely-not-exist",
+   "expect": "404；not found",
+   "ok": true,
+   "ms": 15,
+   "actual": "status=404 body={\"ok\": false, \"error\": \"not found\"}",
+   "note": ""
+  },
+  {
+   "id": "A25",
+   "type": "API",
+   "cmd": "POST /api/password 口令过短（3 位）",
+   "expect": "400；口令至少 6 位",
+   "ok": true,
+   "ms": 12,
+   "actual": "status=400 body={\"ok\": false, \"error\": \"口令至少 6 位\"}",
+   "note": ""
+  },
+  {
+   "id": "A26",
+   "type": "API",
+   "cmd": "POST /api/password 两次输入不一致",
+   "expect": "400；两次口令不一致",
+   "ok": true,
+   "ms": 18,
+   "actual": "status=400 body={\"ok\": false, \"error\": \"两次输入的口令不一致\"}",
+   "note": ""
+  },
+  {
+   "id": "A27",
+   "type": "API",
+   "cmd": "POST /api/password 合法新口令",
+   "expect": "200；改密成功；响应不回显口令",
+   "ok": true,
+   "ms": 83,
+   "actual": "status=200 body={\"ok\": true, \"message\": \"口令已更新，下次登录用新口令\"}",
+   "note": ""
+  },
+  {
+   "id": "A28",
+   "type": "API",
+   "cmd": "用新口令重新登录 u_analyst",
+   "expect": "200；ok=true（改口令即时生效）",
+   "ok": true,
+   "ms": 89,
+   "actual": "status=200 ok=True",
+   "note": "测试后在恢复平台库时一并还原，不影响交付数据"
+  },
+  {
+   "id": "A24",
+   "type": "API",
+   "cmd": "原始 socket：Content-Length: abc",
+   "expect": "400；请求体不合法",
+   "ok": true,
+   "ms": 0,
+   "actual": "HTTP/1.1 400 Bad Request | {\"ok\": false, \"error\": \"请求体不合法\"}",
+   "note": ""
+  }
+ ]
+}

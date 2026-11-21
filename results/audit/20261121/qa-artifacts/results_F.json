@@ -1,0 +1,89 @@
+{
+ "phase": "F",
+ "generated_at": "2026-11-21 12:58:34",
+ "total": 8,
+ "passed": 7,
+ "failed": 1,
+ "cases": [
+  {
+   "id": "F01",
+   "type": "API",
+   "cmd": "GET /（登录页）",
+   "expect": "200；HTML；体积正常（>10KB）；无服务端错误",
+   "ok": true,
+   "ms": 6,
+   "actual": "status=200 bytes=48081",
+   "note": ""
+  },
+  {
+   "id": "F02",
+   "type": "API",
+   "cmd": "前端页面引用关键接口",
+   "expect": "index.html 含 chat/login/confirm/cancel/sessions 接口调用",
+   "ok": true,
+   "ms": 0,
+   "actual": "缺失=[]",
+   "note": ""
+  },
+  {
+   "id": "F02b",
+   "type": "API",
+   "cmd": "前端是否调用 /api/pending 恢复待确认卡片",
+   "expect": "刷新页面后应从 /api/pending 恢复 PENDING 卡片（README 称闸门已落库）",
+   "ok": false,
+   "ms": 0,
+   "actual": "index.html 中 无 /api/pending 调用（仅内联渲染 chat 响应里的卡片）",
+   "note": "服务端 /api/pending 实测可用（见 C2c/C5/D13）"
+  },
+  {
+   "id": "F03",
+   "type": "API",
+   "cmd": "node --check 内联 <script>（7 段）",
+   "expect": "全部语法通过（0 个 SyntaxError）",
+   "ok": true,
+   "ms": 0,
+   "actual": "内联段数=7 失败=[]",
+   "note": ""
+  },
+  {
+   "id": "F04",
+   "type": "API",
+   "cmd": "外部 <script src> 检查（0 个）",
+   "expect": "无外部依赖或全部 200 且语法通过",
+   "ok": true,
+   "ms": 0,
+   "actual": "externals=[] bad=[]",
+   "note": ""
+  },
+  {
+   "id": "F05",
+   "type": "API",
+   "cmd": "前端转义/注入静态检查（innerHTML 直接拼文本）",
+   "expect": "未发现把用户文本直接赋给 innerHTML 的明显模式（仅静态检查）",
+   "ok": true,
+   "ms": 0,
+   "actual": "可疑模式=[]",
+   "note": ""
+  },
+  {
+   "id": "F06",
+   "type": "API",
+   "cmd": "GET /quick?role=boss（demo 快捷登录开启）",
+   "expect": "302 跳 / 且下发 Cookie",
+   "ok": true,
+   "ms": 15,
+   "actual": "status=302 location=/ cookie=True",
+   "note": ""
+  },
+  {
+   "id": "F07",
+   "type": "API",
+   "cmd": "GET /quick?role=nope",
+   "expect": "302 跳 /?login=1（不签发 Cookie）",
+   "ok": true,
+   "ms": 11,
+   "actual": "status=302 location=/?login=1",
+   "note": ""
+  }
+ ]
+}

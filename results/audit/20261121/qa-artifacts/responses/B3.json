@@ -1,0 +1,95 @@
+{
+ "status": 200,
+ "ms": 2278,
+ "headers": {
+  "Content-Type": "application/json; charset=utf-8"
+ },
+ "body": {
+  "ok": true,
+  "answer": "**completed**\n\n<details><summary>查看 SQL</summary>\n\n```sql\nSELECT order_status FROM excel_import.04_fact_order WHERE order_no = 'SO202601050001' LIMIT 1\n```\n</details>",
+  "plugin": "nl2s",
+  "decision": {
+   "action": "call",
+   "plugin": "nl2s",
+   "params": {
+    "db": "excel_import",
+    "question": "订单 SO202601050001 什么状态"
+   },
+   "answer": "",
+   "reason": "模型选择插件 nl2s",
+   "hop": "function_call",
+   "llm_ms": 1115,
+   "prompt_chars": 1152,
+   "usage": {
+    "prompt_tokens": 1069,
+    "completion_tokens": 63,
+    "total_tokens": 1132,
+    "completion_tokens_details": {
+     "reasoning_tokens": 0
+    },
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    },
+    "prompt_cache_hit_tokens": 0,
+    "prompt_cache_miss_tokens": 1069
+   },
+   "problems": []
+  },
+  "envelope": {
+   "ok": true,
+   "meta": {
+    "elapsed_ms": 1145,
+    "plugin": "nl2s",
+    "version": "1.2.0",
+    "stages": {
+     "metric_skip": "没有命中任何指标",
+     "select_ms": 5,
+     "faq_ms": 133,
+     "prompt_ms": 0,
+     "gen_ms": 1005
+    },
+    "tables": [
+     "04_fact_order",
+     "02_dim_customer",
+     "05_fact_order_item",
+     "03_dim_product"
+    ],
+    "faq": {
+     "layer": "rag",
+     "hits": 2,
+     "ms": 133,
+     "terms": [
+      "订单状态枚举值分别代表什么",
+      "「成交订单」「有效订单」状态怎么过滤"
+     ]
+    },
+    "prompt_chars": 2000,
+    "orchestrator_proc_ms": 1145,
+    "orchestrator_inproc": true
+   },
+   "data": {
+    "rows": "<1 行> [{\"order_status\": \"completed\"}]",
+    "sql": "SELECT order_status FROM excel_import.04_fact_order WHERE order_no = 'SO202601050001' LIMIT 1",
+    "table_used": "<4 行> [\"04_fact_order\"]",
+    "join_hints": "<3 行> [\"04_fact_order.customer_id = 02_dim_customer.customer_id\"]",
+    "columns": "<1 行> [\"order_status\"]",
+    "row_count": 1,
+    "repairs": 0,
+    "empty_repair": "",
+    "prompt_chars": 2000,
+    "select_ms": 5,
+    "gen_ms": 1005,
+    "fk_added": "<3 行> [\"02_dim_customer\"]",
+    "adapted_rule": "<NoneType>",
+    "faq_layer": "rag",
+    "faq_terms": "<2 行> [\"订单状态枚举值分别代表什么\"]"
+   },
+   "_truncated": true
+  },
+  "llm_hops": 1,
+  "sql": "SELECT order_status FROM excel_import.04_fact_order WHERE order_no = 'SO202601050001' LIMIT 1",
+  "sql_source": "llm",
+  "trace_id": "tr_d0eae8c9d14a",
+  "session_id": "s_1795236601526_c7b1"
+ }
+}

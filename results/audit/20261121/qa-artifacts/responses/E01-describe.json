@@ -1,0 +1,40 @@
+{
+ "rc": 0,
+ "stdout": "{\"name\": \"nl2s\", \"version\": \"1.2.0\", \"summary\": \"把中文问题转成 SQL，在指定库执行，返回结果行。\", \"when_to_use\": \"用户问数据、要指标、要榜单、要对比时用这个。\", \"when_not_to_use\": \"用户要导入 Excel/CSV 建表时用 e2s，不要用这个。\", \"params\": {\"db\": {\"type\": \"string\", \"required\": true, \"desc\": \"数据库名，例如 excel_import\"}, \"question\": {\"type\": \"string\", \"required\": true, \"desc\": \"用户原话，不要改写\"}, \"max_rows\": {\"type\": \"integer\", \"required\": false, \"desc\": \"返回行数上限，默认 100\", \"default\": 100}}, \"returns\": \"rows: list[dict]，加 sql、table_used、columns、row_count、repairs\", \"examples\": [{\"params\": {\"db\": \"excel_import\", \"question\": \"每个城市的订单数\"}}]}",
+ "stderr": "",
+ "json": {
+  "name": "nl2s",
+  "version": "1.2.0",
+  "summary": "把中文问题转成 SQL，在指定库执行，返回结果行。",
+  "when_to_use": "用户问数据、要指标、要榜单、要对比时用这个。",
+  "when_not_to_use": "用户要导入 Excel/CSV 建表时用 e2s，不要用这个。",
+  "params": {
+   "db": {
+    "type": "string",
+    "required": true,
+    "desc": "数据库名，例如 excel_import"
+   },
+   "question": {
+    "type": "string",
+    "required": true,
+    "desc": "用户原话，不要改写"
+   },
+   "max_rows": {
+    "type": "integer",
+    "required": false,
+    "desc": "返回行数上限，默认 100",
+    "default": 100
+   }
+  },
+  "returns": "rows: list[dict]，加 sql、table_used、columns、row_count、repairs",
+  "examples": [
+   {
+    "params": {
+     "db": "excel_import",
+     "question": "每个城市的订单数"
+    }
+   }
+  ]
+ },
+ "ms": 224
+}

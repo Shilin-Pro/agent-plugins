@@ -1,0 +1,25 @@
+{
+ "status": 200,
+ "ms": 54,
+ "headers": {
+  "Content-Type": "application/json; charset=utf-8"
+ },
+ "body": {
+  "ok": true,
+  "dbs": [
+   "demo_aftersale",
+   "excel_import"
+  ],
+  "items": [
+   {
+    "name": "demo_aftersale",
+    "configured": true
+   },
+   {
+    "name": "excel_import",
+    "configured": true
+   }
+  ],
+  "default": "excel_import"
+ }
+}

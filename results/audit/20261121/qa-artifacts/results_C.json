@@ -1,0 +1,176 @@
+{
+ "phase": "C",
+ "generated_at": "2026-11-21 12:54:56",
+ "total": 16,
+ "passed": 16,
+ "failed": 0,
+ "cases": [
+  {
+   "id": "C1",
+   "type": "E2E",
+   "cmd": "复用已有确认卡片 pid=p_bb1ebcbb98a74ca981c7ea2f5df080a6（未新增 LLM 写链路）",
+   "expect": "needs_confirm=true；pending.plugin=dml；task=order_remark_append；order_id=3001；preview.would_affect=1",
+   "ok": true,
+   "ms": 0,
+   "actual": "status=200 needs_confirm=True plugin=dml task=order_remark_append order_id=3001 preview={\"task\": \"order_remark_append\", \"would_affect\": 1, \"table\": \"04_fact_order\", \"params\": {\"order_id\": 3001, \"remark\": \"QA验收-周末送货\"}, \"sql\": \"UPDATE `excel_import`.`04_fact_order` SET remark = CONCAT(COALESCE(remark, ''), :r...(截断) pid=p_bb1ebcbb98a74ca981c7ea2f5df080a6",
+   "note": "session=s_1795236847014_0d73（复用，不重复调 LLM）"
+  },
+  {
+   "id": "C2a",
+   "type": "API",
+   "cmd": "analyst POST /api/confirm/<pid>",
+   "expect": "ok=false；denied；角色无写权限",
+   "ok": true,
+   "ms": 10,
+   "actual": "status=200 body={\"ok\": false, \"denied\": true, \"error\": \"你的角色（数据分析）不能执行写操作 `order_remark_append`\"}",
+   "note": ""
+  },
+  {
+   "id": "C2b",
+   "type": "API",
+   "cmd": "ops POST /api/confirm/<boss 的 pid>",
+   "expect": "ok=false；不属于该用户（owner 校验）",
+   "ok": true,
+   "ms": 14,
+   "actual": "status=200 body={\"ok\": false, \"denied\": true, \"error\": \"这条待确认操作不属于你，无法代为确认\"}",
+   "note": ""
+  },
+  {
+   "id": "C2c",
+   "type": "API",
+   "cmd": "越权确认后 GET /api/pending（boss）",
+   "expect": "待确认项仍在（越权不消耗 queue）",
+   "ok": true,
+   "ms": 13,
+   "actual": "pending_ids=['p_bb1ebcbb98a74ca981c7ea2f5df080a6']",
+   "note": ""
+  },
+  {
+   "id": "C3",
+   "type": "E2E",
+   "cmd": "boss POST /api/confirm/<pid>",
+   "expect": "ok=true；affected=1；返回执行摘要",
+   "ok": true,
+   "ms": 1498,
+   "actual": "status=200 ok=True affected=1 answer=已执行 `dml`，影响 **1** 行。\\n\\n```json\\n{\\n  \"task\": \"order_remark_append\",\\n  \"affected\": 1,\\n  \"table\": \"04_fact_order\",\\n  \"unchanged\": false\\n}\\n```",
+   "note": ""
+  },
+  {
+   "id": "C4",
+   "type": "API",
+   "cmd": "重复 POST /api/confirm/<同一 pid>",
+   "expect": "ok=false；提示已执行成功过；不产生第二次写入",
+   "ok": true,
+   "ms": 18,
+   "actual": "status=200 body={\"ok\": false, \"error\": \"这条操作已经执行成功过了，不会重复执行\"}",
+   "note": ""
+  },
+  {
+   "id": "C5",
+   "type": "API",
+   "cmd": "确认后 GET /api/pending",
+   "expect": "该会话无 PENDING",
+   "ok": true,
+   "ms": 12,
+   "actual": "pending=0",
+   "note": ""
+  },
+  {
+   "id": "C6",
+   "type": "DB",
+   "cmd": "只读核对 04_fact_order.order_id=3001 的 remark",
+   "expect": "备注末尾追加了 QA验收-周末送货 且只出现 1 次；原备注内容保留",
+   "ok": true,
+   "ms": 0,
+   "actual": "err=None 出现次数=1 remark=客户要求周末送货客户要求周末送货QA验收-周末送货",
+   "note": ""
+  },
+  {
+   "id": "C7",
+   "type": "E2E",
+   "cmd": "POST /api/chat {\"text\":\"给订单 3001 加个备注：QA取消-不应落库\"}",
+   "expect": "needs_confirm=true；pending 存在",
+   "ok": true,
+   "ms": 3919,
+   "actual": "status=200 needs_confirm=True pid=p_ab052851ede7481a89f160287ed75a2c",
+   "note": ""
+  },
+  {
+   "id": "C8a",
+   "type": "API",
+   "cmd": "POST /api/cancel/<pid2>",
+   "expect": "ok=true；取消成功",
+   "ok": true,
+   "ms": 11,
+   "actual": "status=200 body={\"ok\": true}",
+   "note": ""
+  },
+  {
+   "id": "C8b",
+   "type": "DB",
+   "cmd": "取消后核对 remark",
+   "expect": "取消的备注未落库（出现 0 次）",
+   "ok": true,
+   "ms": 0,
+   "actual": "出现次数=0 remark=客户要求周末送货客户要求周末送货QA验收-周末送货",
+   "note": ""
+  },
+  {
+   "id": "C8c",
+   "type": "API",
+   "cmd": "取消后 GET /api/pending",
+   "expect": "无 PENDING",
+   "ok": true,
+   "ms": 17,
+   "actual": "pending=0",
+   "note": ""
+  },
+  {
+   "id": "C9a",
+   "type": "API",
+   "cmd": "重复 POST /api/cancel/<pid2>",
+   "expect": "ok=false；提示已被取消/不存在",
+   "ok": true,
+   "ms": 0,
+   "actual": "body={\"ok\": false, \"error\": \"这条操作已被取消\"}",
+   "note": ""
+  },
+  {
+   "id": "C9b",
+   "type": "API",
+   "cmd": "确认已取消的 pid",
+   "expect": "ok=false；不允许执行已取消操作",
+   "ok": true,
+   "ms": 0,
+   "actual": "body={\"ok\": false, \"error\": \"这条操作已被取消\"}",
+   "note": ""
+  },
+  {
+   "id": "C9c",
+   "type": "API",
+   "cmd": "confirm/cancel 不存在 pid",
+   "expect": "ok=false；不存在或已过期（HTTP 状态 200，错误在 body）",
+   "ok": true,
+   "ms": 16,
+   "actual": "confirm=200(待确认请求不存在或已过期) cancel=200(待确认请求不存在或已过期)",
+   "note": ""
+  },
+  {
+   "id": "C10",
+   "type": "API",
+   "cmd": "GET /api/audit（boss）",
+   "expect": "含 require_confirm / write_confirmed / write_cancelled 留痕",
+   "ok": true,
+   "ms": 12,
+   "actual": "write_confirmed=1 write_cancelled=2 require_confirm=True audit_rows=100",
+   "note": ""
+  }
+ ],
+ "extra": {
+  "write_confirmed": 1,
+  "write_cancelled": 2,
+  "remark_after": "客户要求周末送货客户要求周末送货QA验收-周末送货",
+  "marker1_count": 1,
+  "marker2_count": 0
+ }
+}

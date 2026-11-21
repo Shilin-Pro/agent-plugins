@@ -1,0 +1,27 @@
+{
+ "status": 200,
+ "ms": 11,
+ "headers": {
+  "Content-Type": "application/json; charset=utf-8"
+ },
+ "body": {
+  "users": [
+   {
+    "id": "u_analyst",
+    "name": "李分析"
+   },
+   {
+    "id": "u_boss",
+    "name": "张总"
+   },
+   {
+    "id": "u_cs",
+    "name": "王客服"
+   },
+   {
+    "id": "u_ops",
+    "name": "赵运营"
+   }
+  ]
+ }
+}

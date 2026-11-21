@@ -1,0 +1,102 @@
+{
+ "status": 200,
+ "ms": 21,
+ "headers": {
+  "Content-Type": "application/json; charset=utf-8"
+ },
+ "body": {
+  "ok": true,
+  "answer": "共 **20** 行，耗时 **1ms**。_（缓存命中，跳过 LLM）_\n\n| receiver_city | order_count |\n|---|---|\n| 深圳 | 1 |\n| 广州 | 1 |\n| 北京 | 1 |\n| 上海 | 1 |\n| 杭州 | 1 |\n| 南京 | 1 |\n| 成都 | 1 |\n| 武汉 | 1 |\n| 西安 | 1 |\n| 厦门 | 1 |\n| 青岛 | 1 |\n| 沈阳 | 1 |\n| 郑州 | 1 |\n| 长沙 | 1 |\n| 重庆 | 1 |\n| 天津 | 1 |\n| 东莞 | 1 |\n| 南昌 | 1 |\n| 合肥 | 1 |\n| 南宁 | 1 |",
+  "cache_hit": true,
+  "matched_by": "exact",
+  "rows": [
+   {
+    "receiver_city": "深圳",
+    "order_count": 1
+   },
+   {
+    "receiver_city": "广州",
+    "order_count": 1
+   },
+   {
+    "receiver_city": "北京",
+    "order_count": 1
+   },
+   {
+    "receiver_city": "上海",
+    "order_count": 1
+   },
+   {
+    "receiver_city": "杭州",
+    "order_count": 1
+   },
+   {
+    "receiver_city": "南京",
+    "order_count": 1
+   },
+   {
+    "receiver_city": "成都",
+    "order_count": 1
+   },
+   {
+    "receiver_city": "武汉",
+    "order_count": 1
+   },
+   {
+    "receiver_city": "西安",
+    "order_count": 1
+   },
+   {
+    "receiver_city": "厦门",
+    "order_count": 1
+   },
+   {
+    "receiver_city": "青岛",
+    "order_count": 1
+   },
+   {
+    "receiver_city": "沈阳",
+    "order_count": 1
+   },
+   {
+    "receiver_city": "郑州",
+    "order_count": 1
+   },
+   {
+    "receiver_city": "长沙",
+    "order_count": 1
+   },
+   {
+    "receiver_city": "重庆",
+    "order_count": 1
+   },
+   {
+    "receiver_city": "天津",
+    "order_count": 1
+   },
+   {
+    "receiver_city": "东莞",
+    "order_count": 1
+   },
+   {
+    "receiver_city": "南昌",
+    "order_count": 1
+   },
+   {
+    "receiver_city": "合肥",
+    "order_count": 1
+   },
+   {
+    "receiver_city": "南宁",
+    "order_count": 1
+   }
+  ],
+  "row_count": 20,
+  "saved_ms": 6996,
+  "db": "excel_import",
+  "sql": "SELECT receiver_city, COUNT(*) AS order_count FROM excel_import.04_fact_order GROUP BY receiver_city LIMIT 100",
+  "sql_source": "cache",
+  "trace_id": "tr_1728fff0be5e",
+  "session_id": "s_1795237020398_b505"
+ }
+}
