@@ -242,5 +242,29 @@ class PlatformP0FixTest(unittest.TestCase):
             self.store.set_password("u_boss", TEST_PWD)
 
 
+    # ---------- 知识审批/知识库：GET 路由回归 ----------
+    # 教训：这两个接口曾误挂进 do_POST，看板 GET 请求 404 被前端 catch 吃掉，
+    # 面板"凭空消失"（数据在库里、接口 404，最难排查的那种）。
+    def test_learning_pending_get_is_routed(self):
+        cookie = self._login()
+        st, _, body = http("GET", self.base + "/api/learning/pending",
+                           headers={"Cookie": cookie})
+        self.assertEqual(st, 200, body)
+        self.assertIn("items", body)
+
+    def test_knowledge_stats_get_is_routed(self):
+        cookie = self._login()
+        st, _, body = http("GET", self.base + "/api/knowledge/stats",
+                           headers={"Cookie": cookie})
+        self.assertEqual(st, 200, body)
+        self.assertIn("items", body)
+
+    def test_learning_pending_rejects_cs(self):
+        cookie = self._login("u_cs")
+        st, _, body = http("GET", self.base + "/api/learning/pending",
+                           headers={"Cookie": cookie})
+        self.assertEqual(st, 403, body)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

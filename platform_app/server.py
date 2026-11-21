@@ -1924,9 +1924,14 @@ class Handler(BaseHTTPRequestHandler):
         except (TypeError, ValueError):
             return self._send_json({"ok": False, "error": "card_id 非法"}, 400)
         card = STORE.learning_get(card_id)
-        if not card or card["status"] != "pending":
+        if not card or card["status"] not in ("pending", "needs_human"):
             return self._send_json(
                 {"ok": False, "error": "知识卡不存在或不在待审批状态"}, 409)
+        if card["status"] == "needs_human" and decision == "approve":
+            return self._send_json(
+                {"ok": False,
+                 "error": "该卡澄清失败没有候选内容，只能驳回或人工改写口径后重新导入"},
+                409)
         decision = (body.get("decision") or "").strip().lower()
         if decision not in ("approve", "reject"):
             return self._send_json({"ok": False, "error": "decision 必须是 approve/reject"},
@@ -2320,6 +2325,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"items": STORE.write_audit()})
             if path == "/api/saved":
                 return self._send_json({"items": STORE.list_saved_queries()})
+            if path == "/api/learning/pending":
+                if user.get("role") not in ("boss", "ops"):
+                    return self._send_json(
+                        {"ok": False, "error": "仅 boss/ops 可审批知识卡"}, 403)
+                return self._send_json({"ok": True,
+                                        "items": STORE.learning_pending()})
+            if path == "/api/knowledge/stats":
+                return self._send_json({"ok": True,
+                                        "items": self._knowledge_stats()})
             if path == "/api/kb/patterns":
                 db = (qs.get("db") or [None])[0]
                 # 非 boss 只看本角色沉淀（2026-11-21 平台审查 S-06）
@@ -2440,20 +2454,11 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/import/preview":
                 return self._import_preview(body, user)
-            if path == "/api/knowledge/stats":
-                return self._send_json({"ok": True,
-                                        "items": self._knowledge_stats()})
             if path == "/api/knowledge/rebuild":
                 if user.get("role") not in ("boss", "ops"):
                     return self._send_json(
                         {"ok": False, "error": "仅 boss/ops 可重建知识库"}, 403)
                 return self._knowledge_rebuild(body, user)
-            if path == "/api/learning/pending":
-                if user.get("role") not in ("boss", "ops"):
-                    return self._send_json(
-                        {"ok": False, "error": "仅 boss/ops 可审批知识卡"}, 403)
-                return self._send_json({"ok": True,
-                                        "items": STORE.learning_pending()})
             if path == "/api/learning/approve":
                 if user.get("role") not in ("boss", "ops"):
                     return self._send_json(

@@ -1152,11 +1152,14 @@ async function loadDashboard(){
   if(kn.items&&kn.items.length){
     let k='<div class="panel"><h3>知识审批 <span class="sub">自学习候选，boss/ops 决定是否入库</span></h3><table><tbody>';
     kn.items.forEach(function(c){
-      k+='<tr><td><b>#'+c.id+'</b> ['+esc(c.kind)+'] '+esc(c.text||"")+
+      const nh=c.status==="needs_human";
+      k+='<tr><td><b>#'+c.id+'</b> ['+esc(c.kind)+'] '+
+        (nh?'<span style="color:#b26b00">需人工补充口径</span>　':(c.text?esc(c.text):""))+
         '<div class="sub">问：'+esc(c.question||"")+'　DB：<code>'+esc(c.db_name||"")+'</code>　'+
         (c.conflict?'<span style="color:#b26b00">⚠ 涉及口径，请人工裁决</span>':'')+
         '</div><div class="acts" style="margin-top:6px">'+
-        '<button class="btn ok" onclick="learnApprove('+c.id+',\'approve\')">通过入库</button>'+
+        (nh?'<span class="sub">无候选内容，不能入库</span>'
+           :'<button class="btn ok" onclick="learnApprove('+c.id+',\'approve\')">通过入库</button>')+
         '<button class="btn no" onclick="learnApprove('+c.id+',\'reject\')">驳回</button></div></td></tr>';
     });
     k+='</tbody></table></div>';

@@ -438,9 +438,14 @@ class Store(object):
                       list(fields.values()) + [card_id])
 
     def learning_pending(self, limit=50):
+        """待处理卡：pending（可入库）+ needs_human（待人工补充口径）。
+
+        needs_human 不进知识库（text 为空），但必须让审批人看得见、驳得掉，
+        否则澄清失败的学习卡会永远沉底。
+        """
         with self._lock, self._conn() as c:
             rows = c.execute(
-                "SELECT * FROM knowledge_card WHERE status='pending'"
+                "SELECT * FROM knowledge_card WHERE status IN ('pending','needs_human')"
                 " ORDER BY updated_at DESC LIMIT ?", (limit,)).fetchall()
             return [dict(r) for r in rows]
 
