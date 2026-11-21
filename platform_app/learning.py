@@ -178,6 +178,62 @@ def analyze(state, chat_fn, tables=None, columns_of=None, options_hint=None):
     return out
 
 
+def rebuild_plan(db, schema, index_tables, semantics):
+    """把「现有 catalog 索引 + 实时结构」组装成知识块。
+
+    为什么不走导入链路：重建知识库**不应该动数据**，
+    collect() 只读结构；中文说明沿用 _index.json 里现成的，
+    避免重新调 LLM 把人工措辞冲掉。
+    """
+    from plugins.e2s import catalog as cat
+    descs = {}
+    for t in (index_tables or []):
+        name = t.get("name")
+        if not name:
+            continue
+        descs[name] = {"zh_desc": t.get("zh_desc") or "",
+                       "keywords": t.get("keywords") or [],
+                       "columns": {}}
+    return cat.build_chunks(db, schema, descs, semantics=semantics,
+                            index_tables=index_tables)
+
+
+def rebuild_knowledge(db, catalog_dir, semantics):
+    """执行重建：collect 实时结构 → 组块 → 入向量库 → 刷新 _prompt.md。
+
+    不写业务数据、不重生成中文说明（沿用 _index.json 现成的）。
+    返回 (块数, 入库统计 dict)。Ollama 不可用时块仍入库（无向量）。
+    """
+    import os as _os
+    import json as _json
+    from plugins.e2s import catalog as cat
+    from plugins.e2s import _paths as epaths
+    from pluginlib.schema_store import SchemaStore, embed_available
+
+    idx_path = _os.path.join(catalog_dir, db, "_index.json")
+    with open(idx_path, encoding="utf-8") as f:
+        index = _json.load(f)
+    core = epaths.load_core()
+    engine = core.make_engine(None)
+    try:
+        schema = cat.collect(engine, db)
+    finally:
+        engine.dispose()
+    chunks = rebuild_plan(db, schema, index.get("tables"), semantics)
+    st = SchemaStore()
+    try:
+        stat = st.replace_db(db, chunks, do_embed=embed_available())
+    finally:
+        st.close()
+    try:
+        cat._atomic_write(
+            _os.path.join(catalog_dir, db, "_prompt.md"),
+            cat.render_prompt_md(db, index.get("tables"), semantics))
+    except Exception:  # noqa: BLE001
+        pass
+    return len(chunks), stat
+
+
 def merge_answer(state, answer):
     """把用户对澄清问题的回答并进上下文（联合学习的第二轮输入）。"""
     st = dict(state)

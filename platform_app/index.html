@@ -955,6 +955,20 @@ async function importCommit(ack){
   });
 })();
 
+async function rebuildKB(db){
+  if(!confirm("重建 "+db+" 的知识块？不会改数据，只会重新切块入向量库。")) return;
+  toast("重建中，请稍候…");
+  const d=await api("/api/knowledge/rebuild",
+    {method:"POST",body:JSON.stringify({db:db})});
+  if(!d.ok){ toast(d.error||"重建失败"); }
+  else{
+    const st=d.stat||{};
+    toast("完成："+d.chunks+" 块，新写 "+(st.inserted||0)+"，跳过 "+(st.skipped||0)+
+      "，向量化 "+(st.embedded||0)+((st.embed_error)?"（"+st.embed_error+"）":""));
+  }
+  loadDashboard();
+}
+
 async function learnApprove(id, decision){
   const d=await api("/api/learning/approve",
     {method:"POST",body:JSON.stringify({card_id:id,decision:decision})});
@@ -1138,6 +1152,30 @@ async function loadDashboard(){
     k+='</tbody></table></div>';
     h+=k;
   }
+
+  // 知识库（向量块）状态 + 重建入口
+  const ks=await api("/api/knowledge/stats").catch(function(){return {items:[]};});
+  const by={};
+  (ks.items||[]).forEach(function(x){
+    if(x.kind==="error") return;
+    by[x.db_name]=by[x.db_name]||{n:0,nv:0};
+    by[x.db_name].n+=x.n; by[x.db_name].nv+=x.no_vec||0;
+  });
+  const canRebuild=(PERM&&PERM.role==="boss")||(PERM&&PERM.role==="ops");
+  let kv='<div class="panel"><h3>知识库（向量块）<span class="sub">结构/口径/规则；导入时自动生成，也可手动重建</span></h3>';
+  const dbs=Object.keys(by);
+  if(!dbs.length){
+    kv+='<div class="sub">还没有知识块。导入 Excel，或对已有库点「重建」。</div>';
+  }else{
+    kv+='<table><thead><tr><th>库</th><th>块数</th><th>未向量化</th><th></th></tr></thead><tbody>';
+    dbs.forEach(function(d){
+      kv+='<tr><td><code>'+esc(d)+'</code></td><td>'+by[d].n+'</td><td>'+(by[d].nv||0)+'</td><td>'
+        +(canRebuild?'<button class="learn-btn" onclick="rebuildKB(\''+esc(d)+'\')">重建</button>':'')
+        +'</td></tr>';
+    });
+    kv+='</tbody></table></div>';
+  }
+  h+=kv;
   let h='<div class="cards">'+
     card("总调用",s.total||0,"近 "+(s.days||30)+" 天")+
     card("成功率",(s.success_rate||0)+"%",(s.ok||0)+" 次成功",(s.success_rate||0)>=90?"#12865a":"#b26b00")+

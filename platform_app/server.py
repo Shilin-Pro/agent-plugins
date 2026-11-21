@@ -1948,6 +1948,63 @@ class Handler(BaseHTTPRequestHandler):
                             % chunk_err)
         return self._send_json(out, 200 if not chunk_err else 500)
 
+    # ---------------- 知识库重建（不动数据） ----------------
+    def _knowledge_stats(self):
+        try:
+            from pluginlib.schema_store import SchemaStore
+            st = SchemaStore()
+            try:
+                return st.stats()
+            finally:
+                st.close()
+        except Exception as e:  # noqa: BLE001
+            return [{"db_name": "", "kind": "error", "n": 0,
+                     "no_vec": 0, "detail": str(e)[:120]}]
+
+    def _knowledge_rebuild(self, body, user):
+        """从现有 catalog + 实时结构重建某库的知识块。
+
+        与导入的区别：**不写库、不重灌数据、不重生成中文说明**——
+        只是把"现在结构/口径是什么样"重新切成块入向量库。
+        给 excel_import 这种"没走过导入、没有向量知识"的主库用。
+        """
+        db = (body.get("db") or "").strip()
+        if not _DB_NAME_RE.match(db):
+            return self._send_json({"ok": False, "error": "库名非法"}, 400)
+        cat_dir = os.path.join(opaths.CATALOG_DIR, db, "_index.json")
+        if not os.path.isfile(cat_dir):
+            return self._send_json(
+                {"ok": False, "error": "该库没有 catalog（先导入或先建目录）"}, 404)
+        try:
+            with open(cat_dir, encoding="utf-8") as f:
+                index = json.load(f)
+        except (OSError, ValueError) as e:
+            return self._send_json({"ok": False, "error": "索引读取失败：%s" % e}, 500)
+
+        t0 = time.time()
+        semantics = self._semantics(db)
+        try:
+            chunks_n, stat = learnmod.rebuild_knowledge(
+                db, opaths.CATALOG_DIR, semantics)
+        except Exception as e:  # noqa: BLE001
+            return self._send_json(
+                {"ok": False, "error": "重建失败：%s" % e}, 500)
+        if not chunks_n:
+            return self._send_json({"ok": False, "error": "没有可入库的知识块"}, 400)
+
+        out_err = ""
+        if (stat or {}).get("embed_error"):
+            out_err = ""     # Ollama 不可用不算失败，块已入库（降级）
+        STORE.add_audit(None, "learning", "knowledge_rebuild",
+                        {"db": db}, True,
+                        json.dumps(stat, ensure_ascii=False)[:400],
+                        int((time.time() - t0) * 1000), user=user)
+        out = {"ok": True, "chunks": chunks_n, "stat": stat,
+               "elapsed_ms": int((time.time() - t0) * 1000)}
+        if out_err:
+            out["error"] = "写入向量库失败：%s" % out_err
+        return self._send_json(out, 200 if not out_err else 500)
+
     def _send_json(self, obj, code=200, headers=None):
         body = json.dumps(obj, ensure_ascii=False, default=_json_serial).encode("utf-8")
         self.send_response(code)
@@ -2323,6 +2380,14 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/import/preview":
                 return self._import_preview(body, user)
+            if path == "/api/knowledge/stats":
+                return self._send_json({"ok": True,
+                                        "items": self._knowledge_stats()})
+            if path == "/api/knowledge/rebuild":
+                if user.get("role") not in ("boss", "ops"):
+                    return self._send_json(
+                        {"ok": False, "error": "仅 boss/ops 可重建知识库"}, 403)
+                return self._knowledge_rebuild(body, user)
             if path == "/api/learning/pending":
                 if user.get("role") not in ("boss", "ops"):
                     return self._send_json(
