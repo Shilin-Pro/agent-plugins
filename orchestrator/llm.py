@@ -10,8 +10,9 @@
      - 决策跳：本模块自己发 /chat/completions（带 tools）；
      - 降级决策：core._call_llm 输出一段 JSON（服务端不支持 tools 时走这里）；
      - 总结跳：纯文本，直接复用 core._call_llm（已在 excel2mysql 里长期使用）。
-3. 确定性参数与 core 保持一致：temperature=0 / top_p=1 / top_k=1 / seed 固定，
-   服务端不接受时自动去掉重试（与 core 的处理方式一致）。
+3. 确定性参数：官方端点用 temperature=0（非思考模式），不发 top_k/seed；
+   第三方兼容网关仍发 top_p/top_k/seed，服务端不接受时自动去掉重试。
+   两套参数由 build_payload 按端点分流——见 is_deepseek 的说明。
 """
 import http.client
 import json
@@ -28,8 +29,10 @@ except ImportError:  # 允许 python orchestrator/llm.py 直接跑
     import paths  # type: ignore
 
 
-DEFAULT_BASE = "https://api.siliconflow.cn/v1"
-DEFAULT_MODEL = "deepseek-ai/DeepSeek-V4.1-Flash"
+# 2026-11-21：真实 LLM 切到 DeepSeek 官方 API（deepseek-flash = V4.1 Flash）。
+# 有 excel2mysql/.env 时以配置为准；这里只是"没配置时"的兜底默认值。
+DEFAULT_BASE = "https://api.deepseek.com"
+DEFAULT_MODEL = "deepseek-flash"
 DEFAULT_TIMEOUT = 120
 
 _KEY_RE = re.compile(r"(sk-[A-Za-z0-9_\-]{6,})")
@@ -399,6 +402,49 @@ def _post(payload, timeout):
     raise last
 
 
+def is_deepseek(base=None):
+    """是否 DeepSeek 官方端点（api.deepseek.com）。
+
+    官方接口和「OpenAI 兼容网关」的参数不是一回事：
+      - 思考开关是 thinking.type，不是阿里的 enable_thinking；
+      - 没有 top_k / seed；presence_penalty / frequency_penalty 已废弃；
+      - deepseek-flash 非思考模式 top_p 恒为 1.0，传了也被忽略；
+      - 思考模式下 temperature 不生效。
+    和 excel2mysql.llm_payload 保持同一套判断，两边不能各写一套。
+    """
+    return "api.deepseek.com" in (base or config()["base"] or "")
+
+
+def build_payload(messages, max_tokens=None, temperature=None,
+                  tools=None, tool_choice=None):
+    """按供应商拼 /chat/completions 请求体。"""
+    c = config()
+    thinking = bool(c.get("enable_thinking"))
+    temp = c["temperature"] if temperature is None else temperature
+    p = {"model": c["model"], "messages": messages, "stream": False,
+         "max_tokens": int(max_tokens or c["max_tokens"])}
+
+    if is_deepseek(c["base"]):
+        p["thinking"] = {"type": "enabled" if thinking else "disabled"}
+        if thinking:
+            p["reasoning_effort"] = os.environ.get("LLM_REASONING_EFFORT") or "high"
+            # 思考模式下 temperature 不生效，不发，避免让人误以为调了温
+        else:
+            p["temperature"] = 0 if c["deterministic"] else temp
+    else:
+        p["n"] = 1
+        p["enable_thinking"] = thinking
+        p["temperature"] = temp
+        if c["deterministic"]:
+            p.update({"top_p": 1, "top_k": 1, "presence_penalty": 0,
+                      "frequency_penalty": 0, "seed": c["seed"]})
+
+    if tools:
+        p["tools"] = tools
+        p["tool_choice"] = tool_choice or "auto"
+    return p
+
+
 def chat(messages, tools=None, tool_choice=None, timeout=None,
          max_tokens=None, temperature=None):
     """调 /chat/completions。
@@ -407,22 +453,9 @@ def chat(messages, tools=None, tool_choice=None, timeout=None,
     tools 不为空时带上 function calling 字段；服务端拒绝 tools 会抛 LLMError(status)。
     """
     cfg = config()
-    payload = {
-        "model": cfg["model"],
-        "messages": messages,
-        "stream": False,
-        "n": 1,
-        "max_tokens": int(max_tokens or cfg["max_tokens"]),
-        "temperature": cfg["temperature"] if temperature is None else temperature,
-        "enable_thinking": cfg.get("enable_thinking", False),
-    }
-    if tools:
-        payload["tools"] = tools
-        payload["tool_choice"] = tool_choice or "auto"
-    if cfg["deterministic"]:
-        payload.update({"top_p": 1, "top_k": 1,
-                        "presence_penalty": 0, "frequency_penalty": 0,
-                        "seed": cfg["seed"]})
+    payload = build_payload(messages, max_tokens=max_tokens,
+                            temperature=temperature,
+                            tools=tools, tool_choice=tool_choice)
 
     t0 = time.time()
     timeout = timeout or cfg["timeout"]

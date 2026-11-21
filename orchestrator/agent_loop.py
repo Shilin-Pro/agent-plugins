@@ -72,6 +72,20 @@ def enabled():
         "1", "true", "yes", "on")
 
 
+def _assistant_msg(msg):
+    """把 assistant 消息原样写回对话，保留 reasoning_content。
+
+    DeepSeek 官方文档：思考模式下带 tools 的请求，**后续轮必须把
+    reasoning_content 原样回传**，否则返回 400。默认关闭思考时没有这个字段，
+    但一旦有人设 LLM_ENABLE_THINKING=1，少了它整个循环直接挂。
+    """
+    out = {"role": "assistant", "content": msg.get("content") or "",
+           "tool_calls": msg.get("tool_calls") or []}
+    if msg.get("reasoning_content"):
+        out["reasoning_content"] = msg["reasoning_content"]
+    return out
+
+
 def observation(env, max_rows=OBS_MAX_ROWS):
     """把插件信封压成模型能读的观察。
 
@@ -179,8 +193,7 @@ def run(query, manifests, tools=None, history=None, execute=None,
                 "code": "UNKNOWN_TOOL",
                 "message": "工具 %r 不存在" % (d.plugin or ""),
                 "hint": "可用工具：%s" % "、".join(sorted(manifests))}}
-            msgs.append({"role": "assistant", "content": msg.get("content") or "",
-                         "tool_calls": msg.get("tool_calls") or []})
+            msgs.append(_assistant_msg(msg))
             for tc in (msg.get("tool_calls") or []):
                 msgs.append({"role": "tool", "tool_call_id": tc.get("id") or "",
                              "content": json.dumps(err, ensure_ascii=False)})
@@ -200,8 +213,7 @@ def run(query, manifests, tools=None, history=None, execute=None,
         # 把这一轮写回对话：assistant 的 tool_calls + 每个调用的结果。
         # 必须成对出现，少一个 tool 消息服务端会直接 400。
         calls = msg.get("tool_calls") or []
-        msgs.append({"role": "assistant", "content": msg.get("content") or "",
-                     "tool_calls": calls})
+        msgs.append(_assistant_msg(msg))
         payload = json.dumps(obs, ensure_ascii=False, default=str)
         for tc in calls:
             msgs.append({"role": "tool", "tool_call_id": tc.get("id") or "",

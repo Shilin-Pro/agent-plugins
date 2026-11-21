@@ -39,9 +39,9 @@ def llm_config():
     """返回 (api_base, api_key, model, timeout)，不打印任何密钥。"""
     c = core()
     cfg = getattr(c, "LLM_CONFIG", None) or {}
-    base = cfg.get("api_base") or "https://api.siliconflow.cn/v1"
+    base = cfg.get("api_base") or "https://api.deepseek.com"
     key = cfg.get("api_key") or ""
-    model = cfg.get("model") or "deepseek-ai/DeepSeek-V4.1-Flash"
+    model = cfg.get("model") or "deepseek-flash"
     timeout = int(cfg.get("timeout") or 120)
     return base, key, model, timeout
 
@@ -54,7 +54,7 @@ def llm_available():
 
 
 def call_llm(messages, timeout=None):
-    """走云端 DeepSeek-V4.1-Flash（core._call_llm），不用本地 Ollama。"""
+    """走云端 DeepSeek V4.1 Flash（deepseek-flash）（core._call_llm），不用本地 Ollama。"""
     c = core()
     if timeout:
         return c._call_llm(messages, timeout=timeout)
