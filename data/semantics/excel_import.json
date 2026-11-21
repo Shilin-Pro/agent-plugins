@@ -13,13 +13,15 @@
     "status_groups 是口径的唯一来源：销售额含哪些状态，只在这里改一次。",
     "每个指标只有一个公式。GMV 和实付销售额是两个指标，不允许写「或」。",
     "求和类指标空集返回 0；比率类（客单价/人均）空集仍为 NULL，因为无意义。",
-    "维度 expr 一律带表别名；use 声明需要哪些 JOIN，渲染时按 join_order 顺序拼接。"
+    "维度 expr 一律带表别名；use 声明需要哪些 JOIN，渲染时按 join_order 顺序拼接。",
+    "2026-11-21：订单状态字面量 paid（已支付未发货）计入「已支付」口径组——3006 号订单实测确认，CSV 与状态日志均为证。"
   ],
   "status_groups": {
     "paid": [
       "completed",
-      "shipped",
-      "refunded"
+      "paid",
+      "refunded",
+      "shipped"
     ],
     "completed": [
       "completed"

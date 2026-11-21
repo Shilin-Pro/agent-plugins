@@ -36,7 +36,11 @@ from plugins.nl2s import db as dbmod  # noqa: E402
 from plugins.nl2s import guard, metrics  # noqa: E402
 
 DB = "excel_import"
-PAID = "o.is_deleted=0 AND o.order_status IN ('completed','shipped','refunded')"
+# 「已支付」口径的唯一来源是 data/semantics/excel_import.json 的 status_groups.paid。
+# 2026-11-21 加入 'paid'（已支付未发货）：订单 3006 的真实状态就是它，
+# CSV 与状态日志为证；漏掉会把一笔 5099 元的订单排除在销售额外。
+# 改口径时这里必须跟着改——两边写错同一个 bug 概率低，但两边口径不一致概率高。
+PAID = "o.is_deleted=0 AND o.order_status IN ('completed','paid','shipped','refunded')"
 
 # (key, 维度, 过滤, 五种问法, 独立黄金 SQL, 比较方式)
 # check: "value" 比标量；"top" 比第一名（维度和值都比）
