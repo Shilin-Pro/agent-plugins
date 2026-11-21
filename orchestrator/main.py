@@ -120,7 +120,7 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
     result = {"query": query, "answer": "", "llm_hops": 0,
               "plugins_root": plugins_root or paths.PLUGINS_ROOT,
               "dispatch": None, "decision": None, "envelope": None,
-              "retried": False, "error": None}
+              "retried": False, "error": None, "usage": {}}
 
     # ---- 0. 发现插件
     t = time.time()
@@ -179,6 +179,9 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
                 d.params["db"] = cand
                 tr.add("库名回退", 0, 0, "%s → %s" % (db_now or "<empty>", cand))
     result["decision"] = d.to_dict()
+    # hop1 的 token 也要记：一次问数可能 hop1+hop2 两次调用，
+    # 只统计其中一次会让成本低一半（对账时就对不上了）。
+    _merge_usage(result, getattr(d, "usage", None))
     # 规则命中时 hop1 没有调模型，后续的 hop 计数要以此为基准。
     base_hops = 0 if d.hop == "rule" else 1
 
@@ -235,9 +238,16 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
             try:
                 # 用同层的 analysis，不再反向 import platform_app（审计 C3）
                 from . import analysis as analysismod
+
+                def _call_analysis(msgs, timeout=60):
+                    # 包一层只为顺手把 usage 记下来：analysis 只需要文本，
+                    # 但成本核算需要 token，不能在这一步丢掉。
+                    r = router.llm.text(msgs, timeout=timeout)
+                    _merge_usage(result, r.get("usage"))
+                    return r["text"]
+
                 analysis_text, ainfo = analysismod.analyze(
-                    query, env.get("data") or {},
-                    lambda msgs, timeout=60: router.llm.text(msgs, timeout=timeout)["text"])
+                    query, env.get("data") or {}, _call_analysis)
                 tr.add("数据分析", int((time.time() - t) * 1000), 2,
                        "喂 %d 行，%dms" % (ainfo["rows_fed"], ainfo["elapsed_ms"]))
                 result["llm_hops"] = 2
@@ -271,6 +281,7 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
                % (sinfo["llm_ms"], sinfo["prompt_chars"]))
         result["llm_hops"] = 2
         result["summary_info"] = sinfo
+        _merge_usage(result, sinfo.get("usage"))
         result["answer"] = answer or router.rule_summary(query, d.plugin, env)
         tr.add("完成", 0, 0, "LLM 跳数 = 2")
         result["trace"] = tr
@@ -283,6 +294,7 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
            "error 原样回传后模型选择：%s（模型 %dms）" % (f["action"], f["llm_ms"]))
     result["llm_hops"] = 2
     result["failure_plan"] = {k: v for k, v in f.items() if k != "usage"}
+    _merge_usage(result, f.get("usage"))
 
     if f["action"] == "retry" and allow_retry and not dry_run:
         # 只在出错且模型明确要求换参数时重试一次；重试后的收尾不调 LLM（保总跳数=2）
@@ -306,6 +318,30 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
     tr.add("完成", 0, 0, "LLM 跳数 = 2（重试路径用本地兜底总结，未加第三次调用）")
     result["trace"] = tr
     return result
+
+
+# ---------------------------------------------------------------- 用量记账
+
+def _merge_usage(result, usage):
+    """把一次模型调用的 usage 累加进 result["usage"]。
+
+    为什么需要累加而不是覆盖：一次问数可能 hop1 + hop2 两次调用，
+    只取最后一次会让成本少算一半；重试路径还会再多一次。
+    字段名跟随 OpenAI 兼容协议（prompt_tokens/completion_tokens/total_tokens），
+    不同厂商可能缺字段，缺就按 0 处理，不让记账把主流程搞挂。
+    """
+    if not isinstance(usage, dict) or not usage:
+        return
+    acc = result.setdefault("usage", {})
+    for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        try:
+            acc[k] = int(acc.get(k) or 0) + int(usage.get(k) or 0)
+        except (TypeError, ValueError):
+            continue
+    # 有的服务只给 total，不拆 prompt/completion；补一个 total 便于对账
+    if not acc.get("total_tokens"):
+        acc["total_tokens"] = int(acc.get("prompt_tokens") or 0) + \
+            int(acc.get("completion_tokens") or 0)
 
 
 # ---------------------------------------------------------------- 展示

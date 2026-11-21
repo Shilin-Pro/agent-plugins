@@ -39,6 +39,7 @@ SUITES = [
     ("platform_app.tests.selftest_cache_version", "缓存·数据版本与角色隔离", "offline"),
     ("platform_app.tests.selftest_cache_match", "缓存·三层匹配", "offline"),
     ("platform_app.tests.selftest_gate_persist", "确认闸门·落库与幂等", "offline"),
+    ("platform_app.tests.selftest_stats", "运营看板·口径与成本", "offline"),
     ("plugins.dml.tests.test_dml", "DML 写操作", "offline"),
     ("orchestrator.tests.test_registry", "插件注册表", "offline"),
     ("orchestrator.tests.test_router", "意图路由", "offline"),

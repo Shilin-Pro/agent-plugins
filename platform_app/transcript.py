@@ -86,6 +86,17 @@ def _model():
         return os.environ.get("LLM_MODEL") or ""
 
 
+def _int_of(v):
+    """宽松转 int：厂商可能给字符串、给 None、给浮点。转不了就 0。
+
+    记账字段绝不能因为类型不合把整条轨迹写失败——宁可少记一个数。
+    """
+    try:
+        return max(0, int(float(v or 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _status(out):
     env = (out or {}).get("envelope") or {}
     if out.get("needs_confirm"):
@@ -122,6 +133,10 @@ def build_trace(session_id, user, question, out, trace_id=None,
         error_detail = json.dumps(error_detail, ensure_ascii=False, default=str)
     answer = out.get("answer") or ""
     meta = env.get("meta") or {}
+    # token 由 orchestrator 逐跳累加后放在 out["usage"]（见 main._merge_usage）。
+    # 缺失（如全部走规则/缓存，一次模型都没调）时记 0，不留 NULL：
+    # 统计时 SUM 遇到 NULL 会把整列变 NULL，反而看不出"这轮真的零成本"。
+    usage = out.get("usage") or {}
     trace = {
         "turn_id": tid,
         "trace_id": tid,
@@ -144,6 +159,9 @@ def build_trace(session_id, user, question, out, trace_id=None,
         "llm_hops": int(out.get("llm_hops") or meta.get("llm_hops") or 0),
         "model": _model(),
         "prompt_chars": int(data.get("prompt_chars") or meta.get("prompt_chars") or 0),
+        "prompt_tokens": _int_of(usage.get("prompt_tokens")),
+        "completion_tokens": _int_of(usage.get("completion_tokens")),
+        "total_tokens": _int_of(usage.get("total_tokens")),
         "elapsed_ms": int(elapsed_ms or out.get("elapsed_ms") or 0),
         "history_hash": history_hash_value or "",
         "answer": mask_text(answer),

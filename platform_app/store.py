@@ -171,6 +171,11 @@ CREATE TABLE IF NOT EXISTS turn_trace (
   llm_hops INTEGER DEFAULT 0,
   model TEXT,
   prompt_chars INTEGER DEFAULT 0,
+  -- v8: token 记账。prompt_chars 只能估"喂进去多少字"，
+  -- 算不出钱；成本核算必须按 token。缺失时按 0 存，不写 NULL。
+  prompt_tokens INTEGER DEFAULT 0,
+  completion_tokens INTEGER DEFAULT 0,
+  total_tokens INTEGER DEFAULT 0,
   elapsed_ms INTEGER DEFAULT 0,
   history_hash TEXT,
   answer TEXT,
@@ -218,6 +223,11 @@ def _migrate(conn):
                                   ("role", "TEXT"), ("error_code", "TEXT")]),
                        ("sessions", [("user_id", "TEXT")]),
                        ("users", [("password_hash", "TEXT")]),
+                       # 老库补 token 列：不补的话 add_turn_trace 的 INSERT 会因
+                       # 列不存在整条失败，轨迹直接丢（比没有成本数据严重得多）。
+                       ("turn_trace", [("prompt_tokens", "INTEGER DEFAULT 0"),
+                                       ("completion_tokens", "INTEGER DEFAULT 0"),
+                                       ("total_tokens", "INTEGER DEFAULT 0")]),
                        ("query_pattern", [("sql_fp", "TEXT"),
                                           ("data_version", "TEXT"),
                                           ("scope", "TEXT")])):
@@ -269,6 +279,21 @@ def _migrate_unique_scope(conn):
         sys.stderr.write(
             "[store] uq_qp 唯一索引重建失败（%s: %s），已退化为普通索引；"
             "建议清理 query_pattern 重复行后重启\n" % (type(e).__name__, e))
+
+
+def _env_float(name):
+    """读一个可选的浮点环境变量。没配/配错返回 None（不是 0）。
+
+    区分 None 与 0 很重要：价格没配时不能算出"0 元"，
+    那会让看板看起来"不花钱"，比没有数据更危险。
+    """
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        return None
 
 
 def _confirm_row(r):
@@ -455,7 +480,8 @@ class Store(object):
         "status", "plugin", "action", "question", "llm_text", "decision",
         "params", "sql_text", "sql_source", "row_count", "error_code",
         "error_detail", "repair_attempts", "llm_hops", "model",
-        "prompt_chars", "elapsed_ms", "history_hash", "answer", "created_at",
+        "prompt_chars", "prompt_tokens", "completion_tokens", "total_tokens",
+        "elapsed_ms", "history_hash", "answer", "created_at",
     )
 
     def add_turn_trace(self, trace):
@@ -501,6 +527,76 @@ class Store(object):
             r = c.execute("SELECT * FROM turn_trace WHERE turn_id=?",
                           (turn_id,)).fetchone()
         return dict(r) if r else None
+
+    def stats_overview(self, days=7, limit=50000):
+        """运营看板要的几个数，一次查完。
+
+        为什么不做成 SQL 聚合：SQLite 没有 percentile，P50/P95 得在 Python 里算；
+        而"看板"数据量是万级，拉回来算比装扩展省事得多。
+        真要上十万级，再考虑预聚合表——现在不值得。
+
+        返回里的 est_cost_cny 只有在配了 LLM_PRICE_IN/OUT 时才有值（元/百万 token），
+        没配就返回 None，绝不编一个"0 元"出来误导人。
+        """
+        since = time.time() - max(1, int(days)) * 86400
+        with self._lock, self._conn() as c:
+            rows = c.execute(
+                "SELECT sql_source, status, plugin, role, llm_hops, elapsed_ms,"
+                " prompt_tokens, completion_tokens, total_tokens, created_at"
+                " FROM turn_trace WHERE created_at>=?"
+                " ORDER BY created_at DESC LIMIT ?",
+                (since, int(limit))).fetchall()
+        data = [dict(r) for r in rows]
+        n = len(data)
+
+        def _pct(vals, p):
+            if not vals:
+                return 0
+            vals = sorted(vals)
+            idx = min(len(vals) - 1, max(0, int(round(len(vals) * p)) - 1))
+            return int(vals[idx])
+
+        def _count(key, default="?"):
+            out = {}
+            for r in data:
+                k = (r.get(key) or default) or default
+                out[k] = out.get(k, 0) + 1
+            return dict(sorted(out.items(), key=lambda kv: -kv[1]))
+
+        lat = [int(r.get("elapsed_ms") or 0) for r in data]
+        pt = sum(int(r.get("prompt_tokens") or 0) for r in data)
+        ct = sum(int(r.get("completion_tokens") or 0) for r in data)
+        tt = sum(int(r.get("total_tokens") or 0) for r in data)
+
+        price_in = _env_float("LLM_PRICE_IN")     # 元 / 百万 prompt token
+        price_out = _env_float("LLM_PRICE_OUT")   # 元 / 百万 completion token
+        cost = None
+        if price_in is not None or price_out is not None:
+            cost = round((pt / 1e6) * (price_in or 0)
+                         + (ct / 1e6) * (price_out or 0), 4)
+
+        return {
+            "days": int(days),
+            "turns": n,
+            "by_path": _count("sql_source", default="(未标注)"),
+            "by_status": _count("status"),
+            "by_plugin": _count("plugin", default="(无)"),
+            "by_role": _count("role", default="(匿名)"),
+            "llm_hops": {
+                "0": sum(1 for r in data if int(r.get("llm_hops") or 0) == 0),
+                "1": sum(1 for r in data if int(r.get("llm_hops") or 0) == 1),
+                "2+": sum(1 for r in data if int(r.get("llm_hops") or 0) >= 2),
+            },
+            "percentiles_ms": {"p50": _pct(lat, 0.50),
+                               "p95": _pct(lat, 0.95),
+                               "p99": _pct(lat, 0.99),
+                               "avg": int(sum(lat) / n) if n else 0},
+            "prompt_tokens": pt,
+            "completion_tokens": ct,
+            "total_tokens": tt,
+            "est_cost_cny": cost,
+            "price_configured": cost is not None,
+        }
 
     def prune_turn_traces(self, keep_days=90):
         """清理过期热轨迹；JSONL 冷存档由 transcript.prune_archives 管。"""
