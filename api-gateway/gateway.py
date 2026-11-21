@@ -21,6 +21,17 @@
   3. 把 agent_sid=<token> 注入Cookie后转发
 后端看到的就是一个普通登录会话，RBAC 照常生效。客户端永远不知道内部 Cookie。
 
+Cookie 请求**必须真实校验会话**（审计 P0 #1）：
+  从 Cookie 头精确取出 agent_sid 的值，调 store.get_web_session(token)
+  查 web_session 表；不存在/过期一律 401。
+  以前这里只判断 Cookie 里有没有 "agent_sid=" 子串，伪造任意值即被当成已登录；
+  而 stock-flow 后端自身没有鉴权，等于网关替它开了一道后门。
+
+stock 后端只接受 X-API-Key
+-------------------------
+stock-flow 的事件入库/重放会直接改库存，后端自身不认 Cookie。
+所以 /api/v1/stock/* 走 auth_mode="apikey"：Cookie 会话不适用，只认 X-API-Key。
+
 安全边界（务必读 README）
 ------------------------
 - API Key 是明文配置，演示级。生产必须放环境变量/密钥管理，并走 HTTPS。
@@ -89,6 +100,22 @@ PUBLIC_PATHS = {"/api/login", "/api/users", "/api/logout", "/api/health"}
 API_KEYS = CFG.get("api_keys", {})           # {"key": "user_id"}
 BACKENDS = CFG.get("backends", {})           # {"platform": "127.0.0.1:8800", ...}
 CORS_ORIGINS = CFG.get("cors_origins", ["*"])
+
+# 平台会话 Cookie 名（与 platform_app/auth.py 的 COOKIE_NAME 保持一致）
+COOKIE_NAME = "agent_sid"
+
+
+def cookie_token(cookie_header):
+    """从 Cookie 头里精确取出 agent_sid 的值；没有返回 None。
+
+    注意：不能用子串判断（`"agent_sid=" in cookie`）——那样任造一个
+    `agent_sid=FORGED` 就会被当成已登录（审计 P0 #1）。
+    """
+    for part in (cookie_header or "").split(";"):
+        name, sep, value = part.strip().partition("=")
+        if sep and name.strip() == COOKIE_NAME:
+            return value.strip().strip('"')
+    return None
 
 # 网关自己的 Store 实例：仅用于给 API Key 建会话，与后端共享同一个 SQLite 文件。
 _store = None
@@ -168,8 +195,16 @@ class Handler(BaseHTTPRequestHandler):
         return self.rfile.read(n) if n else b""
 
     # ---------- 鉴权 ----------
-    def _resolve_auth(self):
-        """返回 (status, user_id, inject_cookie)。status: ok/anonymous/bad_key。"""
+    def _resolve_auth(self, allow_cookie=True):
+        """返回 (status, user_id, inject_cookie)。
+
+        status: ok / anonymous / bad_key / bad_cookie / cookie_not_allowed / error。
+
+        Cookie 会话必须**真实校验**（审计 P0 #1）：从 Cookie 头精确解析
+        agent_sid 的 token，再查平台 web_session 表；不存在/过期一律 bad_cookie。
+        以前只判断 `"agent_sid=" in cookie` 子串，任何人伪造
+        `Cookie: agent_sid=FORGED` 都会被当成已登录。
+        """
         key = self.headers.get("X-API-Key") or ""
         if key:
             uid = API_KEYS.get(key)
@@ -181,15 +216,26 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 sys.stderr.write("[gw] create session failed: %s\n" % e)
                 return "error", None, None
-        # 没有 API Key：看是否带了会话 Cookie，交给后端判断
-        cookie = self.headers.get("Cookie") or ""
-        if "agent_sid=" in cookie:
-            return "ok", None, None
-        return "anonymous", None, None
+
+        token = cookie_token(self.headers.get("Cookie"))
+        if not token:
+            return "anonymous", None, None
+        if not allow_cookie:
+            # stock-flow 后端自身没有鉴权，只能由网关用 API Key 放行；
+            # Cookie 会话不适用于 /api/v1/stock/*。
+            return "cookie_not_allowed", None, None
+        try:
+            user = get_store().get_web_session(token)
+        except Exception as e:
+            sys.stderr.write("[gw] verify session failed: %s\n" % e)
+            return "error", None, None
+        if not user:
+            return "bad_cookie", None, None
+        return "ok", user.get("id"), None
 
     # ---------- 转发 ----------
     def _proxy(self, backend, upstream_path, trace_id, inject_cookie=None,
-               require_auth=True):
+               require_auth=True, allow_cookie=True):
         """把请求转发到后端，并把后端响应包成统一信封。"""
         addr = BACKENDS.get(backend)
         if not addr:
@@ -207,10 +253,17 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self._send(400, new_envelope(40001, trace_id=trace_id))
 
-        auth_status, uid, cookie = self._resolve_auth()
+        auth_status, uid, cookie = self._resolve_auth(allow_cookie=allow_cookie)
         if auth_status == "bad_key":
             return self._send(401, new_envelope(40101, trace_id=trace_id,
                                                 message="invalid api key"))
+        if auth_status == "bad_cookie":
+            return self._send(401, new_envelope(40101, trace_id=trace_id,
+                                                message="invalid or expired session cookie"))
+        if auth_status == "cookie_not_allowed":
+            return self._send(401, new_envelope(
+                40101, trace_id=trace_id,
+                message="stock api requires X-API-Key (cookie session not accepted)"))
         if auth_status == "error":
             return self._send(500, new_envelope(50001, trace_id=trace_id,
                                                 message="session create failed"))
@@ -306,9 +359,11 @@ class Handler(BaseHTTPRequestHandler):
                                require_auth=not public)
 
         # 商品流转：/api/v1/stock/xxx -> 后端 /xxx（该后端无鉴权，网关强制 API Key）
+        # allow_cookie=False：Cookie 会话一律 401，只认 X-API-Key（审计 P0 #1）。
         if path.startswith("/api/v1/stock/"):
             upstream = "/" + path[len("/api/v1/stock/"):] + suffix
-            return self._proxy("stock", upstream, trace_id, require_auth=True)
+            return self._proxy("stock", upstream, trace_id, require_auth=True,
+                               allow_cookie=False)
 
         return self._send(404, new_envelope(40401, trace_id=trace_id,
                                             message="no such endpoint: " + path))
@@ -390,7 +445,7 @@ def main():
     print("  接口契约     GET  /api/v1/openapi.json")
     print("  平台服务     /api/v1/platform/*  -> %s" % BACKENDS.get("platform"))
     print("  商品流转     /api/v1/stock/*     -> %s" % BACKENDS.get("stock"))
-    print("  Web 鉴权     Cookie agent_sid（透传）")
+    print("  Web 鉴权     Cookie agent_sid（校验平台会话）")
     print("  桌面鉴权     X-API-Key（%d 个已配置）" % len(API_KEYS))
     print("  并发上限     %d" % MAX_WORKERS)
     print("=" * 60)

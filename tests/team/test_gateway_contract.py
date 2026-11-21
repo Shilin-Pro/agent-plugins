@@ -8,6 +8,7 @@
 """
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -45,6 +46,8 @@ class _FakeBackend(BaseHTTPRequestHandler):
             return self._json(200, {"users": [{"id": "u_boss", "name": "张总"}]})
         if p == "/api/role":
             return self._json(200, {"user": {"id": "u_boss", "role": "boss"}})
+        if p == "/stock":
+            return self._json(200, {"ok": True, "items": []})
         return self._json(404, {"ok": False, "error": "not found"})
 
     def do_POST(self):
@@ -79,6 +82,13 @@ class GatewayContractTest(unittest.TestCase):
             sys.path.insert(0, GW_DIR)
         import gateway
         cls.gw = gateway
+        # Cookie 会话校验会读平台 web_session 表：换成临时 SQLite，
+        # 既验证真实查询逻辑，又不碰 data/platform/platform.db。
+        cls._db_dir = tempfile.mkdtemp(prefix="team_gw_db_")
+        cls._old_db_path = gateway.DB_PATH
+        gateway.DB_PATH = os.path.join(cls._db_dir, "platform.db")
+        gateway._store = None
+        cls.store = gateway.get_store()
         cls.srv = gateway.BoundedServer(("127.0.0.1", 0), gateway.Handler)
         cls._serve = serve(cls.srv)
         cls.base = cls._serve.__enter__()
@@ -88,6 +98,13 @@ class GatewayContractTest(unittest.TestCase):
         cls._serve.__exit__(None, None, None)
         cls.fake.shutdown()
         cls.fake.server_close()
+        try:
+            cls.store.close()
+        except Exception:  # noqa: BLE001  清理失败不影响测试结论
+            pass
+        cls.gw._store = None
+        cls.gw.DB_PATH = cls._old_db_path
+        shutil.rmtree(cls._db_dir, ignore_errors=True)
         os.environ.pop("GW_CONFIG", None)
         try:
             os.remove(cls.cfg_path)
@@ -110,6 +127,49 @@ class GatewayContractTest(unittest.TestCase):
         st, _, body = http("GET", self.base + "/api/v1/platform/api/role")
         self.assertEqual(st, 401, body)
         self.assertEqual(body.get("code"), 40101)
+
+    # ---------- 审计 P0 #1：Cookie 必须真实校验，stock 只认 API Key ----------
+
+    def test_forged_cookie_does_not_grant_platform_access(self):
+        # 修复前只判断 "agent_sid=" 子串，伪造值直接 200。
+        st, _, body = http("GET", self.base + "/api/v1/platform/api/role",
+                           headers={"Cookie": "agent_sid=THIS_IS_FORGED"})
+        self.assertEqual(st, 401, body)
+        self.assertEqual(body.get("code"), 40101, body)
+
+    def test_valid_cookie_session_grants_platform_access(self):
+        token = self.store.create_web_session("u_boss")
+        st, _, body = http("GET", self.base + "/api/v1/platform/api/role",
+                           headers={"Cookie": "agent_sid=" + token})
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body.get("code"), 0, body)
+
+    def test_stock_rejects_forged_cookie(self):
+        # stock-flow 后端自身无鉴权：网关这里必须 401，不能放行伪造 Cookie。
+        st, _, body = http("GET", self.base + "/api/v1/stock/stock",
+                           headers={"Cookie": "agent_sid=FORGED"})
+        self.assertEqual(st, 401, body)
+        self.assertEqual(body.get("code"), 40101, body)
+
+    def test_stock_rejects_valid_cookie_session(self):
+        # 即使是真实有效的平台会话，也不能走 stock（只认 X-API-Key）。
+        token = self.store.create_web_session("u_boss")
+        st, _, body = http("GET", self.base + "/api/v1/stock/stock",
+                           headers={"Cookie": "agent_sid=" + token})
+        self.assertEqual(st, 401, body)
+        self.assertEqual(body.get("code"), 40101, body)
+
+    def test_stock_accepts_valid_api_key(self):
+        st, _, body = http("GET", self.base + "/api/v1/stock/stock",
+                           headers={"X-API-Key": "test_key_boss"})
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body.get("code"), 0, body)
+
+    def test_stock_rejects_invalid_api_key(self):
+        st, _, body = http("GET", self.base + "/api/v1/stock/stock",
+                           headers={"X-API-Key": "wrong_key"})
+        self.assertEqual(st, 401, body)
+        self.assertEqual(body.get("code"), 40101, body)
 
     def test_cors_echoes_origin_for_credentialed_requests(self):
         origin = "http://127.0.0.1:5173"
