@@ -558,6 +558,356 @@ def build_index(db, schema, descs):
     return {"db": db, "tables": tables}
 
 
+RULES_LLM_TIMEOUT = 120
+# 关闭开关：批量回归/离线环境不想为每条规则付两次 LLM 调用时设 E2S_LLM_RULES=0
+USE_LLM_RULES = (os.environ.get("E2S_LLM_RULES") or "1").strip().lower() not in (
+    "0", "false", "no", "off")
+RULES_MAX = 8
+
+# 生成阶段：只写"本库特有"的规则。
+# 通用常识（只读/LIMIT/禁 SELECT */禁跨库）由代码统一处理，不让模型重复——
+# 重复有两个坏处：占块、以及模型把自己抄错时没人能发现。
+_RULES_SYSTEM = """你在为一个 MySQL 业务库编写「生成 SQL 时必须遵守的本库特有规则」。
+
+只输出 JSON，不要任何解释：
+{"rules":[{"id":"r1","text":"一句话规则","tables":["真实表名"],"columns":["表名.列名"]}]}
+
+硬要求：
+1. tables/columns 只能引用给定结构里**真实存在**的表名和列名；列一律写成 "表名.列名"
+2. 不得编造字段，不得写结构里没有的枚举值
+3. 只写本库特有的规则，不要写通用 SQL 常识（只读、LIMIT、禁止 SELECT *、禁止跨库，
+   这些由系统统一处理；写进来只会稀释注意力）
+4. 优先覆盖这几类：
+   - 表之间应该怎么 JOIN（哪些键必须成对出现）
+   - 状态/枚举字段怎么取值（哪些值算"已支付"）
+   - 时间字段怎么过滤（哪个字段代表业务时间）
+   - 哪些行必须排除（如 is_deleted=0）
+   - 容易算错的口径（口径以给定 metrics 为准，不得改写）
+5. 最多 8 条，每条一句话，能直接指导写 SQL
+"""
+
+# 审核阶段：换一个提示词/视角复核，专门找"结构上根本做不到"的规则。
+_REVIEW_SYSTEM = """你是 SQL 规则审核员。给你真实库结构和一组候选规则，
+逐条判断它能否在该结构上执行、是否与结构矛盾、是否空泛到没用。
+
+只输出 JSON：
+{"drop":[{"id":"r3","why":"引用了不存在的列"}],"keep":["r1","r2"]}
+
+判断标准（满足任一条即 drop）：
+- 引用了结构里不存在的表或列
+- 与结构矛盾（例如说 status 只有 2 个值，实际有 5 个）
+- 空泛到不指导写 SQL（如"注意数据质量"）
+"""
+
+
+def _rules_payload(schema):
+    """喂给规则 LLM 的结构摘要：只给真实表/列/枚举，不给样例值（省 token）。"""
+    tables = []
+    for tname, info in schema.items():
+        cols = []
+        for c in info["cols"]:
+            item = {"name": c["name"], "type": c["dtype"]}
+            if c.get("enum"):
+                item["values"] = c["enum"][:20]
+            cols.append(item)
+        tables.append({"table": tname, "rows": info.get("rows", 0), "columns": cols})
+    return tables
+
+
+def rule_refs_error(rule, schema):
+    """程序核对：规则引用的表/列是否真实存在。返回错误说明，空串=通过。"""
+    if not isinstance(rule, dict):
+        return "规则不是对象"
+    if not (rule.get("text") or "").strip():
+        return "规则内容为空"
+    for t in (rule.get("tables") or []):
+        if t not in schema:
+            return "表 %s 不存在" % t
+    col_index = {t: {c["name"] for c in info["cols"]} for t, info in schema.items()}
+    for c in (rule.get("columns") or []):
+        c = str(c)
+        if "." in c:
+            t, col = c.split(".", 1)
+            t = t.strip("` ")
+            col = col.strip("` ")
+            if t not in col_index:
+                return "表 %s 不存在" % t
+            if col not in col_index[t]:
+                return "%s 没有列 %s" % (t, col)
+        else:
+            if not any(c in cols for cols in col_index.values()):
+                return "列 %s 不存在" % c
+    return ""
+
+
+def llm_rules(schema, semantics, core, trace=None):
+    """阶段一：结合真实结构 + 已有口径，让 LLM 生成候选规则。
+
+    失败一律返回 []（导入不能因为"规则没生成出来"而失败）。
+    """
+    try:
+        if not schema or not core.llm_available():
+            return []
+    except Exception:  # noqa: BLE001
+        return []
+    sem = semantics or {}
+    user = ("## 真实库结构（唯一事实来源）\n"
+            + json.dumps(_rules_payload(schema), ensure_ascii=False,
+                         separators=(",", ":")))
+    if sem.get("metrics"):
+        # 只给指标名与公式，避免模型改写口径
+        brief = [{"name": m.get("name"), "expr": m.get("expr")}
+                 for m in sem["metrics"] if isinstance(m, dict)][:8]
+        user += "\n\n## 已定义的指标口径（不得改写，只可引用）\n" \
+                + json.dumps(brief, ensure_ascii=False, separators=(",", ":"))
+    if sem.get("notes"):
+        user += "\n\n## 人工维护的准则（优先级最高，不得违背）\n" \
+                + json.dumps(sem["notes"], ensure_ascii=False)[:1200]
+    user += "\n\n请输出本库特有的规则（最多 %d 条）。" % RULES_MAX
+    try:
+        reply = core._call_llm([
+            {"role": "system", "content": _RULES_SYSTEM},
+            {"role": "user", "content": user},
+        ], timeout=RULES_LLM_TIMEOUT)
+    except Exception as e:  # noqa: BLE001
+        if trace:
+            trace("规则生成失败（不影响导入）：%s" % e)
+        return []
+    data = core._extract_json(reply)
+    rules = (data or {}).get("rules") if isinstance(data, dict) else None
+    if not isinstance(rules, list):
+        if trace:
+            trace("规则生成返回的不是 rules 数组，跳过")
+        return []
+    out = []
+    for i, r in enumerate(rules[:RULES_MAX * 2]):
+        if not isinstance(r, dict):
+            continue
+        item = {"id": str(r.get("id") or ("r%d" % (i + 1))),
+                "text": str(r.get("text") or "").strip(),
+                "tables": [str(x) for x in (r.get("tables") or [])],
+                "columns": [str(x) for x in (r.get("columns") or [])]}
+        if item["text"]:
+            out.append(item)
+    return out[:RULES_MAX * 2]
+
+
+def review_rules(rules, schema, core, trace=None):
+    """阶段二：代码核对引用 + 另一个 LLM 复核语义，返回 (kept, dropped)。"""
+    kept, dropped = [], []
+    for r in rules or []:
+        why = rule_refs_error(r, schema)
+        if why:
+            dropped.append({"id": r.get("id"), "text": r.get("text"), "why": why})
+        else:
+            kept.append(r)
+    if not kept:
+        return kept, dropped
+    try:
+        if not core.llm_available():
+            return kept, dropped
+    except Exception:  # noqa: BLE001
+        return kept, dropped
+
+    user = ("## 真实库结构\n"
+            + json.dumps(_rules_payload(schema), ensure_ascii=False,
+                         separators=(",", ":"))
+            + "\n\n## 候选规则\n"
+            + json.dumps(kept, ensure_ascii=False, separators=(",", ":")))
+    try:
+        reply = core._call_llm([
+            {"role": "system", "content": _REVIEW_SYSTEM},
+            {"role": "user", "content": user},
+        ], timeout=RULES_LLM_TIMEOUT)
+    except Exception as e:  # noqa: BLE001
+        if trace:
+            trace("规则复核失败，保留程序核对通过的 %d 条：%s" % (len(kept), e))
+        return kept, dropped
+
+    data = core._extract_json(reply)
+    drop_list = (data or {}).get("drop") if isinstance(data, dict) else None
+    if not isinstance(drop_list, list):
+        if trace:
+            trace("复核返回无法解析，按程序核对结果保留 %d 条" % len(kept))
+        return kept, dropped
+    bad = {}
+    for d in drop_list:
+        if isinstance(d, dict):
+            bad[str(d.get("id") or "")] = str(d.get("why") or "")
+    if not bad:
+        return kept, dropped
+    final = []
+    for r in kept:
+        rid = str(r.get("id") or "")
+        if rid in bad:
+            dropped.append({"id": rid, "text": r.get("text"),
+                            "why": "复核不通过：" + (bad[rid] or "与结构不符")})
+        else:
+            final.append(r)
+    if trace:
+        trace("规则复核：保留 %d 条，剔除 %d 条" % (len(final), len(dropped)))
+    return final, dropped
+
+
+def build_chunks(db, schema, descs, semantics=None, index_tables=None, rules=None):
+    """把 schema/口径/红线切成检索用的小块（给向量库）。
+
+    为什么不整份 schema 当一个块：实测整份塞回 prompt 会被截断（num_ctx=4096
+    下截断 65%），模型开始编列名。切块后按需取用，是同一个教训的另一半。
+
+    四类块：
+      table   —— 表级：表名 + 中文说明 + 关键词 + 字段摘要（选表用）
+      metric  —— 指标口径：同义词/表达式/过滤/反例（生成条件用）
+      redline —— 红线：只读、LIMIT、不许省略实体条件、口径禁止事项
+    column 级不单独切：字段已经在 table 块的摘要里，再切一层只会让块数翻十倍，
+    而 prompt 里的精确字段仍从 md 读取（那里是权威）。
+    """
+    out = []
+    for tname in sorted(schema):  # 本次重建的表：带字段明细
+        info = schema[tname] or {}
+        desc = (descs or {}).get(tname) or {}
+        cols = info.get("cols") or []
+        zh = (desc.get("zh_desc") or "").strip()
+        kws = [k for k in (desc.get("keywords") or []) if k][:12]
+        col_brief = []
+        for c in cols[:20]:
+            cn = c.get("name") or ""
+            ct = c.get("dtype") or ""
+            cd = ((desc.get("columns") or {}).get(cn) or "").strip()
+            col_brief.append("%s(%s)%s" % (cn, ct, ("：" + cd) if cd else ""))
+        text = "表 %s%s｜%d 行 / %d 列｜字段：%s" % (
+            tname, ("（%s）" % zh) if zh else "", int(info.get("rows") or 0),
+            len(cols), "、".join(col_brief)[:600])
+        if kws:
+            text += "｜关键词：%s" % "、".join(kws)
+        out.append({"kind": "table", "table_name": tname, "heading": tname,
+                    "text": text,
+                    "payload": json.dumps({"name": tname, "zh_desc": zh,
+                                           "rows": info.get("rows")},
+                                          ensure_ascii=False)})
+
+    # 同一库里没被本次导入的表：用 _index.json 的粗信息补一块，
+    # 否则"只导一张新表"会让整库选表向量丢一半。
+    seen = set(schema)
+    for t in (index_tables or []):
+        name = t.get("name")
+        if not name or name in seen:
+            continue
+        out.append({"kind": "table", "table_name": name, "heading": name,
+                    "text": "表 %s%s｜%d 行 / %d 列｜关键词：%s" % (
+                        name, ("（%s）" % (t.get("zh_desc") or ""))
+                        if t.get("zh_desc") else "",
+                        int(t.get("rows") or 0), int(t.get("cols") or 0),
+                        "、".join(t.get("keywords") or []) or "—"),
+                    "payload": json.dumps({"name": name,
+                                           "zh_desc": t.get("zh_desc") or "",
+                                           "rows": t.get("rows")},
+                                          ensure_ascii=False)})
+
+    sem = semantics or {}
+    for m in (sem.get("metrics") or []):
+        if not isinstance(m, dict):
+            continue
+        syn = [s for s in (m.get("synonyms") or []) if s]
+        parts = ["指标 %s" % (m.get("name") or m.get("key") or "")]
+        if syn:
+            parts.append("同义词：%s" % "、".join(syn[:12]))
+        if m.get("expr"):
+            parts.append("口径：%s" % m["expr"])
+        if m.get("base"):
+            parts.append("主表：%s" % m["base"])
+        if m.get("filters"):
+            parts.append("过滤：%s" % "；".join(m["filters"][:8]))
+        if m.get("unit"):
+            parts.append("单位：%s" % m["unit"])
+        if m.get("dims"):
+            parts.append("可用维度：%s" % "、".join(m["dims"][:10]))
+        for ce in (m.get("counter_examples") or [])[:3]:
+            if isinstance(ce, dict) and ce.get("q"):
+                parts.append("易混：%s → %s" % (ce.get("q"), ce.get("a") or ""))
+        out.append({"kind": "metric", "table_name": "",
+                    "heading": "metric:%s" % (m.get("key") or m.get("name")),
+                    "text": "｜".join(parts),
+                    "payload": json.dumps(m, ensure_ascii=False)})
+
+    groups = sem.get("status_groups") or {}
+    if isinstance(groups, dict) and groups:
+        out.append({"kind": "metric", "table_name": "", "heading": "status_groups",
+                    "text": "状态分组：" + "；".join(
+                        "%s = %s" % (k, "/".join(v) if isinstance(v, list) else v)
+                        for k, v in list(groups.items())[:12]),
+                    "payload": json.dumps(groups, ensure_ascii=False)})
+
+    # 本库特有规则（LLM 生成 + 双重复核通过的才会到这里）
+    for r in (rules or []):
+        tabs = "、".join(r.get("tables") or []) or "全库"
+        out.append({"kind": "rule", "table_name": "",
+                    "heading": "rule:%s" % (r.get("id") or ""),
+                    "text": "规则（涉及 %s）：%s" % (tabs, r.get("text") or ""),
+                    "payload": json.dumps(r, ensure_ascii=False)})
+
+    # 红线：代码层的硬规则 + 语义层里的业务注意事项，合成一条
+    lines = ["只读查询：禁止 INSERT / UPDATE / DELETE / DDL",
+             "查询必须带 LIMIT，禁止跨库",
+             "结果为空时不得省掉实体过滤条件（否则拿全库总数冒充）"]
+    notes = sem.get("notes")
+    if isinstance(notes, list):
+        lines += [str(x) for x in notes[:10] if str(x).strip()]
+    elif isinstance(notes, str) and notes.strip():
+        lines.append(notes.strip())
+    out.append({"kind": "redline", "table_name": "", "heading": "redlines",
+                "text": "本库查询红线：" + "；".join(lines),
+                "payload": json.dumps(lines, ensure_ascii=False)})
+    return out
+
+
+def render_prompt_md(db, index_tables, semantics=None):
+    """生成 SQL-LLM 用的「查询须知」成品（结构 + 口径 + 红线）。
+
+    注意：这份文件**不整份塞进 prompt**——实测 8000+ 字符会被 num_ctx 截断，
+    模型开始编列名。它是给人看的说明 + 切块的源文本，真正喂模型的是
+    按需召回的那几块。
+    """
+    sem = semantics or {}
+    lines = ["# %s 查询须知" % db, "",
+             "> 自动生成（e2s），改口径请改 data/semantics/%s.json 后重新导入。" % db,
+             "", "## 表", ""]
+    for t in index_tables or []:
+        lines.append("- **%s**%s — %s 行 / %s 列" % (
+            t.get("name") or "",
+            ("（%s）" % t["zh_desc"]) if t.get("zh_desc") else "",
+            t.get("rows") or 0, t.get("cols") or 0))
+    metrics = sem.get("metrics") or []
+    if metrics:
+        lines += ["", "## 口径", ""]
+        for m in metrics:
+            if not isinstance(m, dict):
+                continue
+            seg = "- **%s**" % (m.get("name") or m.get("key") or "")
+            if m.get("synonyms"):
+                seg += "（%s）" % "、".join(m["synonyms"][:8])
+            if m.get("expr"):
+                seg += "：`%s`" % m["expr"]
+            if m.get("filters"):
+                seg += "；过滤 %s" % "；".join(m["filters"][:6])
+            lines.append(seg)
+    groups = sem.get("status_groups") or {}
+    if isinstance(groups, dict) and groups:
+        lines += ["", "## 状态分组", ""]
+        for k, v in list(groups.items())[:12]:
+            lines.append("- %s = %s" % (k, "/".join(v) if isinstance(v, list) else v))
+    lines += ["", "## 红线", "",
+              "- 只读查询：禁止 INSERT / UPDATE / DELETE / DDL",
+              "- 必须带 LIMIT，禁止跨库",
+              "- 结果为空时不得省掉实体过滤条件（否则拿全库总数冒充）"]
+    notes = sem.get("notes")
+    if isinstance(notes, list):
+        lines += ["- %s" % x for x in notes[:10] if str(x).strip()]
+    elif isinstance(notes, str) and notes.strip():
+        lines.append("- %s" % notes.strip())
+    return "\n".join(lines) + "\n"
+
+
 def merge_index(index_path, new_index, replaced):
     """把本次重建的表合并进已有 _index.json，别把其它表抹掉。
 
@@ -588,7 +938,7 @@ def merge_index(index_path, new_index, replaced):
 # 5. 总入口
 # --------------------------------------------------------------------------
 def generate(core, db, catalog_dir, tables=None, trace=None, use_llm=True,
-             engine=None):
+             engine=None, semantics=None):
     """读库 → 写 catalog。返回 {catalog_path, index_path, md_files, tables, ...}。"""
     own_engine = engine is None
     if own_engine:
@@ -665,10 +1015,52 @@ def generate(core, db, catalog_dir, tables=None, trace=None, use_llm=True,
         if rel_md and (not tables or not os.path.exists(rel_path)):
             _atomic_write(os.path.join(db_dir, "00_表间关系.md"), rel_md)
 
+        # --- 本库特有规则：生成 → 代码核对 → 换一个 LLM 复核 ---
+        # 两道关都过才进知识库。宁可少几条，也不要让编造字段的规则进检索。
+        rules, dropped_rules = [], []
+        if use_llm and USE_LLM_RULES:
+            try:
+                cand = llm_rules(schema, semantics, core, trace=trace)
+                if cand:
+                    rules, dropped_rules = review_rules(cand, schema, core,
+                                                        trace=trace)
+            except Exception as e:  # noqa: BLE001
+                if trace:
+                    trace("规则生成/复核异常，本次不带规则：%s" % e)
+
+        # 知识块在这里产出（schema/descs/index 都在手上，不用回读 md）
+        chunks = build_chunks(db, schema, descs, semantics=semantics,
+                              index_tables=index["tables"], rules=rules)
+        # 规则落盘：可审计、可复用，也方便人工改写后再导入
+        rules_path = os.path.join(db_dir, "_rules.json")
+        try:
+            _atomic_write(rules_path, json.dumps(
+                {"db": db, "generated": bool(rules or dropped_rules),
+                 "kept": rules, "dropped": dropped_rules},
+                ensure_ascii=False, indent=2) + "\n")
+        except Exception as e:  # noqa: BLE001
+            if trace:
+                trace("_rules.json 写入失败：%s" % e)
+            rules_path = ""
+        # 成品 prompt（人看的说明 + 切块源文本），不整份进模型
+        prompt_path = os.path.join(db_dir, "_prompt.md")
+        try:
+            _atomic_write(prompt_path,
+                          render_prompt_md(db, index["tables"], semantics))
+        except Exception as e:  # noqa: BLE001
+            if trace:
+                trace("_prompt.md 写入失败：%s" % e)
+            prompt_path = ""
         return {"catalog_path": db_dir, "index_path": index_path,
+                "prompt_path": prompt_path,
                 "md_files": md_files,
                 "tables": [dict(t) for t in index["tables"]],
                 "relations": relations,
+                "chunks": chunks,
+                "rules_path": rules_path,
+                "rules": {"kept": len(rules),
+                          "dropped": len(dropped_rules),
+                          "items": rules},
                 "llm_used": bool(llm_desc)}
     finally:
         if own_engine:

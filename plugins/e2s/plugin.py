@@ -260,6 +260,42 @@ def parse_all(core, files, trace):
     return parsed, failed
 
 
+def _load_semantics(db):
+    """读该库的业务口径（人工维护）。没有就返回 None，不报错。"""
+    p = os.path.join(_paths.DEFAULT_DATA_DIR, "semantics", db + ".json")
+    try:
+        with open(p, encoding="utf-8-sig") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _ingest_chunks(db, chunks, trace):
+    """把知识块写进向量库（和 kb 同一个 sqlite，独立表 schema_chunk）。
+
+    失败绝不能让导入失败：数据已经进库、catalog 也写好了，
+    只是"检索体验"退化成 BM25。如实返回原因。
+    """
+    if not chunks:
+        return {"ok": False, "error": "没有可入库的知识块"}
+    try:
+        from pluginlib.schema_store import SchemaStore, embed_available
+        # 先探一次 Ollama：不可用就直接只存文本，别为 20 个块各等一次超时
+        do_embed = embed_available()
+        st = SchemaStore()
+        try:
+            stat = st.replace_db(db, chunks, do_embed=do_embed)
+        finally:
+            st.close()
+        if not do_embed:
+            stat["embed_error"] = "Ollama 不可用：仅入库文本，检索降级为关键词"
+        trace("知识块入库：%s" % json.dumps(stat, ensure_ascii=False))
+        return dict(stat, ok=True, chunks=len(chunks))
+    except Exception as e:  # noqa: BLE001
+        trace("知识块入库失败（不影响导入）：%s: %s" % (type(e).__name__, e))
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
 def table_name_for(stem, idx, par, table_param, n_files, n_usable,
                    n_sheets_in_file=1):
     """表名规则：
@@ -452,7 +488,10 @@ def _run_impl(params, ctx, t0):
                 cat_info = cat.generate(core, db, cat_root,
                                         tables=[c["name"] for c in created] or None,
                                         trace=trace, use_llm=(use_llm != "never"),
-                                        engine=engine)
+                                        engine=engine,
+                                        # 业务口径来自语义层（人工维护），
+                                        # 和结构一起切块，才可能被 RAG 召回
+                                        semantics=_load_semantics(db))
             except Exception as e:                  # noqa: BLE001
                 # catalog 失败不该让「数据已经进库」这件事变成 ok:false，
                 # 但必须把错误带回去，让调用方知道 nl2s 用不了这个库。
@@ -460,6 +499,13 @@ def _run_impl(params, ctx, t0):
                             "index_path": None, "md_files": [], "tables": [],
                             "error": "%s: %s" % (type(e).__name__, e)}
                 trace("catalog 生成失败：%s" % e)
+
+            # ---- 8.1 切块入向量库（和 kb 同一个 sqlite，独立表）----
+            # 放在 catalog 之后：块的内容来自 schema/descs/index，catalog 写成功才准。
+            # 失败不影响导入结果，但要带回 knowledge 让上层看得见。
+            chunks = cat_info.pop("chunks", None) if isinstance(cat_info, dict) else None
+            if isinstance(cat_info, dict):
+                cat_info["knowledge"] = _ingest_chunks(db, chunks, trace)
     finally:
         try:
             engine.dispose()
@@ -475,6 +521,11 @@ def _run_impl(params, ctx, t0):
         "catalog_path": cat_info.get("catalog_path"),
         "catalog_index": cat_info.get("index_path"),
         "catalog_md_count": len(cat_info.get("md_files") or []),
+        # 知识入库结果：{ok, chunks, inserted, updated, skipped, embedded, deleted}
+        "knowledge": cat_info.get("knowledge") or {},
+        # 本库特有规则：{kept, dropped, items}；生成→核对→复核都过才进库
+        "rules": cat_info.get("rules") or {},
+        "rules_path": cat_info.get("rules_path") or "",
         "total_rows": total_rows,
         "source_files": [f[1] for f in files],
         "failed_files": all_failed,

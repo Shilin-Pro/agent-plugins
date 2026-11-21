@@ -1,0 +1,358 @@
+# -*- coding: utf-8 -*-
+"""schema 知识块存储：切块 + 向量 + 检索。
+
+为什么和 kb 共用一个 sqlite、但另开表
+------------------------------------
+用户 2026-11-21 定的方案：同库不同表。复用 bge-m3 和同一个 `data/kb/kb.sqlite`，
+但**不复用 kb_chunk**——kb_chunk 是文档模型（doc_id/父子块/标题），
+把表结构塞进去会污染文档问答的召回和统计口径（"知识库有多少块"会突然翻倍）。
+所以：同文件、新表 `schema_chunk`。
+
+为什么放在 pluginlib 而不是某个插件里
+-----------------------------------
+写的是 e2s（导入后建知识），读的是 nl2s（选表/生成）。
+放任一插件里都会让另一个反向依赖；pluginlib 是两者都依赖的公共层。
+
+向量化为什么自己实现一份
+-----------------------
+`plugins/kb/kbcore/embedder.py` 已经有一份，但那是 kb 的私有实现
+（依赖 kb 的 _paths）。plugin 之间互相 import 会把边界搅乱，
+这里保留一份薄封装（同样的环境变量名，行为一致），代价是 30 行重复。
+"""
+import array
+import hashlib
+import json
+import math
+import os
+import sqlite3
+import threading
+import time
+import urllib.error
+import urllib.request
+
+AGENT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS schema_chunk (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  db_name TEXT NOT NULL,
+  kind TEXT NOT NULL,              -- table / column / metric / redline
+  table_name TEXT NOT NULL DEFAULT '',
+  heading TEXT NOT NULL DEFAULT '',
+  text TEXT NOT NULL,
+  payload TEXT NOT NULL DEFAULT '',
+  content_sha TEXT NOT NULL,
+  embedding BLOB,
+  created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_schema_db ON schema_chunk(db_name, kind);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_schema_chunk
+  ON schema_chunk(db_name, kind, table_name, heading);
+"""
+
+
+def _env(name, default=""):
+    """环境变量优先，其次 agent-plugins/.env。"""
+    v = os.environ.get(name)
+    if v:
+        return v.strip()
+    p = os.path.join(AGENT_ROOT, ".env")
+    try:
+        with open(p, encoding="utf-8-sig", errors="replace") as f:
+            for raw in f:
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, val = line.split("=", 1)
+                if k.strip() == name:
+                    return val.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return default
+
+
+def db_path():
+    """和 kb 用同一个库文件；SCHEMA_DB_PATH 可单独覆盖（测试用）。"""
+    return (_env("SCHEMA_DB_PATH") or _env("KB_DB_PATH")
+            or os.path.join(AGENT_ROOT, "data", "kb", "kb.sqlite"))
+
+
+# ---------------------------------------------------------------- 向量化
+def embed_model():
+    return _env("KB_EMBED_MODEL", "bge-m3")
+
+
+def embed_base():
+    return (_env("KB_OLLAMA_BASE", "http://127.0.0.1:11434")).rstrip("/")
+
+
+def embed_timeout():
+    try:
+        return max(5, int(_env("KB_EMBED_TIMEOUT", "60")))
+    except ValueError:
+        return 60
+
+
+def embed_available():
+    try:
+        with urllib.request.urlopen(embed_base() + "/api/tags", timeout=3) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+        names = {m.get("name", "").split(":")[0] for m in data.get("models") or []}
+        return embed_model() in names
+    except Exception:  # noqa: BLE001  探测只回答可达性
+        return False
+
+
+def embed_texts(texts):
+    """向量化；失败抛异常，由调用方决定是否降级为"只存文本不存向量"。"""
+    out = []
+    for t in texts:
+        req = urllib.request.Request(
+            embed_base() + "/api/embeddings",
+            data=json.dumps({"model": embed_model(), "prompt": t},
+                            ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=embed_timeout()) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+        vec = data.get("embedding")
+        if not vec:
+            raise RuntimeError("Ollama 没返回向量（检查模型 %s）" % embed_model())
+        out.append([float(x) for x in vec])
+    return out
+
+
+def _to_blob(vec):
+    return array.array("f", vec).tobytes()
+
+
+def _from_blob(blob):
+    a = array.array("f")
+    a.frombytes(blob)
+    return a
+
+
+def cosine(a, b):
+    """余弦相似度。纯 Python：schema 块通常几百条，够用且不引入 numpy 依赖。"""
+    if not a or not b:
+        return 0.0
+    n = min(len(a), len(b))
+    dot = 0.0
+    na = 0.0
+    nb = 0.0
+    for i in range(n):
+        x = a[i]
+        y = b[i]
+        dot += x * y
+        na += x * x
+        nb += y * y
+    if na <= 0 or nb <= 0:
+        return 0.0
+    return dot / math.sqrt(na * nb)
+
+
+def chunk_sha(text, payload=""):
+    h = hashlib.sha256()
+    h.update((text or "").encode("utf-8"))
+    h.update(b"\x00")
+    h.update((payload or "").encode("utf-8"))
+    return h.hexdigest()[:32]
+
+
+class SchemaStore(object):
+    """schema_chunk 的读写。线程安全（单连接 + 锁），可传临时库离线测。"""
+
+    def __init__(self, path=None):
+        self.path = path or db_path()
+        d = os.path.dirname(self.path)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self.path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        with self._lock:
+            self._conn.executescript(SCHEMA)
+            self._conn.commit()
+
+    def close(self):
+        with self._lock:
+            try:
+                self._conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    # ------------------------------------------------------------ 写
+    def delete(self, db_name, kinds=None, tables=None):
+        sql = "DELETE FROM schema_chunk WHERE db_name=?"
+        args = [db_name]
+        if kinds:
+            sql += " AND kind IN (%s)" % ",".join("?" * len(kinds))
+            args += list(kinds)
+        if tables is not None:
+            if tables:
+                sql += " AND table_name IN (%s)" % ",".join("?" * len(tables))
+                args += list(tables)
+            else:
+                sql += " AND table_name=''"
+        with self._lock:
+            cur = self._conn.execute(sql, args)
+            self._conn.commit()
+            return cur.rowcount
+
+    def upsert(self, db_name, chunks, do_embed=True):
+        """写入/更新知识块。返回 {inserted, updated, skipped, embedded, embed_error}。
+
+        skipped = 内容 sha 没变且已有向量，不重复向量化。
+        向量化失败不抛：块仍然落库（只有 text），检索时降级成关键词匹配。
+        """
+        rows = []
+        for c in chunks or []:
+            text = (c.get("text") or "").strip()
+            if not text:
+                continue
+            payload = c.get("payload") or ""
+            rows.append({
+                "kind": c.get("kind") or "table",
+                "table_name": c.get("table_name") or "",
+                "heading": c.get("heading") or "",
+                "text": text,
+                "payload": payload,
+                "sha": chunk_sha(text, payload),
+            })
+        stat = {"inserted": 0, "updated": 0, "skipped": 0,
+                "embedded": 0, "embed_error": ""}
+        if not rows:
+            return stat
+
+        with self._lock:
+            old = {}
+            for r in self._conn.execute(
+                    "SELECT kind, table_name, heading, content_sha, embedding "
+                    "FROM schema_chunk WHERE db_name=?", (db_name,)):
+                old[(r["kind"], r["table_name"], r["heading"])] = (
+                    r["content_sha"], r["embedding"])
+
+        todo, todo_idx = [], []
+        for i, r in enumerate(rows):
+            prev = old.get((r["kind"], r["table_name"], r["heading"]))
+            if prev and prev[0] == r["sha"] and prev[1] is not None:
+                stat["skipped"] += 1
+                continue
+            todo.append(r["text"])
+            todo_idx.append(i)
+
+        vectors = {}
+        if do_embed and todo:
+            try:
+                for i, vec in zip(todo_idx, embed_texts(todo)):
+                    vectors[i] = vec
+                stat["embedded"] = len(vectors)
+            except Exception as e:  # noqa: BLE001  Ollama 挂了不该让导入失败
+                stat["embed_error"] = "%s: %s" % (type(e).__name__, e)
+
+        now = time.time()
+        with self._lock:
+            for i, r in enumerate(rows):
+                prev = old.get((r["kind"], r["table_name"], r["heading"]))
+                blob = _to_blob(vectors[i]) if i in vectors else (
+                    prev[1] if prev and prev[0] == r["sha"] else None)
+                if prev:
+                    self._conn.execute(
+                        "UPDATE schema_chunk SET text=?, payload=?, content_sha=?,"
+                        " embedding=?, created_at=? WHERE db_name=? AND kind=?"
+                        " AND table_name=? AND heading=?",
+                        (r["text"], r["payload"], r["sha"], blob, now, db_name,
+                         r["kind"], r["table_name"], r["heading"]))
+                    stat["updated"] += 1
+                else:
+                    self._conn.execute(
+                        "INSERT INTO schema_chunk (db_name, kind, table_name, heading,"
+                        " text, payload, content_sha, embedding, created_at)"
+                        " VALUES (?,?,?,?,?,?,?,?,?)",
+                        (db_name, r["kind"], r["table_name"], r["heading"],
+                         r["text"], r["payload"], r["sha"], blob, now))
+                    stat["inserted"] += 1
+            self._conn.commit()
+        return stat
+
+    def replace_db(self, db_name, chunks, do_embed=True):
+        """整库重建知识块：先 upsert（内容没变不重算向量），再删掉本次没出现的旧块。
+
+        为什么不"先删后插"：删了就没有 sha 可比，每次导入都要把所有块重新
+        向量化一遍（十几到上百次 Ollama 调用），而绝大多数块根本没变。
+        """
+        stat = self.upsert(db_name, chunks, do_embed=do_embed)
+        keys = set()
+        for c in chunks or []:
+            if (c.get("text") or "").strip():
+                keys.add((c.get("kind") or "table",
+                          c.get("table_name") or "",
+                          c.get("heading") or ""))
+        deleted = 0
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT kind, table_name, heading FROM schema_chunk WHERE db_name=?",
+                (db_name,)).fetchall()
+            for r in rows:
+                k = (r["kind"], r["table_name"], r["heading"])
+                if k in keys:
+                    continue
+                self._conn.execute(
+                    "DELETE FROM schema_chunk WHERE db_name=? AND kind=?"
+                    " AND table_name=? AND heading=?", (db_name,) + k)
+                deleted += 1
+            self._conn.commit()
+        stat["deleted"] = deleted
+        return stat
+
+    # ------------------------------------------------------------ 读
+    def stats(self, db_name=None):
+        sql = ("SELECT db_name, kind, COUNT(*) n,"
+               " SUM(CASE WHEN embedding IS NULL THEN 1 ELSE 0 END) no_vec"
+               " FROM schema_chunk")
+        args = []
+        if db_name:
+            sql += " WHERE db_name=?"
+            args.append(db_name)
+        sql += " GROUP BY db_name, kind ORDER BY db_name, kind"
+        with self._lock:
+            rows = self._conn.execute(sql, args).fetchall()
+        return [dict(r) for r in rows]
+
+    def search(self, db_name, query_vec, kind=None, k=5, min_score=0.0):
+        """按余弦召回。返回 [{score, kind, table_name, heading, text, payload}]。"""
+        if not query_vec:
+            return []
+        sql = ("SELECT kind, table_name, heading, text, payload, embedding"
+               " FROM schema_chunk WHERE db_name=? AND embedding IS NOT NULL")
+        args = [db_name]
+        if kind:
+            sql += " AND kind=?"
+            args.append(kind)
+        with self._lock:
+            rows = self._conn.execute(sql, args).fetchall()
+        scored = []
+        for r in rows:
+            s = cosine(query_vec, _from_blob(r["embedding"]))
+            if s >= min_score:
+                scored.append((s, dict(r)))
+        scored.sort(key=lambda x: -x[0])
+        out = []
+        for s, d in scored[:max(1, k)]:
+            d.pop("embedding", None)
+            d["score"] = round(float(s), 4)
+            out.append(d)
+        return out
+
+    def chunks(self, db_name, kind=None, table_name=None):
+        """原样取块（不排序、不算相似度），给"看知识库内容"用。"""
+        sql = "SELECT kind, table_name, heading, text, payload FROM schema_chunk WHERE db_name=?"
+        args = [db_name]
+        if kind:
+            sql += " AND kind=?"
+            args.append(kind)
+        if table_name:
+            sql += " AND table_name=?"
+            args.append(table_name)
+        with self._lock:
+            rows = self._conn.execute(sql, args).fetchall()
+        return [dict(r) for r in rows]
