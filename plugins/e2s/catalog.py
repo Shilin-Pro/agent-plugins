@@ -692,6 +692,28 @@ def llm_rules(schema, semantics, core, trace=None):
     return out[:RULES_MAX * 2]
 
 
+def _drop_residue_rules(rules):
+    """剔除引用了测试残留表的规则。返回 (kept, dropped)。
+
+    残留表识别用名字前缀/后缀：t1_/t2_/tmp_/test_/_noise/_bak/_copy。
+    只按**规则声明引用的表**判断，不扫正文——正文里可能顺带提到，
+    但引用清单是程序核对过的那份，最可靠。
+    """
+    import re
+    pat = re.compile(r"(t1_|t2_|tmp_|test_|tmp\d|_noise$|_bak$|_copy$)", re.I)
+    kept, dropped = [], []
+    for r in rules or []:
+        tabs = [str(t) for t in ((r or {}).get("tables") or [])]
+        bad = [t for t in tabs if pat.search(t)]
+        if bad:
+            dropped.append({"id": (r or {}).get("id"),
+                            "text": (r or {}).get("text"),
+                            "why": "引用了测试残留表：%s" % ",".join(bad)})
+        else:
+            kept.append(r)
+    return kept, dropped
+
+
 def review_rules(rules, schema, core, trace=None):
     """阶段二：代码核对引用 + 另一个 LLM 复核语义，返回 (kept, dropped)。"""
     kept, dropped = [], []
@@ -1027,6 +1049,18 @@ def generate(core, db, catalog_dir, tables=None, trace=None, use_llm=True,
             except Exception as e:  # noqa: BLE001
                 if trace:
                     trace("规则生成/复核异常，本次不带规则：%s" % e)
+
+        # 第三道关：剔除引用"测试残留表"的规则（2026-11-22 加）。
+        # 为什么前两道拦不住：review_rules 只核对 schema 里存不存在，
+        # 而历史测试导入确实在库里留下了 t1_header_noise 这类表——它存在，
+        # 引用校验就能过；但 LLM 会围绕它编出"禁止与事实表 JOIN"这种规则，
+        # 语义上说得通，实际是把测试垃圾当业务知识写进红线。
+        # 这些规则会进 nl2s 的固定注入 prompt，影响每一次生成，必须挡住。
+        rules, dropped_residue = _drop_residue_rules(rules)
+        if dropped_residue:
+            dropped_rules = list(dropped_rules or []) + dropped_residue
+            if trace:
+                trace("剔除 %d 条引用测试残留表的规则" % len(dropped_residue))
 
         # 知识块在这里产出（schema/descs/index 都在手上，不用回读 md）
         chunks = build_chunks(db, schema, descs, semantics=semantics,

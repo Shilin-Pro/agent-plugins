@@ -22,8 +22,17 @@
 4. 记录生成 SQL、耗时、命中的知识块，失败可归因到"口径错/结构错/抖动"；
 5. 比较模式区分 scalar / oneof（并列）/ rows / set，避免形状差异被误判。
 
+防过拟合（2026-11-22 新增，必须遵守）
+------------------------------------
+**每次跑复杂查询评测，都要新增一批题（≥3 条），旧题只增不删。**
+- `BATCHES` 里每个批次带日期；**最新批次不参与调参**，只用来检验泛化；
+- 固定批次（core-20261122，63 次）保留原题面，保证前后可比；
+- 新批次一次性写好黄金 SQL，跑完看结果，**不许因为失败去改题面**，
+  除非能证明题面本身有歧义（要在报告里写明理由）。
+
 用法：
     python -m plugins.nl2s.tests.eval_complex --k 3 --json results/complex_k3.json
+    python -m plugins.nl2s.tests.eval_complex --k 3 --batch fresh-20261122
     python -m plugins.nl2s.tests.eval_complex --k 1 --only fanout
 """
 import argparse
@@ -171,6 +180,124 @@ CASES = [
 ]
 
 
+# ================================================================ 批次
+# 固定批次：63 次基线，题面**永不改动**（保证前后对比有效）。
+BATCH_CORE = "core-20261122"
+
+# 新批次：2026-11-22 新增，未参与任何调参，只考泛化。
+# 覆盖的失效模式与 core 不重复：分类树上卷、支付渠道、日期差、客户维度 Top、
+# 分布计数、退款 Top、渠道客单价、反连接（没有评价的商品）。
+BATCH_FRESH = "fresh-20261122"
+
+FRESH_20261122 = [
+    # ---------- hierarchy：分类树上卷（递归 + 四级 JOIN） ----------
+    ("cx-15",
+     "各一级分类的退款金额（把商品所属分类沿 parent_id 上卷到一级分类；"
+     "只算退款成功的退款单金额）",
+     "WITH RECURSIVE up AS ("
+     " SELECT category_id, category_name AS root_name"
+     " FROM excel_import.01_dim_category WHERE category_level=1"
+     " UNION ALL"
+     " SELECT c.category_id, up.root_name FROM excel_import.01_dim_category c"
+     " JOIN up ON c.parent_id=up.category_id)"
+     " SELECT up.root_name AS category, ROUND(SUM(r.refund_amount),2) AS v"
+     " FROM excel_import.08_fact_refund r"
+     " JOIN excel_import.05_fact_order_item oi"
+     "   ON oi.order_item_id=r.order_item_id"
+     " JOIN excel_import.03_dim_product p ON p.product_id=oi.product_id"
+     " JOIN up ON up.category_id=p.category_id"
+     " WHERE r.refund_status='completed'"
+     " GROUP BY up.root_name ORDER BY v DESC, category",
+     "rows", "hierarchy",
+     "商品挂在二级/三级分类，必须先上卷到一级；"
+     "直接 JOIN 一级分类会得到 0 行（这是「看起来没数据」的静默错）"),
+
+    # ---------- payment：状态 + 渠道（别拿订单渠道冒充支付渠道） ----------
+    ("cx-16",
+     "各支付渠道的支付金额合计（只算支付成功的记录）",
+     "SELECT pay_channel AS channel, ROUND(SUM(pay_amount),2) AS v"
+     " FROM excel_import.06_fact_payment WHERE pay_status='success'"
+     " GROUP BY pay_channel ORDER BY v DESC, channel",
+     "rows", "payment",
+     "支付渠道是 06_fact_payment.pay_channel（alipay/wechat/…），"
+     "不是订单表的 channel（app/h5/…）；只算 pay_status='success'"),
+
+    # ---------- duration：日期差（不是订单金额） ----------
+    ("cx-17",
+     "已送达且订单未删除的平均配送时长是多少天（从发货到收货，按自然日差）",
+     "SELECT ROUND(AVG(DATEDIFF(s.receive_time, s.ship_time)),2) AS v"
+     " FROM excel_import.07_fact_shipment s"
+     " JOIN excel_import.04_fact_order o ON o.order_id=s.order_id"
+     " WHERE s.ship_status='delivered' AND s.receive_time IS NOT NULL"
+     " AND o.is_deleted=0",
+     "scalar", "duration",
+     "DATEDIFF(receive_time, ship_time)；必须过滤 delivered、收货时间非空、"
+     "订单未删除（项目红线：统计订单类指标排除 is_deleted=1）。"
+     "注意与 TIMESTAMPDIFF(DAY) 的区别：后者按满 24 小时计，"
+     "会把 1.9 天算成 1 天，日均值从 2.08 掉到 1.85"),
+
+    # ---------- top：客户维度先聚合再排序 ----------
+    ("cx-18",
+     "消费金额最高的客户是谁（按实付金额合计）",
+     "SELECT c.customer_name AS v FROM excel_import.04_fact_order o"
+     " JOIN excel_import.02_dim_customer c ON c.customer_id=o.customer_id"
+     " WHERE o.is_deleted=0"
+     " AND o.order_status IN ('completed','paid','refunded','shipped')"
+     " GROUP BY c.customer_id, c.customer_name"
+     " ORDER BY SUM(o.paid_amount) DESC, c.customer_name LIMIT 1",
+     "scalar", "top",
+     "先按客户 SUM(paid_amount) 再取第一；不能按单笔订单金额取最大"),
+
+    # ---------- distribution：分组计数 ----------
+    ("cx-19",
+     "各评分（1到5分）的评价数量分别是多少",
+     "SELECT rating, COUNT(*) AS v FROM excel_import.09_fact_review"
+     " GROUP BY rating ORDER BY rating",
+     "rows", "distribution",
+     "按 rating 分组计数；只返回实际存在的评分档（不要凭想象补 0）"),
+
+    # ---------- top：退款金额（退款→明细→商品） ----------
+    ("cx-20",
+     "退款金额最高的商品是哪个（按退款单金额合计）",
+     "SELECT p.product_name AS v FROM excel_import.08_fact_refund r"
+     " JOIN excel_import.05_fact_order_item oi"
+     "   ON oi.order_item_id=r.order_item_id"
+     " JOIN excel_import.03_dim_product p ON p.product_id=oi.product_id"
+     " WHERE r.refund_status='completed' GROUP BY p.product_id, p.product_name"
+     " ORDER BY SUM(r.refund_amount) DESC, p.product_name LIMIT 1",
+     "scalar", "top",
+     "金额只用 08_fact_refund.refund_amount；不要用明细 refund_qty 乘单价反算"),
+
+    # ---------- ratio：渠道客单价（指标快路径应命中 aov） ----------
+    ("cx-21",
+     "各渠道的客单价（实付金额除以订单数）",
+     "SELECT channel,"
+     " ROUND(SUM(paid_amount)/COUNT(DISTINCT order_id),2) AS v"
+     " FROM excel_import.04_fact_order WHERE is_deleted=0"
+     " AND order_status IN ('completed','paid','refunded','shipped')"
+     " GROUP BY channel ORDER BY v DESC, channel",
+     "rows", "ratio",
+     "分母必须是订单数（COUNT DISTINCT order_id），不是客户数/行数"),
+
+    # ---------- anti-join：没有评价的商品 ----------
+    ("cx-22",
+     "没有任何评价的商品有多少个",
+     "SELECT COUNT(*) AS v FROM excel_import.03_dim_product p"
+     " LEFT JOIN excel_import.09_fact_review r ON r.product_id=p.product_id"
+     " WHERE r.review_id IS NULL",
+     "scalar", "anti",
+     "反连接：LEFT JOIN 后 WHERE 右表主键 IS NULL；"
+     "写成 INNER JOIN 会永远得 0"),
+]
+
+
+# 批次注册表：新批次往后加，旧批次不动（历史结果才有可比性）。
+BATCHES = [
+    (BATCH_CORE, CASES),
+    (BATCH_FRESH, FRESH_20261122),
+]
+
+
 # ---------------------------------------------------------------- 变体（覆盖率）
 # 每条 base case 额外生成 2 个口语变体，测"换说法是否还稳"。
 VARIANTS = {
@@ -182,15 +309,22 @@ VARIANTS = {
 
 
 def _norm(v):
+    """归一化比较值：数字统一到 **2 位小数**。
+
+    为什么不是 6 位（2026-11-22 修）：业务上金额到分、比率到 0.01 就够了。
+    实测「各渠道客单价」应用返回 2728.8571、黄金 2728.86，数值完全一致，
+    却因为第 3 位小数被判 FAIL——这是评测器在骗人，不是产品错。
+    差异 <0.005 的数字视为同一个数；计数/名称仍然严格相等。
+    """
     if v is None:
         return None
     if isinstance(v, bool):
         return v
     if isinstance(v, (int, float)):
-        return round(float(v), 6)
+        return round(float(v), 2)
     s = str(v).strip()
     try:
-        return round(float(s), 6)
+        return round(float(s), 2)
     except ValueError:
         return s
 
@@ -304,48 +438,75 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="复杂查询严谨评测")
     ap.add_argument("--k", type=int, default=3, help="每个问法重复次数")
     ap.add_argument("--only", default="", help="只跑某个考点（fanout/ratio/...）")
+    ap.add_argument("--batch", default="", help="只跑某个批次（默认全部）")
     ap.add_argument("--json", default="", help="报告文件")
     ap.add_argument("--strict", action="store_true", help="低于阈值 exit 1")
     ap.add_argument("--min-rate", type=float, default=0.9)
     args = ap.parse_args(argv)
 
-    cases = [c for c in CASES if not args.only or c[4] == args.only]
-    print("复杂查询评测：%d 个考点题 × (1 问法 + 变体) × %d 次" %
-          (len(cases), args.k))
+    batches = []
+    for name, cases in BATCHES:
+        if args.batch and name != args.batch:
+            continue
+        picked = [c for c in cases if not args.only or c[4] == args.only]
+        if picked:
+            batches.append((name, picked))
+    if not batches:
+        print("没有匹配的用例（batch=%r only=%r）" % (args.batch, args.only))
+        return 2
+    n_cases = sum(len(c) for _b, c in batches)
+    print("复杂查询评测：%d 个考点题 × (1 问法 + 变体) × %d 次，共 %d 个批次" %
+          (n_cases, args.k, len(batches)))
+    for name, cases in batches:
+        print("  批次 %-16s %d 题" % (name, len(cases)))
     t0 = time.time()
     recs, ok_all, tot_all = [], 0, 0
-    for case in cases:
-        rec, ok, tot = run_case(case, args.k)
-        recs.append(rec)
-        ok_all += ok
-        tot_all += tot
-        mark = "PASS" if rec.get("pass_k") else "FAIL"
-        print("  [%-4s] %-7s %-20s %d/%d  ask=%d" %
-              (mark, rec["kind"], rec["question"][:20], rec["pass_count"],
-               rec["total"], len(rec["questions"])))
-        if not rec.get("pass_k"):
-            for a in rec["attempts"]:
-                if not a.get("ok"):
-                    print("         └ %s → %s | sql=%s"
-                          % (a.get("q"), (a.get("detail") or a.get("error") or "")[:90],
-                             (a.get("sql") or "")[:90]))
-                    break
+    by_batch = {}
+    for bname, cases in batches:
+        bstats = by_batch.setdefault(bname, {"cases": len(cases), "attempts": 0,
+                                             "passed": 0})
+        for case in cases:
+            rec, ok, tot = run_case(case, args.k)
+            rec["batch"] = bname
+            recs.append(rec)
+            ok_all += ok
+            tot_all += tot
+            bstats["attempts"] += tot
+            bstats["passed"] += ok
+            mark = "PASS" if rec.get("pass_k") else "FAIL"
+            print("  [%-4s] %-12s %-7s %-20s %d/%d  ask=%d" %
+                  (mark, bname, rec["kind"], rec["question"][:20],
+                   rec["pass_count"], rec["total"], len(rec["questions"])))
+            if not rec.get("pass_k"):
+                for a in rec["attempts"]:
+                    if not a.get("ok"):
+                        print("         └ %s → %s | sql=%s"
+                              % (a.get("q"),
+                                 (a.get("detail") or a.get("error") or "")[:90],
+                                 (a.get("sql") or "")[:90]))
+                        break
 
     elapsed = round(time.time() - t0, 1)
     rate = ok_all / max(1, tot_all)
     print("\n总通过 %d/%d = %.1f%%   耗时 %.1fs" % (ok_all, tot_all,
                                                    100 * rate, elapsed))
+    for bname, s in by_batch.items():
+        s["rate"] = round(100.0 * s["passed"] / max(1, s["attempts"]), 2)
+        print("  %-16s %d/%d = %.1f%%" %
+              (bname, s["passed"], s["attempts"], s["rate"]))
     by = {}
     for r in recs:
         by.setdefault(r["kind"], [0, 0])
         by[r["kind"]][0] += r["pass_count"]
         by[r["kind"]][1] += r["total"]
     for tag, (o, t) in sorted(by.items()):
-        print("  %-7s %d/%d = %.0f%%" % (tag, o, t, 100.0 * o / max(1, t)))
+        print("  %-12s %d/%d = %.0f%%" % (tag, o, t, 100.0 * o / max(1, t)))
 
     rep = {"db": DB, "k": args.k, "elapsed_s": elapsed,
            "cases": len(recs), "attempts": tot_all,
            "passed": ok_all, "rate": round(100 * rate, 2),
+           "batches": [b for b, _c in batches],
+           "by_batch": by_batch,
            "by_kind": {t: {"ok": o, "total": n, "pct": round(100.0 * o / max(1, n), 2)}
                        for t, (o, n) in by.items()},
            "flaky_cases": [r["id"] for r in recs if r.get("flaky")],

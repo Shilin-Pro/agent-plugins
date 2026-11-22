@@ -1,0 +1,103 @@
+{
+  "db": "excel_import",
+  "generated": true,
+  "kept": [
+    {
+      "id": "r1",
+      "text": "订单明细必须通过 05_fact_order_item.order_id = 04_fact_order.order_id 关联，商品维度通过 05_fact_order_item.product_id = 03_dim_product.product_id 关联，不要用 sku_code 做 JOIN 键。",
+      "tables": [
+        "04_fact_order",
+        "05_fact_order_item",
+        "03_dim_product"
+      ],
+      "columns": [
+        "05_fact_order_item.order_id",
+        "04_fact_order.order_id",
+        "05_fact_order_item.product_id",
+        "03_dim_product.product_id"
+      ]
+    },
+    {
+      "id": "r2",
+      "text": "支付、发货、退款、评价、状态日志均以 order_id 与 04_fact_order 关联，退款明细行还需用 08_fact_refund.order_item_id = 05_fact_order_item.order_item_id 定位到具体商品行。",
+      "tables": [
+        "04_fact_order",
+        "06_fact_payment",
+        "07_fact_shipment",
+        "08_fact_refund",
+        "09_fact_review",
+        "10_fact_order_status_log",
+        "05_fact_order_item"
+      ],
+      "columns": [
+        "06_fact_payment.order_id",
+        "07_fact_shipment.order_id",
+        "08_fact_refund.order_id",
+        "09_fact_review.order_id",
+        "10_fact_order_status_log.order_id",
+        "08_fact_refund.order_item_id",
+        "05_fact_order_item.order_item_id"
+      ]
+    },
+    {
+      "id": "r3",
+      "text": "统计订单类指标时必须排除 04_fact_order.is_deleted = 1 的行，客户维度统计需排除 02_dim_customer.is_deleted = 1 的行。",
+      "tables": [
+        "04_fact_order",
+        "02_dim_customer"
+      ],
+      "columns": [
+        "04_fact_order.is_deleted",
+        "02_dim_customer.is_deleted"
+      ]
+    },
+    {
+      "id": "r4",
+      "text": "订单业务时间统一用 04_fact_order.order_time 过滤，支付时间用 06_fact_payment.pay_time，退款时间用 08_fact_refund.apply_time，不要混用。",
+      "tables": [
+        "04_fact_order",
+        "06_fact_payment",
+        "08_fact_refund"
+      ],
+      "columns": [
+        "04_fact_order.order_time",
+        "06_fact_payment.pay_time",
+        "08_fact_refund.apply_time"
+      ]
+    },
+    {
+      "id": "r5",
+      "text": "「已支付」口径组包含 order_status = 'paid'（已支付未发货），销售额（实付）按 SUM(paid_amount) 计算，不得改用 total_amount 或 payable_amount。",
+      "tables": [
+        "04_fact_order"
+      ],
+      "columns": [
+        "04_fact_order.order_status",
+        "04_fact_order.paid_amount"
+      ]
+    },
+    {
+      "id": "r6",
+      "text": "商品金额（GMV）用 05_fact_order_item.line_amount 求和，销量用 05_fact_order_item.quantity 求和，二者与销售额（实付）是不同指标，不可互相替代。",
+      "tables": [
+        "05_fact_order_item"
+      ],
+      "columns": [
+        "05_fact_order_item.line_amount",
+        "05_fact_order_item.quantity"
+      ]
+    },
+    {
+      "id": "r7",
+      "text": "退款金额只统计 08_fact_refund.refund_amount，按 refund_status 过滤有效退款，不要用订单表的 discount_amount 或 paid_amount 反推。",
+      "tables": [
+        "08_fact_refund"
+      ],
+      "columns": [
+        "08_fact_refund.refund_amount",
+        "08_fact_refund.refund_status"
+      ]
+    }
+  ],
+  "dropped": []
+}

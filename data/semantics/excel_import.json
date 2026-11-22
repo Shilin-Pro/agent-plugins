@@ -264,6 +264,8 @@
       "unit": "元",
       "base": "04_fact_order o",
       "use": [],
+      "split_metric": "gmv",
+      "split_note": "订单实付金额是订单粒度，无法归属到具体商品；按品牌/分类拆分时自动改用 gmv（商品行金额），并在回答里注明口径",
       "filters": [
         "o.is_deleted = 0",
         "o.order_status IN {status:paid}"

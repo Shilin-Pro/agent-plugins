@@ -96,7 +96,10 @@ def main():
     # ---------- 3. 维度序列 ----------
     series = [
         ("每个城市的销售额", "paid_sales", ["city"], "郑州", 7498.0),
-        ("各品牌的销售额", "paid_sales", ["brand"], "Apple", 14796.0),
+        # 订单级 paid_amount 不能按品牌拆（JOIN 明细会按行重复计数），
+        # 自动切到 gmv（line_amount）；Apple 9097 是独立 SQL 算出来的黄金值，
+        # 旧断言 14796 其实是 fanout 的错误值（2026-11-22 修正）。
+        ("各品牌的销售额", "gmv", ["brand"], "Apple", 9097.0),
         ("各渠道的订单数", "order_count", ["channel"], "app", 7),
     ]
     for q, key, dims, top_name, top_val in series:
@@ -115,7 +118,8 @@ def main():
     # ---------- 4. 维度过滤 ----------
     filters = [
         ("深圳的销售额", "paid_sales", {"dim": "city", "value": "深圳"}, 5699.0),
-        ("Apple 的销售额", "paid_sales", {"dim": "brand", "value": "Apple"}, 14796.0),
+        # 按品牌过滤同样要 JOIN 明细，paid_amount 会重复计数 → 切 gmv
+        ("Apple 的销售额", "gmv", {"dim": "brand", "value": "Apple"}, 9097.0),
     ]
     for q, key, expect_f, expect_v in filters:
         mres, res = run(q)

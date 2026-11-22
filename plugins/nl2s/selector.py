@@ -224,7 +224,16 @@ def select_tables_detail(question, index, glossary=None, relations=None,
             if tn in scores:
                 scores[tn] = scores[tn] + 100.0
 
+    # 实体强召回（2026-11-22 修订）：算数题必须让事实表进候选，但**不改排序**。
+    #
+    # 为什么不再给分数（同日实测踩坑）：给"所有事实表"加分时，
+    # 07_fact_shipment 的 BM25 只有 1.4 分，靠 +70 冲到 71.4，
+    # 把真正该用的 08_fact_refund（16.1 分）挤到第 5——
+    # 「退款金额最多的订单」主表直接变成发货表，SQL 必然错。
+    # 缺表是"少给"，改错排序是"给错"，后者危害大得多。
+    # 现在只补候选，BM25 的排序原样保留。
     ranked = sorted(names, key=lambda n: (-scores[n], names.index(n)))
+    recall = _fact_targets(question, names)
     top_score = scores[ranked[0]] if ranked else 0.0
     if top_score < min_score and not hits:
         return dict(empty, scores=scores, top_score=top_score)
@@ -232,7 +241,26 @@ def select_tables_detail(question, index, glossary=None, relations=None,
     picked = [n for n in ranked if scores[n] > 0][:k]
     if not picked:
         picked = ranked[:k]
-    primary = picked[0]
+    # 主表语义判定：算数题以事实表为主体，纯清单题以维表为主体。
+    # BM25 只看词面（「品牌」在商品表权重最高），会把维表误当主体。
+    hint = _primary_hint(question, names, glossary_hits=hits)
+    # 主表优先占位：先让它进 picked，再谈其它召回（k<max_tables 时必有一格）
+    if hint and hint not in picked and len(picked) < max_tables:
+        picked.append(hint)
+    primary = hint if (hint and hint in picked) else picked[0]
+    # 只有"算数题却拿维表当主表"才覆盖；其他情况保留 BM25 的第一名
+    if picked and not _primary_is_reasonable(question, picked[0], primary):
+        primary = picked[0]
+    # 先剪掉与主表不连通的分支，腾出名额给真正必需的事实表
+    # （实测：不先剪，「各个品牌卖出去多少钱」6 个名额被评价/支付/客户表占满，
+    #   金额所在的 04_fact_order 补不进来）
+    picked = _keep_connected(picked, relations, primary, scores)
+    # 关键事实表被 k 截掉就补进来：只补不排，主表仍由 BM25/术语表/业务对象决定。
+    recalled = []
+    for t in recall:
+        if t not in picked and len(picked) < max_tables:
+            picked.append(t)
+            recalled.append(t)
 
     # 先裁剪到 max_tables（此时还不知道外键），再补外键，再裁一次
     picked = picked[:max_tables]
@@ -257,11 +285,198 @@ def select_tables_detail(question, index, glossary=None, relations=None,
 
     return {"tables": picked, "scores": scores, "glossary": hits,
             "fk_added": [n for n in picked if n in fk_set and n not in ranked[:k]],
-            "join_hints": join_hints, "top_score": top_score}
+            "join_hints": join_hints, "top_score": top_score,
+            "primary": primary, "fact_recalled": recalled}
+
+
+def _is_fact(t):
+    """表名形如 04_fact_xxx / fact_xxx 视为事实表。"""
+    n = str(t or "").lower()
+    return "_fact_" in n or n.startswith("fact_") or "_fact" == n[-5:]
+
+
+def _is_dim(t):
+    n = str(t or "").lower()
+    return ("_dim_" in n or n.startswith("dim_")) and not _is_fact(t)
+
+
+# 量词/金额词：出现即说明要"算数"，答案必须来自事实表。
+# 为什么需要这条（2026-11-22 实测）：问「各个品牌分别卖出去多少钱」时，
+# 03_dim_product 因为含「品牌」拿 15.73 分，而金额所在的 04_fact_order
+# 只有 0.76 分（排第 8），k=3/5/6 全都截不到它 → prompt 里没有金额字段
+# → 模型用 quantity*unit_price 硬凑，数值错但不报错。
+# 这是"实体强召回"，不是调 k：调 k 到 8 才能捞到，但 8 张表会撑爆 prompt。
+_METRIC_WORDS = (
+    "多少钱", "金额", "销售额", "成交额", "营业额", "营收", "流水", "收入",
+    "利润", "毛利", "成本", "单价", "价格", "均价", "客单价", "实付", "应付",
+    "数量", "件数", "销量", "卖", "卖出", "卖出去了", "购买",
+    "退款", "退货", "运费", "优惠", "折扣", "占比", "比率",
+)
+# 只属于"商品自身属性"的词：出现这些且没有交易动词时，主体是商品维表，
+# 不该往事实表上拽（实测：「库存小于100的商品」BM25 正确选了 03_dim_product，
+# 被宽泛的"数量"误触发强召回改成 05_fact_order_item，反而错）。
+_PRODUCT_ATTR_WORDS = (
+    "库存", "上架", "下架", "在售", "售价", "标价", "成本价", "商品状态",
+    "状态为", "分类", "品类", "品牌有哪些",
+)
+# 纯维度词：只分组不计算时，可以只给维表
+_DIM_ONLY_WORDS = ("清单", "名单", "有哪些", "列出", "明细列表")
+
+# 业务对象词 → 事实表名关键词。**只用于召回，不参与排序**。
+# 为什么不用加权：规则判不准"谁更重要"，把无关事实表顶上去就是灾难
+# （实测：退款题给发货表 +70 分后主表变 07_fact_shipment）。
+_FACT_TOPIC_HINTS = (
+    (("退款", "退货", "退钱", "退单"), ("refund",)),
+    (("支付", "付款", "实付", "收款"), ("payment",)),
+    (("发货", "物流", "快递", "送达", "签收"), ("shipment",)),
+    (("评价", "评分", "评论", "晒单"), ("review",)),
+    (("状态变更", "操作人", "状态日志"), ("status_log",)),
+)
+
+# 订单级算数词：出现就补订单表/明细表（`价格/单价` 这类商品属性词不补，
+# 否则「价格最高的商品」会被塞进订单表，诱导模型去 SUM 订单金额）。
+_ORDER_FACT_WORDS = (
+    "多少钱", "金额", "销售额", "成交额", "营业额", "营收", "流水", "收入",
+    "利润", "毛利", "客单价", "实付", "应付", "销量", "件数", "数量",
+    "卖", "卖出", "购买", "退款", "退货", "运费", "优惠", "折扣", "占比", "比率",
+)
+
+# 主表语义判定：先问"这条题是不是算数题"，再决定主体是事实表还是维表。
+# 这比给 BM25 加权的 rerank 便宜（微秒级）、可解释、可单测。
+def _topic_fact(question, names):
+    """问句明确指向的业务事实表（退款→退款表、支付→支付表…），没有则 None。
+
+    只在"业务对象词"命中时返回，不做模糊匹配——这是主表判定的最高优先级
+    信号（仅次于人工术语表），因为它直接对应"答案字段在哪张表"。
+    """
+    q = str(question or "").lower()
+    if not q:
+        return None
+    facts = [n for n in names if _is_fact(n)]
+    for words, keys in _FACT_TOPIC_HINTS:
+        if any(w in q for w in words):
+            for n in facts:
+                if any(k in n.lower() for k in keys):
+                    return n
+    return None
+
+
+def _primary_hint(question, names, glossary_hits=None):
+    """返回建议主表名（可能为 None，表示沿用 BM25 第一）。
+
+    **术语命中优先**：glossary 是人工维护的口径表，它指明"这个问题该用哪张表"，
+    比关键词规则可靠。实测反例（2026-11-22）：
+      「平均客单价是多少」glossary 命中客单价 → 04_fact_order，
+        但关键词规则看到"价"就改判 05_fact_order_item（错）
+      「退货率最高的商品」glossary → 08_fact_refund + 03_dim_product，
+        关键词规则改判 05_fact_order_item（错）
+      「哪个分类的商品卖得最好」期望 01_dim_category（按分类看），
+        关键词规则看到"卖得最好"改判明细表（错）
+    所以只要 glossary 命中，就尊重它给的第一张表。
+
+    规则（按优先级）：
+      0. 业务对象明确（退款/支付/发货/评价/状态日志）→ 对应事实表；
+      1. glossary 命中 → 用它给的第一张表；
+      2. 商品属性题 → 商品维表；
+      3. 纯清单题 → 维表；
+      4. 出现量词/金额词 → 事实表（明细优先）；
+      5. 都不满足 → None（保持 BM25 结论）。
+    """
+    q = str(question or "").lower()
+    facts = [n for n in names if _is_fact(n)]
+    dims = [n for n in names if _is_dim(n)]
+    if not facts:
+        return None
+    # 业务对象明确的题（退款/支付/发货/评价/状态日志）：主体就是那张事实表。
+    # 这是最强信号——答案字段就在这张表里，必须排在维表/术语表之前。
+    # 实测：「各分类的退款金额」含「分类」会命中术语表→01_dim_category，
+    # 模型就沿分类树做递归 CTE，反而绕开 08_fact_refund.refund_amount。
+    topic = _topic_fact(question, names)
+    if topic:
+        return topic
+    # 术语表：人工维护的口径表，指明"这个问题该用哪张表"。
+    for h in (glossary_hits or []):
+        for t in (h.get("tables") or []):
+            if t in names:
+                return t
+    wants_calc = any(w in q for w in _METRIC_WORDS)
+    # 商品属性题（库存/上架/售价）主体是**商品表本身**，不是分类表、
+    # 也不能被"数量"类词拽到事实表。实测：「库存小于100的商品」
+    # BM25 正确选 03_dim_product，若无脑取 dims[0] 会选中 01_dim_category（错）。
+    product_attr = any(w in q for w in _PRODUCT_ATTR_WORDS)
+    if product_attr and not any(w in q for w in ("卖", "订单", "购买")):
+        prod = [n for n in dims if "product" in n] or dims
+        return prod[0] if prod else None
+    dim_only = any(w in q for w in _DIM_ONLY_WORDS) and not wants_calc
+    if dim_only:
+        prod = [n for n in dims if "product" in n] or dims
+        return prod[0] if prod else None
+    if not wants_calc:
+        return None
+    # 明细事实表优先（能按商品维度切），没有则退回任意事实表
+    items = [n for n in facts if "item" in n]
+    return (items or facts)[0]
+
+
+def _primary_is_reasonable(question, bm_top, hint):
+    """主表判定该不该覆盖 BM25 的第一名？
+
+    教训（2026-11-22）：我一开始无条件用 hint 覆盖，把 BM25 本来对的 3 题改坏了
+    （「销售额最高的前5个商品」→ 从明细表改成订单表；
+      「退款金额最多的订单」→ 从退款表改成明细表；
+      「哪个分类的商品卖得最好」→ 从分类表改成明细表）。
+
+    判定原则：**hint 只用来纠正"算数题却选了维表"这一种错**，
+    即 hint 是事实表而 BM25 第一名是维表（问题的答案字段在事实表里，
+    维表根本没有金额/数量列）。
+    其余情况（BM25 已选事实表、或 hint 也是维表）一律尊重 BM25。
+    """
+    if not hint or not bm_top or hint == bm_top:
+        return False
+    return _is_fact(hint) and _is_dim(bm_top)
+
+
+def _fact_targets(question, names):
+    """问句涉及的**事实表**（按具体度排序），只用于召回，不参与排序。
+
+    为什么要"只召回不排序"：BM25 的排序是词面相关性，虽然会把维表排前，
+    但至少不会把"发货表"排到"退款表"前面。程序要补的是"缺表"，
+    不是替 BM25 重排——重排需要真正的语义模型，规则做不到。
+    """
+    q = str(question or "").lower()
+    facts = [n for n in names if _is_fact(n)]
+    if not facts:
+        return []
+    if any(w in q for w in _DIM_ONLY_WORDS) and not any(w in q for w in _METRIC_WORDS):
+        return []          # 纯清单题不塞事实表
+
+    out = []
+
+    def _add(pred):
+        for n in facts:
+            if n not in out and pred(n.lower()):
+                out.append(n)
+
+    # 业务对象词 → 对应事实表（具体度高的先补）
+    topic = _topic_fact(question, facts)
+    if topic:
+        out.append(topic)
+    # 算数题：订单表是订单级金额的来源，明细表是行金额/数量的来源。
+    # 订单表优先（paid_amount 在它上面）；明细表通常已被 BM25 排进前列。
+    if any(w in q for w in _ORDER_FACT_WORDS):
+        # 必须精确到"订单表"本身：10_fact_order_status_log 也含 order，
+        # 但它不是金额来源，补进来只会干扰选表。
+        _add(lambda n: n.endswith("_fact_order") or n == "fact_order")
+        _add(lambda n: "fact_order_item" in n)
+    return out
 
 
 def _with_fk(picked, relations, max_tables, scores):
-    """补外键目标表，超预算时丢分低的普通表（外键表受保护）。"""
+    """补外键目标表，超预算时丢分低的普通表（外键表受保护）。
+
+    为什么要有：模型看到 child 表却看不到 parent 表，就会自己编 JOIN
+    或把 parent 的列写进 WHERE（1054）。补全后 `_keep_connected` 再保证连通。
+    """
     picked = list(picked)
     changed = True
     while changed:
@@ -274,11 +489,13 @@ def _with_fk(picked, relations, max_tables, scores):
                     picked.append(parent)
                     changed = True
                 else:
-                    # 找一张既不是主表也不是外键目标的低分表替换掉
-                    protected = {p for m in (relations or {}).values() for p, _c in m}
-                    droppable = [x for x in picked[1:] if x not in protected]
-                    if droppable:
-                        picked.remove(min(droppable, key=lambda x: scores[x]))
+                    # 超预算：丢掉分最低的普通表（不动主表/外键表）
+                    cand = [x for x in picked if x != n and x not in parent_tables(relations)]
+                    if not cand:
+                        continue
+                    drop = min(cand, key=lambda x: scores.get(x, 0.0))
+                    if scores.get(parent, 0.0) > scores.get(drop, 0.0):
+                        picked.remove(drop)
                         picked.append(parent)
                         changed = True
     return picked

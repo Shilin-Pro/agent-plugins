@@ -440,6 +440,65 @@ def _source(sem):
     return table, alias, col
 
 
+def _base_table(metric, sem):
+    """指标基表名（metric.base 第一段；缺省回退库级 source）。"""
+    b = str((metric or {}).get("base") or "").strip().split()
+    if b:
+        return b[0].strip("`").split(".")[-1]
+    return _source(sem)[0]
+
+
+def _fanout_dims(sem, metric, used_dims):
+    """返回会让订单级 SUM/AVG 重复计数的维度 key。
+
+    原理：`SUM(o.paid_amount)` 的粒度是订单；一旦 JOIN 明细表（1:N），
+    同一订单被复制 N 行，SUM 静默偏大（实测虚高 34%）。
+    `SUM(oi.line_amount)` 这类**明细行粒度**的表达式不受影响（它本来就按行算）。
+
+    只在"聚合的是基表列 + 维度需要 JOIN 另一张事实表"时报警；
+    维表（1:1/N:1）JOIN 不会放大，不报。
+    """
+    expr = str((metric or {}).get("expr") or "")
+    base = str((metric or {}).get("base") or "").strip().split()
+    base_alias = base[-1] if base else ""
+    if not base_alias:
+        return []
+    # SUM/AVG(基表别名.列) 才会被放大；COUNT(DISTINCT …) 不会。
+    # 用 `[^)]{0,80}` 而不是 `[^()]*`：允许 SUM(COALESCE(o.x,0)) 这种嵌套写法。
+    if not re.search(r"\b(?:SUM|AVG)\s*\([^)]{0,80}?\b%s\." % re.escape(base_alias),
+                     expr, re.I):
+        return []
+    out = []
+    for d in used_dims or []:
+        for k in (d.get("use") or []):
+            j = str((sem.get("joins") or {}).get(k) or "")
+            m = re.search(r"\bJOIN\s+([`\w.]+)\s+(?:AS\s+)?(\w+)", j, re.I)
+            if not m:
+                continue
+            table = m.group(1).strip("`").split(".")[-1].lower()
+            alias = m.group(2)
+            if alias == base_alias:
+                continue
+            if "_fact_" in table or table.startswith("fact_"):
+                out.append(d["key"])
+                break
+    return out
+
+
+def _can_split_to(sem, old, alt, dims, filters):
+    """能否把 old 指标换成 alt（更细粒度）来回答同一问题。"""
+    if not alt or alt is old:
+        return False
+    used = {d["key"] for d in dims} | {d["key"] for d, _ in filters}
+    if not used <= set(alt.get("dims") or []):
+        return False
+    if _base_table(old, sem) != _base_table(alt, sem):
+        return False
+    if str(old.get("time_expr") or "") != str(alt.get("time_expr") or ""):
+        return False
+    return True
+
+
 def _catalog_version(db):
     """数据版本 = catalog/_index.json 的 (mtime, size)。
 
@@ -814,6 +873,27 @@ def try_answer(question, db, max_rows=100, semantics_dir=None, anchor_dt=None):
     if conflict:
         return {"skip": conflict}
 
+    # ---- 粒度守卫（2026-11-22）：订单级 SUM 不能按商品维度拆分
+    # 实测：paid_sales 配了 brand/category 维度，SQL 变成
+    #   SUM(o.paid_amount) + JOIN 明细 → 同一订单按明细行重复计数，
+    # Apple 从 9097 涨到 14796（+63%），能跑、不报错、行数也对。
+    # 处理：语义层若配了 split_metric（更细粒度的同源指标）就换过去，
+    # 否则明确 skip 回退 LLM，绝不返回静默错数。
+    split_from = None
+    risky = _fanout_dims(sem, metric, dims + [d for d, _ in filters])
+    if risky:
+        alt = (sem.get("_metrics") or {}).get(str(metric.get("split_metric") or ""))
+        if not _can_split_to(sem, metric, alt, dims, filters):
+            return {"skip": "指标「%s」是订单粒度，按 %s 拆分/过滤会按明细行重复计数；"
+                            "请改用商品行口径的指标" % (
+                                metric.get("name") or metric.get("key"),
+                                "/".join(risky))}
+        c2 = _filter_conflict(filters, alt, sem)
+        if c2:
+            return {"skip": c2}
+        split_from = metric.get("key")
+        metric = alt
+
     # ---- 时间：先判定，再走实体守卫。否则「最近一周」会先被当成实体「一」，
     # 虽然也是 skip，但理由不对；更重要的是「6月」这类裸月份在年份推不出来时
     # 必须明确回退，不能被后面的逻辑掩盖。
@@ -884,6 +964,11 @@ def try_answer(question, db, max_rows=100, semantics_dir=None, anchor_dt=None):
         "filters": [{"dim": d["key"], "value": v}
                     for d, vals in filters for v in vals],
         "time": time_label,
+        # 粒度切换透明化：从哪个指标换过来的（订单级 → 商品行级）
+        "split_from": split_from,
+        "split_note": (("「%s」是订单级口径，按商品维度拆分会重复计数，已改用「%s」"
+                        "（商品行金额）") % (split_from, metric.get("name")))
+                       if split_from else None,
         # 截断检测/透明化用：分组查询按 max_rows+1 探测，超过则标记 truncated
         "limit": limit,
         "limit_requested": want_limit,

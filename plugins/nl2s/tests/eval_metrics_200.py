@@ -88,10 +88,13 @@ SCENARIOS = [
      "SELECT o.receiver_city k, ROUND(SUM(o.paid_amount),2) v FROM 04_fact_order o "
      "WHERE " + PAID + " GROUP BY o.receiver_city ORDER BY v DESC", "top"),
 
-    ("paid_sales", ["brand"], [], [
+    # 品牌是商品行粒度：订单级 paid_amount 直接 JOIN 明细会按行重复计数
+    # （Apple 14796 vs 正确 9097）。语义层配了 split_metric=gmv，
+    # 这里黄金值也必须用行金额，才能测得同一口径。
+    ("gmv", ["brand"], [], [
         "各品牌的销售额", "每个品牌销售额多少", "按品牌统计销售额", "分品牌看成交额",
         "各个品牌卖了多少"],
-     "SELECT p.brand k, ROUND(SUM(o.paid_amount),2) v FROM 04_fact_order o "
+     "SELECT p.brand k, ROUND(SUM(oi.line_amount),2) v FROM 04_fact_order o "
      "JOIN 05_fact_order_item oi ON o.order_id=oi.order_id "
      "JOIN 03_dim_product p ON oi.product_id=p.product_id "
      "WHERE " + PAID + " GROUP BY p.brand ORDER BY v DESC", "top"),
@@ -136,10 +139,10 @@ SCENARIOS = [
      "SELECT ROUND(SUM(paid_amount),2) v FROM 04_fact_order o "
      "WHERE " + PAID + " AND o.receiver_city='深圳'", "value"),
 
-    ("paid_sales", [], [{"dim": "brand", "value": "Apple"}], [
+    ("gmv", [], [{"dim": "brand", "value": "Apple"}], [
         "Apple 的销售额", "Apple 的销售额是多少",
         "查一下 Apple 的成交额", "Apple 卖了多少", "Apple 品牌营业额多少"],
-     "SELECT ROUND(SUM(o.paid_amount),2) v FROM 04_fact_order o "
+     "SELECT ROUND(SUM(oi.line_amount),2) v FROM 04_fact_order o "
      "JOIN 05_fact_order_item oi ON o.order_id=oi.order_id "
      "JOIN 03_dim_product p ON oi.product_id=p.product_id "
      "WHERE " + PAID + " AND p.brand='Apple'", "value"),

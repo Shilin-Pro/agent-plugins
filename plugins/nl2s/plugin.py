@@ -18,6 +18,7 @@ from . import columns as colmod
 from . import empty_repair
 from . import faq as faqmod
 from . import guard, prompt_builder, selector
+from . import redlines
 from . import sql_review
 from . import db as dbmod
 from . import metrics as metricmod
@@ -93,6 +94,24 @@ def _allowed_dbs(db):
 
 
 # ---------------------------------------------------------------- 阶段 a
+def _env_int(name, default, lo=1, hi=12):
+    """读整型环境变量并夹到安全区间（写错不崩、也不会把 prompt 撑爆）。"""
+    try:
+        return max(lo, min(hi, int(os.environ.get(name) or default)))
+    except (TypeError, ValueError):
+        return default
+
+
+# 选表召回档位（2026-11-22 扩大召回）
+# 背景：k=3/max_tables=4 时，「各个品牌分别卖出去多少钱」这类同义问法
+# 会让 04_fact_order（金额所在表）BM25 只拿 0.76 分被截掉，
+# 模型手里没有金额字段 → 只能 quantity*unit_price 硬凑。
+# 扩大召回 + 分档降级（塞不下就退 compact 渲染）比"少给表"安全得多：
+# 丢表会断 JOIN 链、让模型编列名（实测踩过 8843 事故）。
+SEL_K = _env_int("NL2S_SELECT_K", 5, 1, 10)
+SEL_MAX_TABLES = _env_int("NL2S_SELECT_MAX_TABLES", 6, 1, 12)
+
+
 def run_select(question, catalog_dir, db):
     """读 catalog + BM25 选表。返回 (detail, index)。"""
     index = selector.load_index(catalog_dir, db)
@@ -101,7 +120,8 @@ def run_select(question, catalog_dir, db):
     glossary = selector.load_glossary(catalog_dir, db)   # 缺失时为空，降级纯 BM25
     relations = selector.load_relations(catalog_dir, db)
     detail = selector.select_tables_detail(question, index, glossary=glossary,
-                                           relations=relations, k=3, max_tables=4)
+                                           relations=relations,
+                                           k=SEL_K, max_tables=SEL_MAX_TABLES)
     return detail, index
 
 
@@ -224,6 +244,10 @@ def _run(params, ctx):
                     "path": "metric",
                     "metric": mres["metric"],
                     "metric_name": mres["name"],
+                    # 粒度切换透明化：订单级指标按商品维度拆分时自动改用行级指标，
+                    # 调用方要把 split_note 显示出来，否则用户不知道口径变了。
+                    "metric_split_from": mres.get("split_from"),
+                    "metric_split_note": mres.get("split_note"),
                     "metric_unit": mres.get("unit") or "",
                     "metric_dims": mres.get("dims") or [],
                     "metric_filters": mres.get("filters") or [],
@@ -318,11 +342,25 @@ def _run(params, ctx):
     if srag_info.get("layer") != "off":
         trace["schema_rag"] = srag_info
 
-    # ---- 阶段 b：拼 prompt（只含选中的 1~3 张表）
+    # ---- 阶段 b：拼 prompt（含选中的表 + 固定红线）
     tb = time.time()
     prompt, pmeta = run_prompt(question, catalog_dir, db, tables,
                                glossary_hits, max_rows,
                                join_hints=detail.get("join_hints"))
+    # 业务红线**固定注入**（2026-11-22）：不再依赖 glossary 检索命中。
+    # 实测「各品牌的销售额」能检索到红线，「各个品牌卖出去多少钱」一个词都
+    # 匹配不上 → 红线丢失 → 模型用 quantity*unit_price 硬凑。
+    # 红线是硬约束，必须每次都带；插在表结构之前，避免被长表格淹没。
+    try:
+        prompt, rl_meta = redlines.inject(prompt, db, catalog_dir=catalog_dir)
+        trace["redlines"] = rl_meta
+        if rl_meta.get("chars"):
+            trace["stages"]["redlines"] = "%d 字/状态组%d" % (
+                rl_meta["chars"], rl_meta.get("status_groups") or 0)
+    except Exception as e:  # noqa: BLE001  红线注入失败绝不能拖垮主链路
+        trace["stages"]["redlines_error"] = "%s: %s" % (type(e).__name__,
+                                                        str(e)[:100])
+    pmeta = dict(pmeta, prompt_chars=len(prompt))
     prompt_ms = int((time.time() - tb) * 1000)
     trace["stages"]["prompt_ms"] = prompt_ms
     trace["prompt_chars"] = pmeta["prompt_chars"]
