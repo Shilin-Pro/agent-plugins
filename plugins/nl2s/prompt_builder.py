@@ -16,8 +16,15 @@ import re
 
 from . import colindex
 
-MAX_PROMPT_CHARS = 2000   # 硬上限，contract 第 8 节
-DOC_BUDGET = 1400         # 表结构正文预算（指令 + 头部约 550 字符）
+# 硬上限：2000 是本地 qwen3.5:4b / num_ctx=4096 时代的约束（8843 字符会被
+# 截断 65% 并编造 c.city_name）。当前 SQL 生成已切到云端 deepseek-flash
+# （64K+ 上下文），该上限成了过时枷锁：规则头 1185 + 单表 1002 + glossary
+# 已顶满 2000，检索到的红线一注入就把表结构挤到 truncated，paid_amount
+# 字段消失——从"省 token"反噬成"看不见字段→编造列名"。
+# 提到 6000：放得下完整规则头 + 3 张表 + 检索知识，仍远低于云端上限。
+# 若未来换回本地小模型，用环境变量调回 2000 即可，不必改代码。
+MAX_PROMPT_CHARS = int(os.environ.get("NL2S_MAX_PROMPT_CHARS") or 6000)
+DOC_BUDGET = 1400         # 表结构正文预算（保留：子集枚举的内部参考值）
 
 # ---------------------------------------------------------------- 不可信内容隔离
 # catalog 里的表名/字段名/说明来自 Excel 表头，是**不可信输入**：

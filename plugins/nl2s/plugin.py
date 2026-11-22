@@ -21,7 +21,24 @@ from . import guard, prompt_builder, selector
 from . import sql_review
 from . import db as dbmod
 from . import metrics as metricmod
+from . import schema_rag
 from .compat import guarded, MANIFEST, ERRORS
+
+# 表结构知识 RAG 开关（默认开；NL2S_SCHEMARAG=0 可关，便于 A/B 对比）
+def schemarag_enabled():
+    return os.environ.get("NL2S_SCHEMARAG", "1") not in ("0", "false", "False")
+
+
+def srag_budget():
+    """注入 prompt 的表结构知识字符预算。
+
+    随 MAX_PROMPT_CHARS（默认 6000）一起放宽到 900：够放 3~4 条完整
+    红线/口径，仍不到总预算的 1/6，不会挤压表结构。
+    """
+    try:
+        return max(0, int(os.environ.get("NL2S_SCHEMARAG_BUDGET") or 900))
+    except (TypeError, ValueError):
+        return 900
 
 PLUGIN = "nl2s"
 VERSION = "1.2.0"
@@ -269,6 +286,37 @@ def _run(params, ctx):
                         "hits": len(faq_info.get("hits") or []),
                         "ms": faq_info.get("ms"),
                         "terms": [h.get("term") for h in (faq_info.get("hits") or [])]}
+
+    # ---- 阶段 b0b：表结构知识 RAG（六段式红线/口径，v1.3.0）
+    # 知识源 = schema_rag 从真实 catalog+semantics 生成的六段式文档，已切块入向量库。
+    # 命中转 glossary_hits 走与 FAQ 相同的注入通道；预算受限，绝不挤压表结构。
+    # 任何异常都降级——知识层不能阻塞主链路。
+    ts = time.time()
+    srag_info = {"layer": "off", "hits": [], "ms": 0}
+    if schemarag_enabled():
+        try:
+            from plugins.kb.kbcore.kbstore import KBStore
+            store = KBStore()
+            try:
+                srag_hits = schema_rag.retrieve(
+                    question, store, top_k=2,
+                    budget_chars=srag_budget(),
+                    exclude_terms=[str(h.get("term") or "")
+                                   for h in glossary_hits])
+            finally:
+                store.close()
+            if srag_hits:
+                glossary_hits = glossary_hits + srag_hits
+                srag_info = {"layer": "hit", "hits": len(srag_hits),
+                             "ms": int((time.time() - ts) * 1000),
+                             "terms": [h.get("term") for h in srag_hits]}
+        except Exception as e:  # noqa: BLE001  RAG 层异常绝不影响主链路
+            srag_info = {"layer": "error", "hits": 0,
+                         "ms": int((time.time() - ts) * 1000),
+                         "error": str(e)[:120]}
+    trace["stages"]["schema_rag_ms"] = srag_info["ms"]
+    if srag_info.get("layer") != "off":
+        trace["schema_rag"] = srag_info
 
     # ---- 阶段 b：拼 prompt（只含选中的 1~3 张表）
     tb = time.time()

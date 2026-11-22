@@ -55,6 +55,7 @@ SUITES = [
     ("orchestrator.tests.test_agent_loop", "工具循环·预算与失败传递", "offline"),
     ("plugins.nl2s.semantics_lint", "语义配置对账 lint", "offline"),
     ("plugins.nl2s.tests.selftest_prompt", "prompt 拼装·主表必选", "offline"),
+    ("plugins.nl2s.tests.selftest_schema_rag", "表结构知识RAG·六段式+重叠切块", "offline"),
     ("plugins.nl2s.tests.selftest_faq", "FAQ+RAG 口径知识层", "offline"),
     ("plugins.nl2s.tests.selftest_empty_repair", "空结果修复回路", "offline"),
     ("plugins.nl2s.tests.selftest_columns", "执行前校验·表名/别名/列名", "offline"),

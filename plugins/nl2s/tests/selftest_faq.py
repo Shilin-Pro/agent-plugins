@@ -8,7 +8,7 @@
      （「销售额的时间怎么算」→ 销售额口径 + 时间基准防错一起注入）；
   4. 降级：embed 失败 → 纯关键词兜底；失败后进程级冷却（不再调 embed）；
   5. 向量缓存：同内容第二次 lookup 不重算条目向量；改一条只重算一条；
-  6. 注入：hits 走 build_prompt 的 glossary 通道，prompt 含口径文本且 ≤2000。
+  6. 注入：hits 走 build_prompt 的 glossary 通道，prompt 含口径文本且不超硬上限。
 
 隔离原则：所有 lookup 一律用 tmp faq_root（复制真实文档）——fake 向量绝不
 写进真实 data/faq 的 .vec_cache.json，否则真实调用会命中错误向量。
@@ -282,8 +282,13 @@ def t_inject_and_switch():
             max_rows=100, glossary_hits=hits, join_hints=[])
         check("注入后 prompt 含口径文本",
               "实付" in prompt or "数据最新时间" in prompt, prompt[-300:])
-        check("注入后 prompt 仍 ≤2000 预算", meta["prompt_chars"] <= 2000,
-              str(meta["prompt_chars"]))
+        # 上限取自 prompt_builder（2026-11-22 已从 2000 放宽到 6000：
+        # 云端 deepseek-flash 上下文足够；2000 反而把 paid_amount 字段挤掉，
+        # 导致模型看不见列而编造）。这里断言"不超当前硬上限且留有余量"，
+        # 不再硬编码 2000，避免下次调参又假失败。
+        cap = prompt_builder.MAX_PROMPT_CHARS
+        check("注入后 prompt 不超硬上限（%d）" % cap,
+              meta["prompt_chars"] <= cap, str(meta["prompt_chars"]))
         check("主表主键字段未被口径挤掉", "order_id" in prompt,
               prompt[:400])
     finally:

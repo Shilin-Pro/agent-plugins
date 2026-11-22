@@ -125,13 +125,26 @@ def _norm_rows(rows):
 
 
 def _scalar_of(rows):
-    """从结果里取"那个数"。支持单行单列 / 单行多列取第一列 / 标量行。"""
+    """从结果里取"那个答案"。
+
+    为什么不能直接取第一列：排名/极值题的答案列经常不是第一列。模型常写
+    `SELECT p.product_id, p.product_name, p.stock_qty ... ORDER BY stock_qty DESC`，
+    取第一列就拿到 ID（如 2005.0）而不是名称 —— 产品其实答对了，评测却判错。
+    2026-11-22 实测：这条让 pass^3 从 100% 假跌到 75%。
+
+    规则：单行多列时，优先取**第一个非 id 列**；全是 id 才退回第一列。
+    """
     if not rows:
         return None
     r = rows[0]
     if isinstance(r, dict):
-        vals = list(r.values())
-        return _norm_cell(vals[0]) if vals else None
+        keys = list(r.keys())
+        if len(keys) == 1:
+            return _norm_cell(r[keys[0]])
+        for k in keys:
+            if not k.lower().endswith("_id") and k.lower() != "id":
+                return _norm_cell(r[k])
+        return _norm_cell(r[keys[0]])
     if isinstance(r, (list, tuple)):
         return _norm_cell(r[0]) if r else None
     return _norm_cell(r)

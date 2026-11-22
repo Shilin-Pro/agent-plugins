@@ -215,6 +215,39 @@ OBS_MAX_CHARS = 4000       # agent_loop.py:55  单条观察上限
   不要打开成 CI 门禁——否则永远是红的。
 - **状态**：校验器 ✅ 已完成；漂移修复 ⬜ 未做（需要动 e2s 生成器或用例）。
 
+### P1-0 表结构知识 RAG（六段式红线 → 向量库 → 检索注入）✅ 已落地
+
+借鉴用户提供的 RAG 知识库文档格式（表名/业务描述/字段/业务规则/表间关联/
+核心红线/常用查询示例），把这套「红线 + 正反例」的最强 few-shot 做成可复用管线：
+
+- **生成器** `plugins/nl2s/schema_rag.py:generate_db_docs()`：从真实
+  `data/catalog/*.md` + `data/semantics/*.json` 生成六段式文档，**零编造**——
+  表名/字段/状态口径全部搬运自真实 schema，不调 LLM 自由发挥；
+  `lint_doc()` 校验每个反引号引用都能在 catalog/semantics 找到。
+  excel_import 实测 10 份文档，**lint 0 问题**。
+- **重叠切块** `schema_rag.chunk_overlap()`：相邻块重复尾部 160 字符（整行回退，
+  不切碎行）。因红线/正反例常跨块（"必须用 subtotal" + "绝不能用 pay_amount"
+  分在两行），零重叠会把它们切开，检索只命中一半。
+- **入库** `schema_rag.ingest()`：复用 `kb.kbcore` 的 KBStore/embedder，
+  父段 1200 / 子段 300，hash 幂等（重复入库全跳过）。实测 10 份 → 44 块，
+  全部带向量。跑法：
+  `python -c "from plugins.nl2s import schema_rag as s; from plugins.kb.kbcore import kbstore,embedder; st=kbstore.KBStore(); s.ingest('excel_import',st,embedder.embed); st.close()"`
+- **检索注入** `schema_rag.retrieve()` → `plugin.py` 阶段 b0b：
+  命中转 glossary_hits 格式，走 `prompt_builder._header()` 现成注入口，
+  与 FAQ 层同样的异常隔离（RAG 挂了不影响主链路）。开关
+  `NL2S_SCHEMARAG=0` 可关，`NL2S_SCHEMARAG_BUDGET` 控预算。
+
+**Prompt 预算上调（关键决策）**：`MAX_PROMPT_CHARS` 从 2000 提到 6000
+（可用 `NL2S_MAX_PROMPT_CHARS` 覆盖）。理由：2000 是本地 qwen3.5:4b /
+num_ctx=4096 时代的约束，当前 SQL 生成已切云端 deepseek-flash（64K+）。
+旧的 2000 下规则头就占 1185，注入任何检索知识都会把表结构挤到
+`truncated`，`paid_amount` 字段消失——从"省 token"反噬成"看不见字段→编造列名"。
+实测提到 6000 后：单表 + 3 条检索知识仅 2700 字符、`render_mode=full`、
+字段全在；多表题从 2000 截断变 4067 full。
+
+**验收**：`python -m plugins.nl2s.tests.selftest_schema_rag`（15 条全过，
+fake embedder 全离线）；已注册进 `run_all_tests.py`。
+
 ### P1-1 让工具循环看得见 kb 的结果（审计 R2）
 
 - **问题**：`agent_loop.py` 的 `observation()` 只认 `rows`，`_shrink` 不裁剪 `hits`（40 条原样进 prompt）——第 4 个插件 kb 在工具循环里模型看不到检索内容

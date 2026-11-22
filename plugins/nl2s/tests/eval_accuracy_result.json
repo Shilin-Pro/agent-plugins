@@ -2,9 +2,9 @@
   "db": "excel_import",
   "n": 22,
   "exec_ok": 22,
-  "shape_ok": 22,
-  "value_ok": 21,
-  "accuracy_pct": 95.45,
+  "shape_ok": 21,
+  "value_ok": 19,
+  "accuracy_pct": 86.36,
   "metric_path": 0,
   "rows": [
     {
@@ -17,15 +17,15 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT pay_channel, COUNT(*) AS payment_count FROM excel_import.06_fact_payment GROUP BY pay_channel LIMIT 100",
+      "sql": "SELECT pay_channel, COUNT(*) AS payment_count FROM excel_import.06_fact_payment WHERE pay_status = 'success' GROUP BY pay_channel LIMIT 100",
       "rows": [
         {
           "pay_channel": "alipay",
-          "payment_count": 8
+          "payment_count": 6
         },
         {
           "pay_channel": "wechat",
-          "payment_count": 8
+          "payment_count": 7
         },
         {
           "pay_channel": "unionpay",
@@ -46,12 +46,12 @@
       ],
       "path": "llm",
       "repairs": 0,
-      "prompt_chars": 2000,
-      "elapsed_ms": 1053,
+      "prompt_chars": 4803,
+      "elapsed_ms": 1271,
       "exec_ok": true,
       "shape_ok": true,
-      "value_ok": true,
-      "note": ""
+      "value_ok": false,
+      "note": "值不符：期望 ('alipay', 8.0) 实得 ('alipay', 6.0)"
     },
     {
       "question": "各快递公司的发货单量",
@@ -92,8 +92,8 @@
       ],
       "path": "llm",
       "repairs": 0,
-      "prompt_chars": 1998,
-      "elapsed_ms": 818,
+      "prompt_chars": 4377,
+      "elapsed_ms": 1015,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -109,8 +109,12 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT warehouse, COUNT(*) AS shipment_count FROM excel_import.07_fact_shipment GROUP BY warehouse LIMIT 100",
+      "sql": "SELECT warehouse, COUNT(*) AS shipment_count FROM `excel_import`.`07_fact_shipment` GROUP BY warehouse ORDER BY shipment_count DESC LIMIT 100",
       "rows": [
+        {
+          "warehouse": "天津仓",
+          "shipment_count": 6
+        },
         {
           "warehouse": "深圳仓",
           "shipment_count": 5
@@ -118,10 +122,6 @@
         {
           "warehouse": "武汉仓",
           "shipment_count": 4
-        },
-        {
-          "warehouse": "天津仓",
-          "shipment_count": 6
         }
       ],
       "cols": [
@@ -130,8 +130,8 @@
       ],
       "path": "llm",
       "repairs": 0,
-      "prompt_chars": 1996,
-      "elapsed_ms": 767,
+      "prompt_chars": 4375,
+      "elapsed_ms": 1037,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -147,19 +147,19 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT ROUND(AVG(rating), 4) FROM `excel_import`.`09_fact_review` LIMIT 100",
+      "sql": "SELECT ROUND(AVG(rating),4) FROM `excel_import`.`09_fact_review` LIMIT 100",
       "rows": [
         {
-          "ROUND(AVG(rating), 4)": 4.0
+          "ROUND(AVG(rating),4)": 4.0
         }
       ],
       "cols": [
-        "ROUND(AVG(rating), 4)"
+        "ROUND(AVG(rating),4)"
       ],
       "path": "llm",
       "repairs": 0,
-      "prompt_chars": 1936,
-      "elapsed_ms": 811,
+      "prompt_chars": 3851,
+      "elapsed_ms": 1033,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -186,8 +186,8 @@
       ],
       "path": "llm",
       "repairs": 0,
-      "prompt_chars": 1833,
-      "elapsed_ms": 1606,
+      "prompt_chars": 4612,
+      "elapsed_ms": 2338,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -236,8 +236,8 @@
       ],
       "path": "llm",
       "repairs": 0,
-      "prompt_chars": 2000,
-      "elapsed_ms": 2157,
+      "prompt_chars": 4824,
+      "elapsed_ms": 3364,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -253,7 +253,7 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT refund_type, COUNT(*) AS refund_count FROM excel_import.08_fact_refund GROUP BY refund_type LIMIT 100",
+      "sql": "SELECT refund_type, COUNT(*) AS refund_count FROM excel_import.08_fact_refund GROUP BY refund_type ORDER BY refund_count DESC LIMIT 100",
       "rows": [
         {
           "refund_type": "refund_only",
@@ -274,8 +274,8 @@
       ],
       "path": "llm",
       "repairs": 0,
-      "prompt_chars": 2000,
-      "elapsed_ms": 2025,
+      "prompt_chars": 4824,
+      "elapsed_ms": 2150,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -291,7 +291,7 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT ship_status, COUNT(*) AS shipment_count FROM excel_import.07_fact_shipment GROUP BY ship_status LIMIT 100",
+      "sql": "SELECT ship_status, COUNT(*) AS shipment_count FROM excel_import.07_fact_shipment GROUP BY ship_status ORDER BY shipment_count DESC LIMIT 100",
       "rows": [
         {
           "ship_status": "delivered",
@@ -308,8 +308,8 @@
       ],
       "path": "llm",
       "repairs": 0,
-      "prompt_chars": 2000,
-      "elapsed_ms": 694,
+      "prompt_chars": 4778,
+      "elapsed_ms": 1273,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -325,21 +325,23 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT order_id, receive_time FROM `excel_import`.`07_fact_shipment` WHERE receive_time IS NOT NULL ORDER BY receive_time DESC LIMIT 1",
+      "sql": "SELECT o.order_id, o.order_no, s.receive_time FROM excel_import.`07_fact_shipment` s JOIN excel_import.`04_fact_order` o ON s.order_id = o.order_id WHERE s.receive_time IS NOT NULL ORDER BY s.receive_time DESC LIMIT 1",
       "rows": [
         {
           "order_id": 3019,
+          "order_no": "SO202605150019",
           "receive_time": "2026-05-19 09:55:00"
         }
       ],
       "cols": [
         "order_id",
+        "order_no",
         "receive_time"
       ],
       "path": "llm",
       "repairs": 0,
-      "prompt_chars": 1996,
-      "elapsed_ms": 2338,
+      "prompt_chars": 3805,
+      "elapsed_ms": 2053,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -355,7 +357,7 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT COUNT(*) FROM `excel_import`.`06_fact_payment` WHERE pay_channel = 'credit_card' LIMIT 100",
+      "sql": "SELECT COUNT(*) FROM `excel_import`.`06_fact_payment` WHERE installments > 1 LIMIT 100",
       "rows": [
         {
           "COUNT(*)": 1
@@ -366,8 +368,8 @@
       ],
       "path": "llm",
       "repairs": 0,
-      "prompt_chars": 2000,
-      "elapsed_ms": 824,
+      "prompt_chars": 4212,
+      "elapsed_ms": 1813,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -383,10 +385,10 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT COUNT(DISTINCT order_id) FROM `excel_import`.`04_fact_order` WHERE discount_amount > 0 LIMIT 100",
+      "sql": "SELECT COUNT(DISTINCT order_id) FROM `excel_import`.`04_fact_order` WHERE coupon_code IS NOT NULL AND coupon_code <> '' LIMIT 100",
       "rows": [
         {
-          "COUNT(DISTINCT order_id)": 6
+          "COUNT(DISTINCT order_id)": 17
         }
       ],
       "cols": [
@@ -394,12 +396,12 @@
       ],
       "path": "llm",
       "repairs": 0,
-      "prompt_chars": 2000,
-      "elapsed_ms": 2568,
+      "prompt_chars": 4078,
+      "elapsed_ms": 2426,
       "exec_ok": true,
       "shape_ok": true,
-      "value_ok": false,
-      "note": "值不符：期望 (17.0,) 实得 (6.0,)"
+      "value_ok": true,
+      "note": ""
     },
     {
       "question": "所有订单的优惠金额合计是多少",
@@ -422,8 +424,8 @@
       ],
       "path": "llm",
       "repairs": 0,
-      "prompt_chars": 2000,
-      "elapsed_ms": 2442,
+      "prompt_chars": 4901,
+      "elapsed_ms": 1769,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -439,19 +441,19 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT SUM(freight_amount) FROM `excel_import`.`04_fact_order` LIMIT 100",
+      "sql": "SELECT ROUND(COALESCE(SUM(freight_amount), 0), 2) AS total_freight FROM `excel_import`.`04_fact_order` LIMIT 100",
       "rows": [
         {
-          "SUM(freight_amount)": 62.0
+          "total_freight": 62.0
         }
       ],
       "cols": [
-        "SUM(freight_amount)"
+        "total_freight"
       ],
       "path": "llm",
       "repairs": 0,
-      "prompt_chars": 2000,
-      "elapsed_ms": 1889,
+      "prompt_chars": 4868,
+      "elapsed_ms": 2148,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -467,7 +469,7 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT ROUND(SUM(quantity) * 1.0 / COUNT(DISTINCT order_id), 4) FROM excel_import.05_fact_order_item LIMIT 100",
+      "sql": "SELECT ROUND(SUM(quantity) * 1.0 / COUNT(DISTINCT order_id), 4) FROM `excel_import`.`05_fact_order_item` LIMIT 100",
       "rows": [
         {
           "ROUND(SUM(quantity) * 1.0 / COUNT(DISTINCT order_id), 4)": 1.3
@@ -478,8 +480,8 @@
       ],
       "path": "llm",
       "repairs": 0,
-      "prompt_chars": 1971,
-      "elapsed_ms": 1241,
+      "prompt_chars": 4606,
+      "elapsed_ms": 990,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -495,101 +497,122 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT c.customer_id, COUNT(DISTINCT o.order_id) AS order_count FROM excel_import.04_fact_order o JOIN excel_import.02_dim_customer c ON o.customer_id = c.customer_id GROUP BY c.customer_id ORDER BY order_count DESC LIMIT 100",
+      "sql": "SELECT c.customer_id, c.customer_name, COUNT(DISTINCT o.order_id) AS order_count FROM excel_import.`04_fact_order` o JOIN excel_import.`02_dim_customer` c ON o.customer_id = c.customer_id GROUP BY c.customer_id, c.customer_name ORDER BY order_count DESC LIMIT 100",
       "rows": [
         {
           "customer_id": 1001,
+          "customer_name": "张伟",
           "order_count": 1
         },
         {
           "customer_id": 1002,
+          "customer_name": "李娜",
           "order_count": 1
         },
         {
           "customer_id": 1003,
+          "customer_name": "王强",
           "order_count": 1
         },
         {
           "customer_id": 1004,
+          "customer_name": "刘敏",
           "order_count": 1
         },
         {
           "customer_id": 1005,
+          "customer_name": "陈杰",
           "order_count": 1
         },
         {
           "customer_id": 1006,
+          "customer_name": "杨静",
           "order_count": 1
         },
         {
           "customer_id": 1007,
+          "customer_name": "赵磊",
           "order_count": 1
         },
         {
           "customer_id": 1008,
+          "customer_name": "黄丽",
           "order_count": 1
         },
         {
           "customer_id": 1009,
+          "customer_name": "周涛",
           "order_count": 1
         },
         {
           "customer_id": 1010,
+          "customer_name": "吴芳",
           "order_count": 1
         },
         {
           "customer_id": 1011,
+          "customer_name": "徐鹏",
           "order_count": 1
         },
         {
           "customer_id": 1012,
+          "customer_name": "孙悦",
           "order_count": 1
         },
         {
           "customer_id": 1013,
+          "customer_name": "马超",
           "order_count": 1
         },
         {
           "customer_id": 1014,
+          "customer_name": "朱琳",
           "order_count": 1
         },
         {
           "customer_id": 1015,
+          "customer_name": "胡斌",
           "order_count": 1
         },
         {
           "customer_id": 1016,
+          "customer_name": "郭婷",
           "order_count": 1
         },
         {
           "customer_id": 1017,
+          "customer_name": "林峰",
           "order_count": 1
         },
         {
           "customer_id": 1018,
+          "customer_name": "何雨",
           "order_count": 1
         },
         {
           "customer_id": 1019,
+          "customer_name": "罗刚",
           "order_count": 1
         },
         {
           "customer_id": 1020,
+          "customer_name": "谢倩",
           "order_count": 1
         }
       ],
       "cols": [
         "customer_id",
+        "customer_name",
         "order_count"
       ],
       "path": "llm",
       "repairs": 0,
-      "prompt_chars": 2000,
-      "elapsed_ms": 1375,
+      "prompt_chars": 3349,
+      "elapsed_ms": 1228,
       "exec_ok": true,
-      "shape_ok": true,
-      "value_ok": true,
-      "note": ""
+      "shape_ok": false,
+      "value_ok": false,
+      "note": "列数 3 vs 2"
     },
     {
       "question": "有库存但从未卖出过的商品有多少个",
@@ -601,19 +624,19 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT COUNT(*) FROM `excel_import`.`03_dim_product` p WHERE p.stock_qty > 0 AND NOT EXISTS (SELECT 1 FROM `excel_import`.`05_fact_order_item` oi WHERE oi.product_id = p.product_id) LIMIT 100",
+      "sql": "SELECT COUNT(DISTINCT p.product_id) FROM excel_import.03_dim_product p WHERE p.stock_qty > 0 AND NOT EXISTS (SELECT 1 FROM excel_import.05_fact_order_item oi WHERE oi.product_id = p.product_id) LIMIT 100",
       "rows": [
         {
-          "COUNT(*)": 15
+          "COUNT(DISTINCT p.product_id)": 19
         }
       ],
       "cols": [
-        "COUNT(*)"
+        "COUNT(DISTINCT p.product_id)"
       ],
       "path": "llm",
-      "repairs": 1,
-      "prompt_chars": 1938,
-      "elapsed_ms": 4020,
+      "repairs": 0,
+      "prompt_chars": 3200,
+      "elapsed_ms": 2071,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -629,7 +652,7 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT p.brand, ROUND(AVG(r.rating),4) AS avg_rating FROM excel_import.09_fact_review r JOIN excel_import.03_dim_product p ON r.product_id = p.product_id GROUP BY p.brand LIMIT 100",
+      "sql": "SELECT p.brand, ROUND(AVG(r.rating),4) AS avg_rating FROM excel_import.`09_fact_review` r JOIN excel_import.`03_dim_product` p ON r.product_id = p.product_id GROUP BY p.brand LIMIT 100",
       "rows": [
         {
           "brand": "Apple",
@@ -690,8 +713,8 @@
       ],
       "path": "llm",
       "repairs": 0,
-      "prompt_chars": 1937,
-      "elapsed_ms": 3036,
+      "prompt_chars": 3996,
+      "elapsed_ms": 2348,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -707,23 +730,25 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT order_id FROM excel_import.08_fact_refund ORDER BY refund_amount DESC, refund_id ASC LIMIT 1",
+      "sql": "SELECT o.order_no, SUM(r.refund_amount) AS refund_amount FROM excel_import.`08_fact_refund` r JOIN excel_import.`04_fact_order` o ON r.order_id = o.order_id WHERE r.refund_status = 'completed' GROUP BY o.order_id, o.order_no ORDER BY refund_amount DESC, o.order_id ASC LIMIT 1",
       "rows": [
         {
-          "order_id": 3009
+          "order_no": "SO202602200009",
+          "refund_amount": 799.0
         }
       ],
       "cols": [
-        "order_id"
+        "order_no",
+        "refund_amount"
       ],
       "path": "llm",
       "repairs": 0,
-      "prompt_chars": 2000,
-      "elapsed_ms": 4057,
+      "prompt_chars": 4978,
+      "elapsed_ms": 4894,
       "exec_ok": true,
       "shape_ok": true,
-      "value_ok": true,
-      "note": ""
+      "value_ok": false,
+      "note": "值不符：期望 (3009,) 实得 ('SO202602200009', 799.0)"
     },
     {
       "question": "各退款类型的退款金额合计是多少",
@@ -756,8 +781,8 @@
       ],
       "path": "llm",
       "repairs": 0,
-      "prompt_chars": 2000,
-      "elapsed_ms": 2184,
+      "prompt_chars": 4829,
+      "elapsed_ms": 1848,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -773,7 +798,7 @@
       "ok": true,
       "error_code": null,
       "error_msg": "",
-      "sql": "SELECT COUNT(DISTINCT category_id) FROM `excel_import`.`01_dim_category` WHERE category_level = 1 AND is_active = 1 LIMIT 100",
+      "sql": "SELECT COUNT(DISTINCT category_id) FROM excel_import.01_dim_category WHERE category_level = 1 AND is_active = 1 LIMIT 100",
       "rows": [
         {
           "COUNT(DISTINCT category_id)": 6
@@ -784,8 +809,8 @@
       ],
       "path": "llm",
       "repairs": 0,
-      "prompt_chars": 1784,
-      "elapsed_ms": 2450,
+      "prompt_chars": 2786,
+      "elapsed_ms": 2769,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -812,8 +837,8 @@
       ],
       "path": "llm",
       "repairs": 0,
-      "prompt_chars": 1920,
-      "elapsed_ms": 1948,
+      "prompt_chars": 4818,
+      "elapsed_ms": 1324,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,
@@ -850,8 +875,8 @@
       ],
       "path": "llm",
       "repairs": 0,
-      "prompt_chars": 1932,
-      "elapsed_ms": 1715,
+      "prompt_chars": 3027,
+      "elapsed_ms": 959,
       "exec_ok": true,
       "shape_ok": true,
       "value_ok": true,

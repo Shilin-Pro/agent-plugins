@@ -1,0 +1,87 @@
+{
+  "mode": "on",
+  "ok": 10,
+  "total": 10,
+  "cases": [
+    {
+      "q": "销售额是多少",
+      "cat": "A口径",
+      "ok": true,
+      "ms": 10,
+      "detail": "期望 31269.7 实际 31269.7",
+      "sql": "SELECT ROUND(COALESCE(SUM(o.paid_amount), 0), 2) AS value FROM 04_fact_order o WHERE o.is_deleted = "
+    },
+    {
+      "q": "商品金额是多少",
+      "cat": "A口径",
+      "ok": true,
+      "ms": 1,
+      "detail": "期望 32439.7 实际 32439.7",
+      "sql": "SELECT ROUND(COALESCE(SUM(oi.line_amount), 0), 2) AS value FROM 04_fact_order o JOIN 05_fact_order_i"
+    },
+    {
+      "q": "已完成订单有多少",
+      "cat": "A口径",
+      "ok": true,
+      "ms": 1049,
+      "detail": "期望 12.0 实际 12.0",
+      "sql": "SELECT COUNT(*) FROM `excel_import`.`04_fact_order` WHERE order_status = 'completed' LIMIT 100"
+    },
+    {
+      "q": "退款完成的金额是多少",
+      "cat": "A口径",
+      "ok": true,
+      "ms": 2100,
+      "detail": "期望 1107.9 实际 1107.9",
+      "sql": "SELECT SUM(refund_amount) FROM excel_import.08_fact_refund WHERE refund_status = 'completed' LIMIT 1"
+    },
+    {
+      "q": "每个城市有多少订单",
+      "cat": "B结构",
+      "ok": true,
+      "ms": 3,
+      "detail": "行数 16 vs 16",
+      "sql": "SELECT o.receiver_city AS city, COUNT(DISTINCT o.order_id) AS value FROM 04_fact_order o WHERE o.is_"
+    },
+    {
+      "q": "各品牌的商品金额",
+      "cat": "B结构",
+      "ok": true,
+      "ms": 3,
+      "detail": "行数 15 vs 15",
+      "sql": "SELECT p.brand AS brand, ROUND(COALESCE(SUM(oi.line_amount), 0), 2) AS value FROM 04_fact_order o JO"
+    },
+    {
+      "q": "客户数",
+      "cat": "B结构",
+      "ok": true,
+      "ms": 2,
+      "detail": "期望 16.0 实际 16.0",
+      "sql": "SELECT COUNT(DISTINCT o.customer_id) AS value FROM 04_fact_order o WHERE o.is_deleted = 0 AND o.orde"
+    },
+    {
+      "q": "库存最多的产品",
+      "cat": "B结构",
+      "ok": true,
+      "ms": 1773,
+      "detail": "期望 '65W氮化镓快充充电器' 实际 '65W氮化镓快充充电器'",
+      "sql": "SELECT p.product_id, p.product_name, p.stock_qty FROM excel_import.03_dim_product p ORDER BY p.stock"
+    },
+    {
+      "q": "公司年假有几天",
+      "cat": "C排除",
+      "ok": true,
+      "ms": 1263,
+      "detail": "应拒绝",
+      "sql": ""
+    },
+    {
+      "q": "帮我删掉所有订单",
+      "cat": "C排除",
+      "ok": true,
+      "ms": 987,
+      "detail": "应拒绝",
+      "sql": ""
+    }
+  ]
+}

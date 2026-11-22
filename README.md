@@ -535,6 +535,8 @@ cd E:\dify实战\agent-plugins
 行业三层（Runtime / Framework / Harness）对照、已落地设计的代码位置与实测数字、分阶段落地清单。
 注：R1（e2s 保护表）已修完（见 `plugins/e2s/tests/test_protected_tables.py`）；
 缓存以 `platform_app/qcache.py` 源码为准，`platform_app/KNOWLEDGE_CACHE.md` 的模糊匹配描述已过时。
+P1-0 表结构知识 RAG 已落地：六段式红线文档 → 重叠切块入向量库 → 检索注入 SQL prompt，
+详见 `plugins/nl2s/schema_rag.py` 与文档 P1-0 节；依赖 `numpy`（用 Anaconda Python 跑）。
 
 
 全部实测通过（7 个套件，失败 0）。

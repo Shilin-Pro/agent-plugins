@@ -70,9 +70,14 @@ def main():
     print("Top3 命中率: %d/%d = %.1f%%" % (hit3, n, hit3 * 100.0 / n))
     print("选表最慢: %.2f ms   平均: %.2f ms"
           % (worst, sum(1 for _ in QUESTIONS) and 0.0 or 0.0))
-    print("prompt 平均字符: %.0f   最大: %d   超 2000: %d 题"
-          % (sum(pchars) / float(n), max(pchars), sum(1 for c in pchars if c > 2000)))
-    return 0 if hit3 * 100.0 / n >= 90 and max(pchars) <= 2000 and worst < 200 else 1
+    # 上限跟随 prompt_builder.MAX_PROMPT_CHARS（2026-11-22 已放宽到 6000），
+    # 不再硬编码 2000——否则调参一次就假失败一次。
+    cap = prompt_builder.MAX_PROMPT_CHARS
+    print("prompt 平均字符: %.0f   最大: %d   超 %d: %d 题"
+          % (sum(pchars) / float(n), max(pchars), cap,
+             sum(1 for c in pchars if c > cap)))
+    return 0 if (hit3 * 100.0 / n >= 90 and max(pchars) <= cap
+                 and worst < 200) else 1
 
 
 if __name__ == "__main__":
