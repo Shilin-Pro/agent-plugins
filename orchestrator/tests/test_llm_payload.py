@@ -65,6 +65,20 @@ class TestPayload(unittest.TestCase):
         self.assertIn("top_k", p)
         self.assertIn("seed", p)
         self.assertEqual(p["top_p"], 1)
+        self.assertEqual(p["temperature"], 0,
+                         "确定性模式下网关也必须贪婪解码（回归：曾漏设 temp=0）")
+
+    def test_gateway_deterministic_off_uses_configured_temperature(self):
+        p = self._payload(dict(BASE_GW, deterministic=False, enable_thinking=True))
+        self.assertEqual(p["temperature"], 0.7)
+        self.assertNotIn("top_k", p)
+        self.assertNotIn("seed", p)
+        self.assertTrue(p["enable_thinking"])
+
+    def test_deepseek_deterministic_off_uses_configured_temperature(self):
+        p = self._payload(dict(BASE_DS, deterministic=False))
+        self.assertEqual(p["temperature"], 0.7)
+        self.assertEqual(p["thinking"], {"type": "disabled"})
 
     def test_is_deepseek_detection(self):
         llm._CFG = dict(BASE_DS)

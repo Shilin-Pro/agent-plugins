@@ -30,7 +30,8 @@ for _s in (sys.stdout, sys.stderr):
     except Exception:  # noqa: BLE001
         pass
 
-TMP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_tmp",
+from tests.tmp_utils import safe_tempdir  # noqa: E402
+TMP = os.path.join(safe_tempdir(),
                    "sql_disclosure")  # 显式 dir，不依赖 gettempdir()（本机返回 cwd 的坑）
 os.makedirs(TMP, exist_ok=True)
 

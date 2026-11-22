@@ -27,7 +27,7 @@ def check(name, ok, detail=""):
 
 
 def main():
-    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_tmp")
+    root = tempfile.mkdtemp(prefix="selftest_")  # 不落仓库：中断也不污染工作区
     os.makedirs(root, exist_ok=True)
     tmp = tempfile.mkdtemp(prefix="cachever_", dir=root)
     try:
@@ -85,6 +85,7 @@ def main():
               len(st.list_query_patterns(db="excel_import", include_stale=True)) == 1)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+        shutil.rmtree(root, ignore_errors=True)
 
     bad = [c for c in CASES if not c[1]]
     for name, ok, detail in CASES:

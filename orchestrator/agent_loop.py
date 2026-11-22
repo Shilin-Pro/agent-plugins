@@ -127,11 +127,13 @@ def observation(env, max_rows=OBS_MAX_ROWS):
 
 
 def run(query, manifests, tools=None, history=None, execute=None,
-        max_steps=None, timeout_s=120, deadline_s=None, trace=None):
+        max_steps=None, timeout_s=120, deadline_s=None, trace=None,
+        context_hint=""):
     """跑一次工具循环。返回 dict（字段与 main.handle 的结果对齐）。
 
     execute: 必传，(plugin, params) -> (env, info)。由 main 注入，
              这样本模块不依赖 main，也不会造成循环 import。
+    context_hint: 轻量会话背景，注入首步决策 prompt（见 router.decision_messages）。
     """
     if execute is None:
         raise ValueError("agent_loop.run 需要 execute 回调")
@@ -141,7 +143,8 @@ def run(query, manifests, tools=None, history=None, execute=None,
     t0 = time.time()
     deadline = t0 + float(deadline_s or timeout_s)
 
-    msgs = router.decision_messages(query, manifests, tools, history=history)
+    msgs = router.decision_messages(query, manifests, tools, history=history,
+                                    context_hint=context_hint)
     steps = []
     usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     llm_calls = 0

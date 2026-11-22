@@ -24,6 +24,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -31,6 +32,21 @@ import urllib.error
 import urllib.request
 
 AGENT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _bigrams(s):
+    """中文 2-gram 集合（去空白、小写）；单字也保留，短问题不至于为空。"""
+    s = re.sub(r"\s+", "", str(s or "").lower())
+    if not s:
+        return set()
+    if len(s) == 1:
+        return {s}
+    return {s[i:i + 2] for i in range(len(s) - 1)}
+
+
+def _tokens(s):
+    """英文/数字 token（字段名、表名、枚举值）。"""
+    return {t.lower() for t in re.findall(r"[A-Za-z0-9_]{2,}", str(s or ""))}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_chunk (
@@ -342,6 +358,59 @@ class SchemaStore(object):
             d["score"] = round(float(s), 4)
             out.append(d)
         return out
+
+    def search_text(self, db_name, query, k=5, kinds=None, min_score=0.01):
+        """按「查询文本」混合召回 schema 知识块（向量 + 关键词）。
+
+        为什么加：e2s 已把表结构/口径/红线切成 schema_chunk，但此前只有
+        `search(query_vec=...)`，nl2s 侧没有稳定入口；SQL 对齐失败后需要
+        "按问题关键词重新捞相关块"。本方法对调用方隐藏 embedding 细节：
+          - 有 embedding 服务：0.65*向量 + 0.35*关键词，语义词命中更好；
+          - 没有/失败：纯关键词（中文 2-gram + 英文 token），零外部依赖。
+        返回 [{score, kind, table_name, heading, text, payload, via}]。
+        """
+        query = str(query or "").strip()
+        if not query:
+            return []
+        vec = []
+        if embed_available():
+            try:
+                vs = embed_texts([query])
+                vec = (vs or [[]])[0] or []
+            except Exception:  # noqa: BLE001  向量不可用→关键词兜底
+                vec = []
+        rows = self.chunks(db_name)
+        if kinds:
+            rows = [r for r in rows if r.get("kind") in kinds]
+        q_bg = _bigrams(query)
+        q_tk = _tokens(query)
+        scored = []
+        for r in rows:
+            text = "%s %s %s" % (r.get("heading") or "",
+                                 r.get("table_name") or "",
+                                 r.get("text") or "")
+            kw = 0.0
+            if q_bg or q_tk:
+                have_bg = _bigrams(text)
+                have_tk = _tokens(text)
+                hit_bg = len(q_bg & have_bg) / max(1, len(q_bg))
+                hit_tk = len(q_tk & have_tk) / max(1, len(q_tk))
+                kw = 0.6 * hit_bg + 0.4 * hit_tk
+            vs = 0.0
+            if vec and r.get("embedding") is not None:
+                try:
+                    vs = cosine(vec, _from_blob(r["embedding"]))
+                except Exception:  # noqa: BLE001
+                    vs = 0.0
+            score = (0.65 * vs + 0.35 * kw) if vec and vs else kw
+            if score >= min_score:
+                d = {k: r.get(k) for k in
+                     ("kind", "table_name", "heading", "text", "payload")}
+                d["score"] = round(float(score), 4)
+                d["via"] = "vector+keyword" if vs else "keyword"
+                scored.append(d)
+        scored.sort(key=lambda x: -x["score"])
+        return scored[:max(1, int(k))]
 
     def chunks(self, db_name, kind=None, table_name=None):
         """原样取块（不排序、不算相似度），给"看知识库内容"用。"""

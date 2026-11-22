@@ -29,7 +29,7 @@ def check(name, ok, detail=""):
 
 
 def main():
-    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_tmp")
+    root = tempfile.mkdtemp(prefix="selftest_")  # 不落仓库：中断也不污染工作区
     os.makedirs(root, exist_ok=True)
     tmp = tempfile.mkdtemp(prefix="stats_", dir=root)
     db = os.path.join(tmp, "p.db")
@@ -111,6 +111,7 @@ def main():
             else:
                 os.environ[k] = v
         shutil.rmtree(tmp, ignore_errors=True)
+        shutil.rmtree(root, ignore_errors=True)
 
     bad = [c for c in CASES if not c[1]]
     for name, ok, detail in CASES:

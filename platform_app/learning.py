@@ -33,7 +33,12 @@ SYSTEM = """你是业务数据问答系统的「知识纠偏员」。用户对�
    - 信息不够 → 提一个**用户能直接回答**的澄清问题；
      如果选项能从给定枚举/口径里取，必须给 options（用户点选，不让他打字）
 3. 规则候选只能引用【真实结构】里存在的表和列（列写成 表名.列名）。
-4. 不确定就不要编。宁可多问一句，也不要把猜测写成规则。
+4. 候选必须是**可执行的数据口径**：字段 / 过滤条件 / 聚合 / 关联。
+   **禁止**把"遇到某类问题应该怎样回答"的答题策略写成候选
+   （例如"询问最多/最高时要做并列处理"这种不属于数据口径，应转为澄清或判定信息不足）。
+5. 不确定就不要编。宁可多问一句，也不要把猜测写成规则。
+6. **只问缺失且必要的一个点**：纠正里已经说清楚的部分不要重复问；
+   例如用户说"按销量排序"，就不要反问"是不是按销量"；只有当确实缺口径/字段时才问。
 
 只输出 JSON，不要解释：
 {"category":"filter",
@@ -42,8 +47,47 @@ SYSTEM = """你是业务数据问答系统的「知识纠偏员」。用户对�
  "clarify":null,
  "candidate":{"kind":"rule","text":"…","tables":["…"],"columns":["表.列"]}}
 need_clarify=true 时 candidate 必须为 null，clarify 形如
-{"question":"按哪种状态统计？","options":["已完成","已发货","已退款"]}。
+{"question":"按哪种状态统计？","options":["已完成","已发货","已退款","取消"]}。
 """
+
+# 像"答题策略/元规则"而不是数据口径的候选（这类进知识库只会污染检索）
+_META_RULE_RE = re.compile(
+    r"(询问|提问|遇到.{0,6}问题|问题时应|回答时|需返回全部|应当先|应该先|"
+    r"先按分组|再用等值|如果是问)")
+_CONCRETE_RE = re.compile(
+    r"(=|!=|<>|>=|<=|SUM\(|COUNT\(|AVG\(|MAX\(|MIN\(|WHERE|GROUP BY|"
+    r"order_status|refund_status|status\s*[=:]|字段名|列名)", re.I)
+
+
+def _looks_meta_rule(text):
+    """候选是不是"答题策略"而非可执行口径。"""
+    t = (text or "").strip()
+    if not t:
+        return False
+    return bool(_META_RULE_RE.search(t)) and not bool(_CONCRETE_RE.search(t))
+
+
+def _norm_ref(x, db_name, tables):
+    """把候选引用归一化成 catalog 里的裸表名/列名。
+
+    LLM 经常写全限定名 `excel_import.03_dim_product`；知识卡 db 可能为空，
+    以前不剥前缀 → 明明存在的表被判"不存在"（用户截图实测）。
+    """
+    x = str(x or "").strip("` ")
+    if not x:
+        return x
+    if "." in x:
+        prefix, rest = x.split(".", 1)
+        prefix, rest = prefix.strip("` "), rest.strip("` ")
+        if db_name and prefix == db_name:
+            return rest
+        # 库名未知（或不是本库）时：若后半段就是真实表名，剥掉前缀；
+        # 若前半段是真实表名，说明是「表.列」，保持原样。
+        if tables and rest in tables:
+            return rest
+        if tables and prefix in tables:
+            return x
+    return x
 
 
 def looks_like_correction(text, prev_has_sql=False):
@@ -93,12 +137,14 @@ def refs_error(candidate, tables, columns_of):
     return ""
 
 
-def analyze(state, chat_fn, tables=None, columns_of=None, options_hint=None):
+def analyze(state, chat_fn, tables=None, columns_of=None, options_hint=None,
+            schema_hint=None):
     """联合学习。返回 dict：
       {category, diagnosis, reply, card:{kind,text,tables,columns}|None,
        clarify:{question,options}|None, refs_error, raw_ok}
     chat_fn(messages)->str：LLM 调用（可注入假实现）。
     options_hint：真实口径/枚举（给澄清问题提供可点选项）。
+    schema_hint：{表: [列…]}，给模型"真实结构"避免它编表名/列名。
     """
     q = (state.get("question") or "").strip()
     sql = (state.get("sql") or "").strip()
@@ -107,13 +153,17 @@ def analyze(state, chat_fn, tables=None, columns_of=None, options_hint=None):
     history = state.get("history") or []
     sem = state.get("semantics") or {}
 
-    user = json.dumps({
+    payload = {
         "上一问": q, "上一答SQL": sql[:900], "结果摘要": rows_preview,
         "纠正句": corr,
         "此前澄清问答": history[-6:],
         "真实口径提示": {k: sem[k] for k in ("status_groups", "notes") if sem.get(k)},
         "枚举选项提示": options_hint or [],
-    }, ensure_ascii=False)
+    }
+    if schema_hint:
+        payload["可用表"] = sorted(schema_hint.keys())[:12]
+        payload["可用字段示例"] = schema_hint
+    user = json.dumps(payload, ensure_ascii=False)
 
     reply = ""
     data = None
@@ -142,39 +192,57 @@ def analyze(state, chat_fn, tables=None, columns_of=None, options_hint=None):
            "card": None, "clarify": None, "refs_error": ""}
 
     if need_clarify or (not cand and isinstance(cla, dict) and cla.get("question")):
-        q = str((cla or {}).get("question") or "").strip()
+        qq = str((cla or {}).get("question") or "").strip()
         opts = [str(x) for x in ((cla or {}).get("options") or [])][:8]
         if options_hint and not opts:
             opts = [str(x) for x in options_hint][:8]
-        if not q:  # 模型说要多问却没给出问题 → 降级为候选缺失
+        if "取消" not in opts:
+            opts.append("取消")
+        if not qq:  # 模型说要多问却没给出问题 → 降级为候选缺失
             out["reply"] = "知道了。这条纠错先记下，需要人工补充口径（暂未生成候选）。"
             return out
-        out["clarify"] = {"question": q, "options": opts}
-        out["reply"] = q
+        out["clarify"] = {"question": qq, "options": opts}
+        out["reply"] = qq + "\n\n（可直接点下面选项，或输入「取消」退出）"
         return out
 
     if cand and (cand.get("text") or "").strip():
-        # LLM 常把候选写成 "库名.表名"（实测截图）——剥掉库名前缀再核对，
-        # 否则明明正确的规则会被误判成"引用不存在"，把用户拖进莫名其妙的澄清。
         db_name = (state.get("db") or "").strip()
-        def _strip(names):
-            out = []
-            for x in (names or []):
-                x = str(x).strip("` ")
-                if db_name and "." in x and x.split(".", 1)[0] == db_name:
-                    x = x.split(".", 1)[1]
-                out.append(x)
+        known_tables = set(tables or [])
+        cand = dict(cand,
+                    tables=[_norm_ref(x, db_name, known_tables)
+                            for x in (cand.get("tables") or [])],
+                    columns=[_norm_ref(x, db_name, known_tables)
+                             for x in (cand.get("columns") or [])])
+
+        # 答题策略不是数据口径：直接转澄清，避免把"遇到最多/最高该怎样"写进知识库
+        if _looks_meta_rule(cand.get("text")):
+            out["refs_error"] = "meta_rule"
+            out["clarify"] = {
+                "question": ("这条听起来更像「答题策略」，不是可执行的数据口径，"
+                             "写进知识库会污染检索。你想改成按哪个字段/过滤条件统计？\n\n"
+                             "例如：按销量取前 5 / 只算已完成订单 / 按销售额排序"),
+                "options": ["按销量取前5", "只算已完成订单", "按销售额排序", "取消"]}
+            out["reply"] = out["clarify"]["question"]
             return out
-        cand = dict(cand, tables=_strip(cand.get("tables")),
-                    columns=_strip(cand.get("columns")))
-        err = refs_error(cand, tables or set(), columns_of or (lambda t: set()))
+
+        if tables is None:
+            # 调用方没带 catalog 白名单 → 跳过核对，绝不能拿空集合当白名单：
+            # 那会把任何候选都误判成「表不存在」（审批环节还会用真实 catalog 再核一遍）。
+            err = ""
+        else:
+            err = refs_error(cand, tables, columns_of or (lambda t: set()))
         out["refs_error"] = err
         if err:
-            # 引用编造：不产生候选，转为澄清——把真实表/列给它看，让它重新组织
-            out["clarify"] = {"question": (
-                "你说的「%s」在库结构里对不上（%s）。"
-                "能换个说法吗？比如具体想按哪个字段/哪类状态统计？"
-                % ((cand.get("text") or "")[:60], err)), "options": []}
+            # 引用对不上：用人话说清楚 + 给真实表清单 + 可点选项，不再把规则原文怼回去
+            tables_hint = "、".join(sorted(tables)[:8]) or "（catalog 未配置）"
+            short = (cand.get("text") or "").strip()
+            short = short[:48] + ("…" if len(short) > 48 else "")
+            out["clarify"] = {
+                "question": ("我没能把这条纠正落成可执行规则：引用对不上（%s）。\n\n"
+                             "你想改成按哪个字段/过滤条件统计？本库可用的表：%s\n\n"
+                             "也可以直接说，例如「销售额只算已完成订单」「按销量取前 5」。"
+                             % (err, tables_hint)),
+                "options": ["只算已完成订单", "按销量取前5", "取消"]}
             out["reply"] = out["clarify"]["question"]
             return out
         out["card"] = {"kind": str(cand.get("kind") or "rule"),

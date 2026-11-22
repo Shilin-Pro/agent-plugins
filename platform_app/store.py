@@ -421,11 +421,16 @@ class Store(object):
             return dict(r) if r else None
 
     def learning_open_by_session(self, sid):
-        """该会话最新的未结卡（clarifying/pending）。没有则 None。"""
+        """该会话最新的未结卡（clarifying/pending/needs_human）。没有则 None。
+
+        needs_human 也算"未结"：用户需要能对它说「取消」或补充口径重试，
+        否则澄清失败后这张卡在对话里就彻底失联（2026-11-21 实测）。
+        """
         with self._lock, self._conn() as c:
             r = c.execute(
                 "SELECT * FROM knowledge_card WHERE session_id=? AND"
-                " status IN ('clarifying','pending') ORDER BY id DESC LIMIT 1",
+                " status IN ('clarifying','pending','needs_human')"
+                " ORDER BY id DESC LIMIT 1",
                 (sid,)).fetchone()
             return dict(r) if r else None
 

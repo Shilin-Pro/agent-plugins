@@ -42,6 +42,43 @@
 `e2s` 不暴露给主 LLM（`"expose_to_llm": false`）：它的 path 必须是 data/uploads
 下的真实文件，对话里给不出来；导入由网页直连 dispatch。
 
+## ReAct 在哪 + SQL 自检（2026-11-21 新增）
+
+项目里有**两层**"反思/循环"，刻意分开，避免每问一句都烧一堆 LLM：
+
+| 层 | 形态 | 触发 | 预算 |
+|---|---|---|---|
+| 编排层 `orchestrator/agent_loop.py` | 真 ReAct 工具循环：决策→执行→看结果→再决策 | `ORCH_AGENT_LOOP=1` 且规则路由未命中/多步问题 | 默认 3 步（上限 5），由 `ORCH_LOOP_MAX_STEPS` 控制 |
+| 能力层 `plugins/nl2s/sql_review.py` | **单轮反思**：规则预检 → LLM 审稿 → 向量重取 → 重生成 1 次 | 默认 `auto`：只有规则发现可疑才审 | 最多 1 次重生成 |
+
+nl2s 的审稿解决的是"SQL 能跑、结果非空，但没回答用户问题"的静默错误：
+
+```
+用户问题
+  → 选表(BM25) → FAQ/RAG 口径 → 拼 prompt → 生成 SQL
+  → ① 规则预检（0 成本）：
+       问题有上个月/最近…但 SQL 没时间过滤？
+       问题要排名/前N/分组/占比/数量但 SQL 没对应结构？
+       问题提到状态但 SQL 没 status？
+  → ② 可疑才 LLM 审稿：只判"这条 SQL 是否回答了问题"，
+       返回 problems（漏了什么）+ keywords（检索词）
+  → ③ 不过关 → 用 question+keywords 去 schema_chunk 向量库
+       （表结构/口径/红线/规则）重取知识块 → 拼回 prompt
+  → ④ 重生成 SQL 一次（不循环），仍不过关就如实记录 trace 后继续执行
+  → guard/表列/JOIN 校验 → 执行 → 报错修复/空结果修复（原有能力）
+```
+
+开关（不配就是推荐值）：
+
+```ini
+NL2S_SQL_REVIEW=auto     # auto（默认，仅可疑才审）/ always（每题都审）/ off
+NL2S_SQL_REVIEW_MAX=1    # 最多重生成次数（0~2）
+```
+
+观测：nl2s 信封 `meta.sql_review` 会带 `reviewed/retried/rag_chunks/problems/keywords`，
+`meta.stages.sql_review` 有一句摘要；`always` 模式下每条问题多一次 LLM 调用（约 +1~2s）。
+
+
 ## 目录
 
 ```
@@ -93,12 +130,21 @@ cd E:\dify实战\agent-plugins
 ## 自学习：纠错 → 知识
 
 1. 数据回答卡片点「✎ 纠正这条」，用一句话说明哪里不对
+   （按钮只出现在**最近一条带 SQL 的回答**上；点旧卡片不会再纠错错对象）
 2. 学习 agent 联合学习（上一问 + SQL + 结果 + 纠正句）：
    - 信息够 → 产出规则候选 + **自动改写 SQL 并重跑**（回复里直接给新结果预览），
      同时**暂停同表族的相关缓存**（近似问法不再返回旧答案）
    - 信息不够 → 反问你（澄清最多 2 轮，输入「取消」退出）
-3. boss/ops 在看板「知识审批」面板通过/驳回（涉及口径的候选有 ⚠ 标记）；
-   通过后规则写入向量库，修正 SQL 回填缓存 pattern（清 stale，恢复命中）
+   - 等待期间可以点「停止」放弃等待（后台可能仍会处理完，刷新会话可见结果）
+3. boss 在数据看板、ops 在「写操作审计」页的「知识审批」面板通过/驳回
+   （涉及口径的候选有 ⚠ 标记）；通过后规则写入向量库，修正 SQL 回填缓存 pattern
+   （清 stale，恢复命中）。审批写向量库失败时知识卡会**保留在待审批**，可直接重试。
+
+> 体验约定（2026-11-21 晚）：纠错后系统只会问**一个**必要问题，并给可点选项
+> （含「取消」）；连续两轮问同一件事会直接转人工并明说"不会自动进知识库"；
+> 转人工后输入「取消」可退出、补一句新口径可重开同一张卡，不会越点越多。
+
+
 
 ## 配置（换机器只看这一节）
 
@@ -112,6 +158,8 @@ cd E:\dify实战\agent-plugins
 | `AGENT_ROOT` | 插件包根（只在测试里用） | 按 `__file__` 推导 |
 | `NL2S_DB_USER` / `NL2S_DB_PASSWORD` | 查数用的**只读**账号 | 回退到 `MYSQL_*`（仅本地演示） |
 | `LLM_API_KEY` / `LLM_API_BASE` / `LLM_MODEL` | 真实 LLM 配置（**在 `excel2mysql/.env`，不在本目录**） | DeepSeek 官方 `https://api.deepseek.com` / `deepseek-flash`（V4.1 Flash）；可用同名环境变量临时覆盖 |
+| `LLM_ENABLE_THINKING` | 思考模式（默认关：官方发 `thinking.type=disabled`，网关发 `enable_thinking=false`） | `0` |
+| `LLM_DETERMINISTIC` / `LLM_TEMPERATURE` / `LLM_SEED` | 确定性：开启后文本模型一律 `temperature=0`；网关另加 `seed`（官方无 seed 参数） | `1` / `0.7`（确定性时实际发 0）/ `42` |
 | `PLATFORM_DEFAULT_PASSWORD` | 平台账号口令（env/.env；缺省首次随机生成并落盘） | 无公开默认值 |
 | `PLATFORM_DEMO_LOGIN` | 本机演示快捷登录（点角色直接进，仅 loopback） | `1`（对外部署设 `0`） |
 | `PLATFORM_PORT` | 平台端口 | `8800` |
@@ -443,6 +491,10 @@ cd E:\dify实战\agent-plugins
 
 新增插件/指标/业务库/API 前先读 [docs/扩展新功能模块.md](docs/扩展新功能模块.md)：
 里面写了扩展点、必须同步修改的文件、以及当前**已知耦合热点**（不读会踩坑）。
+
+想看这个项目在行业技术栈里处于什么位置、以及 R1/R2/R3 缺口具体怎么补，读
+[docs/高阶Agent框架技术栈与落地路线.md](docs/高阶Agent框架技术栈与落地路线.md)：
+行业三层（Runtime / Framework / Harness）对照、六个已落地设计的代码位置与实测数字、分阶段落地清单。
 
 
 全部实测通过（7 个套件，失败 0）。

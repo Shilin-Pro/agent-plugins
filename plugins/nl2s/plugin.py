@@ -18,6 +18,7 @@ from . import columns as colmod
 from . import empty_repair
 from . import faq as faqmod
 from . import guard, prompt_builder, selector
+from . import sql_review
 from . import db as dbmod
 from . import metrics as metricmod
 from .compat import guarded, MANIFEST, ERRORS
@@ -308,6 +309,49 @@ def _run(params, ctx):
         return fail("NO_SCHEMA_FOUND",
                     "模型判断问题与 %s 的表无关，未生成 SQL" % db,
                     "确认问题是否在问这个库的数据；问别的事就别用 nl2s")
+
+    # ---- 阶段 c-0：问题↔SQL 对齐审查 + 向量知识重取（2026-11-21 新增）
+    # 解决"SQL 能跑、结果非空，但没回答用户问题"的静默错误：
+    # 规则预检（零成本）→ 可疑才 LLM 审稿 → 不过关按关键词回 schema_chunk
+    # 向量库重取表结构/口径/红线 → 拼回 prompt 重生成一次（有预算上限）。
+    try:
+        schema_hint = {}
+        for t in (tables or [])[:6]:
+            cols = []
+            try:
+                cols = colmod.table_columns(catalog_dir, db, t) or []
+            except Exception:  # noqa: BLE001
+                cols = []
+            schema_hint[t] = list(cols)[:14]
+        remain = max(8, int(timeout_s - (time.time() - t0)))
+
+        def _review_chat(msgs):
+            return dbmod.call_llm(msgs, timeout=min(40, max(8, remain)))
+
+        def _regen(prompt2):
+            return generate_sql(prompt2, min(LLM_TIMEOUT_S, max(8, remain)))
+
+        sql, rv = sql_review.review_loop(
+            question, sql, db, prompt,
+            generate_fn=_regen, chat_fn=_review_chat,
+            schema_hint=schema_hint,
+            should_stop=lambda: (_deadline_reached(t0, timeout_s)
+                                 or timeout_s - (time.time() - t0) < 10))
+        trace["sql_review"] = {k: rv.get(k) for k in
+                               ("mode", "reviewed", "retried", "rag_chunks",
+                                "cheap_problems", "problems", "keywords",
+                                "notes") if rv.get(k) not in (None, [], "")}
+        if rv.get("reviewed"):
+            trace["stages"]["sql_review"] = ("审稿 %s / 重生成 %d / 知识块 %d"
+                                             % ("不过关" if rv.get("problems") else "通过",
+                                                rv.get("retried") or 0,
+                                                rv.get("rag_chunks") or 0))
+        if _is_no_sql(sql):
+            return fail("NO_SCHEMA_FOUND",
+                        "模型判断问题与 %s 的表无关，未生成 SQL" % db,
+                        "确认问题是否在问这个库的数据；问别的事就别用 nl2s")
+    except Exception as e:  # noqa: BLE001  反思层故障不影响主链路
+        trace["stages"]["sql_review_error"] = "%s: %s" % (type(e).__name__, str(e)[:120])
 
     # ---- 阶段 c：安全校验
     # 「最高的商品」这类极值问题收紧到 1 行：模型常写 LIMIT 100，等于没回答

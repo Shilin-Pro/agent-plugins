@@ -56,3 +56,14 @@ data/kb/*.sqlite-wal
 data/uploads/*
 !data/uploads/.gitkeep
 !data/uploads/员工差旅报销制度.md
+
+# 测试临时目录（2026-11-21）：统一走 tests/tmp_utils.py，绝不落仓库根
+.tmptests/
+.pytest_cache/
+learn_brute_*/
+selftest_*/
+cachever_*/
+cache_*/
+stats_*/
+gatepersist_*/
+platform_app/tests/_tmp/

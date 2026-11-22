@@ -224,10 +224,34 @@ def _llm_unavailable(result, tr, exc):
     return result
 
 
+def _should_try_rules(rule_router, history, context_hint, query,
+                      degraded=False, multi=False):
+    """有上下文时，规则路由还要不要先试？
+
+    背景（2026-11-21 UX 实测）：context_hint 上线后，第一轮之后**所有**问题
+    都跳过规则路由，导致完整问句也白付一次 LLM hop（+1~2s）。
+    但规则看不到上文，省略式问句（「按销售额排序」「广州的明细」）交给规则
+    会生成残缺 SQL。折中：
+      - 完整问句（非省略式）仍走规则，保住延迟；
+      - 省略式问句让给 LLM，由 context_hint 补全主语/维度；
+      - 追问（history 非空）继续整体让给 LLM；降级模式规则是唯一零成本路径。
+    """
+    if not rule_router or multi:
+        return False
+    if degraded:
+        return True
+    if history:
+        return False
+    if not context_hint:
+        return True
+    return not route.looks_elliptical(query)
+
+
 def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
            allow_retry=True, use_native=True, trace=None, verbose=False,
            only_plugins=None, history=None, inproc=False, default_db=None,
-           rule_router=True, allowed_dbs=None, degraded=False, use_loop=None):
+           rule_router=True, allowed_dbs=None, degraded=False, use_loop=None,
+           context_hint=""):
     """跑完一次调度，返回完整轨迹 dict。
 
     only_plugins: 只允许这些插件（角色权限用）。
@@ -237,6 +261,14 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
     history: 最近几轮的对话（[{"role","content"}]），给决策和分析用。
     为什么要传：追问「那广州呢」脱离上文无法理解，
     模型不知道"那"指什么，也没法从历史结果里取数。
+
+    context_hint: 轻量会话背景（一行"此前聊过什么"，2026-11-21 新增）。
+    给**非追问**的独立问题用：is_followup 宁丢不错，省略式问句
+    （「按销售额排序」「广州的明细」）会被判成独立问题而丢光上文；
+    这段背景经 system 通道注入决策/总结 prompt，让模型知道聊过什么、
+    指令残缺时能补全。有背景时同样跳过规则路由（规则看不到上文），
+    但它不进缓存、不进快路径，也不会像全量 history 那样诱导模型拿旧数据作答
+    （护栏句写在 router.HINT_GUARD_DECISION 里）。
 
     default_db: 平台注入的默认库。规则路由用它填 db 参数，
     避免把「（默认库：xxx）」这种提示词塞进用户原话。
@@ -313,11 +345,13 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
     loop_on = agent_loop.enabled() if use_loop is None else bool(use_loop)
     # 多步问句不交给规则路由：它是贪心的，会把「先查A再算B」吞成一次查询，
     # 只答半句还答得像模像样（实测踩过）。降级模式下没有循环，仍然交给规则。
+    # 有历史（追问）或有轻量背景（非追问但聊过相关话题）都不走规则：
+    # 规则看不到上文，容易把「那广州呢」判成闲聊，把「按销售额排序」
+    # 当成独立指令生成残缺 SQL。但降级模式下必须放宽：规则是唯一不花钱的路，
+    # 误判的代价（回一句"没听懂"）远小于"明明有模型限制却答不了"。
     multi = loop_on and not degraded and looks_multi_step(query)
-    if rule_router and (not history or degraded) and not multi:
-        # 有历史时（追问）不走规则：规则看不到上文，容易把「那广州呢」判成闲聊。
-        # 但降级模式下必须放宽：规则是唯一不花钱的路，
-        # 误判的代价（回一句"没听懂"）远小于"明明有模型限制却答不了"。
+    if _should_try_rules(rule_router, history, context_hint, query,
+                         degraded=degraded, multi=multi):
         d = route.decide(query, manifests, default_db=default_db)
     if d is not None:
         tr.add("决策 规则", int((time.time() - t) * 1000), 0,
@@ -375,7 +409,8 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
 
         try:
             res = agent_loop.run(query, manifests, tools=tools, history=history,
-                                 execute=_exec, timeout_s=timeout_s, trace=tr)
+                                 execute=_exec, timeout_s=timeout_s, trace=tr,
+                                 context_hint=context_hint)
         except router.LLMError as e:
             return _llm_unavailable(result, tr, e)
         for s in res.get("steps") or []:
@@ -393,7 +428,7 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
     else:
         try:
             d = router.decide(query, manifests, tools, prefer_native=use_native,
-                              history=history)
+                              history=history, context_hint=context_hint)
         except router.LLMError as e:
             return _llm_unavailable(result, tr, e)
         tr.add("决策 hop1", int((time.time() - t) * 1000), 1,
@@ -512,7 +547,8 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
 
         t = time.time()
         try:
-            answer, sinfo = router.summarize(query, d.plugin, env, history=history)
+            answer, sinfo = router.summarize(query, d.plugin, env, history=history,
+                                             context_hint=context_hint)
         except router.LLMError as e:
             return _llm_unavailable(result, tr, e)
         tr.add("总结 hop2", int((time.time() - t) * 1000), 2,

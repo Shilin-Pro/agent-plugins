@@ -800,6 +800,12 @@ def handle_chat(sid, text, user=None, picked_db=None):
     ctx_history = ctxmod.build_history(history_msgs)
     llm_text = ctxmod.rewrite_followup(text, history_msgs)
     is_followup = (llm_text != text)
+    # 轻量会话背景（2026-11-21）：非追问也带一点上文。追问走完整 history；
+    # 独立问题只带一句"此前聊过什么"的事实说明，经 system 通道注入
+    # 决策/总结 prompt（不进路由参数、不进缓存、不拼进问题文本）。
+    # 解决：上一问「每个城市有多少订单」+ 本轮「按销售额排序」，
+    # 以前模型只看到残缺指令，现在能参考背景补全。
+    ctx_hint = "" if is_followup else ctxmod.build_context_hint(history_msgs)
 
     # 0.65 上一次是歧义澄清，用户回了序号 -> 按他选的库和指标重新回答
     picked = _take_clarify(sid, text)
@@ -851,6 +857,7 @@ def handle_chat(sid, text, user=None, picked_db=None):
         res = orch.handle(llm_text, timeout_s=120, dry_run=False,
                           allow_retry=True, only_plugins=allowed,
                           history=(ctx_history if is_followup else []),
+                          context_hint=ctx_hint,
                           inproc=INPROC, default_db=(picked_db or DEFAULT_DB),
                           allowed_dbs=tuple(sorted(_known_dbs())),
                           degraded=degraded)
@@ -914,6 +921,7 @@ def handle_chat(sid, text, user=None, picked_db=None):
                 res2 = orch.handle(_with_default_db(text, picked_db), timeout_s=45,
                                    dry_run=False, allow_retry=False,
                                    only_plugins=allowed, inproc=INPROC,
+                                   context_hint=ctx_hint,
                                    default_db=(picked_db or DEFAULT_DB),
                                    allowed_dbs=tuple(sorted(_known_dbs())))
                 d2 = res2.get("decision") or {}
@@ -1369,6 +1377,46 @@ def demo_login_enabled():
         "0", "false", "no", "off")
 
 
+def _load_card_evidence(raw):
+    """解析知识卡 evidence：兼容正常 JSON、双重编码、空值/坏值。
+
+    learning_start 存的是 json.dumps(evidence)；如果调用方又 dumps 了一次
+    （测试/旧代码），json.loads 一次会得到 str，再 events["correction"]=… 就 TypeError。
+    """
+    v = raw
+    for _ in range(3):
+        if isinstance(v, dict):
+            return v
+        if not isinstance(v, str):
+            return {}
+        try:
+            v = json.loads(v or "{}")
+        except (ValueError, TypeError):
+            return {}
+    return v if isinstance(v, dict) else {}
+
+
+def _learning_preview_md(rows, limit=5):
+    """把自我纠正后的结果行渲染成 **Markdown 表格**（写进 assistant 正文）。
+
+    两个坑（2026-11-21 实测）：
+    1. 以前这段用 `esc(...)` 拼 HTML，但 server.py 并没有 esc → 纠错成功后直接
+       NameError，整条「纠正→自我改写→待审批」链路 500（用户只看到服务内部错误）；
+    2. 前端 md() 会先对整段正文做转义，正文里的 `<b>/<table>` 只会显示成字面
+       标签。所以正文只能给 Markdown，不能给 HTML。
+    """
+    rows = [r for r in (rows or []) if isinstance(r, dict)]
+    if not rows:
+        return ""
+    cols = list(rows[0].keys())[:6]
+    out = ["", "| " + " | ".join(str(c) for c in cols) + " |",
+           "|" + "|".join("---" for _ in cols) + "|"]
+    for r in rows[:max(1, int(limit))]:
+        out.append("| " + " | ".join(
+            str(r.get(c, "")).replace("|", "\\|")[:60] for c in cols) + " |")
+    return "\n".join(out)
+
+
 def _is_loopback(addr):
     a = (addr or "").strip()
     return a in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")
@@ -1769,22 +1817,74 @@ class Handler(BaseHTTPRequestHandler):
                 return True
         return False
 
-    def _last_sql_answer(self, sid):
-        """最近一条数据回答 + 它的问题原文（meta 没存 question，往前找 user 消息）。"""
-        msgs = STORE.recent_messages(sid, limit=12)
+    def _last_sql_answer(self, sid, target_msg_id=None):
+        """最近一条数据回答 + 它的问题原文（meta 没存 question，往前找 user 消息）。
+
+        target_msg_id：前端「纠正这条」点的是哪条消息。以前该参数被忽略，
+        点旧消息纠错会错误地作用在**最新**一条 SQL 回答上（改了 A 却纠 B）。
+        给了目标就只在目标消息上纠错；没给（直接手打"纠正：…"）仍用最新一条。
+        """
+        msgs = STORE.recent_messages(sid, limit=20)
+        try:
+            target_id = int(target_msg_id) if target_msg_id not in (None, "") else None
+        except (TypeError, ValueError):
+            target_id = None
         q = ""
         for i, m in enumerate(msgs):
             meta = m.get("meta") or {}
             if not meta.get("sql"):
                 continue
-            # msgs 新→旧；在这条 assistant 之后（更新的）消息里找最近的用户输入
-            for newer in msgs[:i]:
-                if newer.get("role") == "user" and (newer.get("content") or "").strip():
-                    q = newer["content"].strip()
+            if target_id is not None and m.get("id") != target_id:
+                continue
+            # recent_messages 是「新→旧」；这条 assistant 的提问在它**更旧**的一侧，
+            # 即下标 > i 的消息里（离它最近的那条 user）。以前用 msgs[:i]（更新的一侧），
+            # 点旧回答纠错时会取到"后来的问题"，把纠错归到错误的对象上。
+            for older in msgs[i + 1:]:
+                if older.get("role") == "user" and (older.get("content") or "").strip():
+                    q = older["content"].strip()
                     break
-            return {"question": q, "sql": meta["sql"], "db": meta.get("db") or "",
-                    "rows": [{"rows": meta.get("row_count") or 0}]}
+            if not q:
+                for newer in msgs[:i]:
+                    if newer.get("role") == "user" and (newer.get("content") or "").strip():
+                        q = newer["content"].strip()
+                        break
+            # db 解析（2026-11-21 实测 bug）：LLM 路径的消息 meta 里**没有** db 字段，
+            # 以前直接 meta.get("db") → ""，知识卡的 db_name 全空，
+            # 后面用空库名做 catalog 核对 → 所有表都"不存在" → 纠错永远学不成。
+            db = str(meta.get("db") or "").strip()
+            dec = meta.get("decision") or {}
+            if not db and isinstance(dec, dict):
+                db = str(((dec.get("params") or {}) if isinstance(
+                    dec.get("params"), dict) else {}).get("db") or "").strip()
+            if not db:
+                mref = re.search(
+                    r"\b(?:FROM|JOIN)\s+`?([A-Za-z0-9_\u4e00-\u9fff]+)`?\s*\.",
+                    str(meta.get("sql") or ""), re.I)
+                if mref:
+                    db = mref.group(1)
+            if not db:
+                db = _db_from_text(q) or DEFAULT_DB
+            known = _known_dbs()
+            if known and db not in known:
+                db = DEFAULT_DB if DEFAULT_DB in known else sorted(known)[0]
+            return {"question": q, "sql": meta["sql"], "db": db,
+                    "rows": [{"rows": meta.get("row_count") or 0}],
+                    "msg_id": m.get("id")}
         return None
+
+    def _learning_options_hint(self, db):
+        """给澄清问题提供可点选项：来自语义层状态组（真实口径，不让用户打字）。"""
+        try:
+            sem = self._semantics(db) or {}
+            groups = list((sem.get("status_groups") or {}).keys())
+            labels = {"paid": "只算已付款（含发货/完成）",
+                      "completed": "只算已完成",
+                      "refund_done": "只算退款完成",
+                      "cancelled": "只算已取消",
+                      "pending": "只算待付款"}
+            return [labels.get(g, "只算%s" % g) for g in groups[:4]]
+        except Exception:  # noqa: BLE001
+            return []
 
     def _learning_chat_fn(self):
         def chat_fn(msgs):
@@ -1792,10 +1892,10 @@ class Handler(BaseHTTPRequestHandler):
             return (r.get("message") or {}).get("content") or ""
         return chat_fn
 
-    def _learning_turn(self, sid, text, card, user):
+    def _learning_turn(self, sid, text, card, user, target_msg_id=None):
         """纠错回合：联合学习 → 澄清/候选，消息与卡片状态一起落库。"""
         if card is None:
-            prev = self._last_sql_answer(sid)
+            prev = self._last_sql_answer(sid, target_msg_id=target_msg_id)
             if not prev:
                 return self._send_json(
                     {"ok": False,
@@ -1831,7 +1931,25 @@ class Handler(BaseHTTPRequestHandler):
                                 {"card": card_id}, True, "", 0, user=user)
                 return self._send_json({"ok": True, "cancelled": True})
 
-        ev = json.loads(card["evidence"] or "{}")
+        ev = _load_card_evidence(card.get("evidence"))
+        # db 兜底：老卡/LLM 路径卡的 db_name 可能是空串。空库名会让 catalog 核对
+        # 把任何表都判成"不存在"，纠错永远学不成（2026-11-21 实测根因）。
+        db_fix = str(card.get("db_name") or ev.get("db") or "").strip()
+        if not db_fix:
+            mref = re.search(
+                r"\b(?:FROM|JOIN)\s+`?([A-Za-z0-9_\u4e00-\u9fff]+)`?\s*\.",
+                str(ev.get("sql") or card.get("sql_text") or ""), re.I)
+            if mref:
+                db_fix = mref.group(1)
+        if not db_fix:
+            db_fix = _db_from_text(ev.get("question") or card.get("question")) or DEFAULT_DB
+        known = _known_dbs()
+        if known and db_fix not in known:
+            db_fix = DEFAULT_DB if DEFAULT_DB in known else sorted(known)[0]
+        if db_fix and db_fix != card.get("db_name"):
+            STORE.learning_update(card_id, db_name=db_fix,
+                                  evidence=json.dumps(ev, ensure_ascii=False))
+            card = dict(card, db_name=db_fix)
         state = {"question": ev.get("question") or card["question"],
                  "sql": ev.get("sql") or card["sql_text"],
                  "db": card["db_name"],
@@ -1841,8 +1959,42 @@ class Handler(BaseHTTPRequestHandler):
                  "clarify_question": ev.get("clarify_question") or "",
                  "semantics": self._semantics(card["db_name"])}
 
+        # 引用核对必须用真实 catalog 白名单；**读不到时传 None（跳过核对）**，
+        # 不能传空集合——空集合会把任何候选都判成「表不存在」，纠正永远到不了审批。
+        try:
+            from plugins.nl2s import columns as ncols
+            _tables = set(ncols.catalog_tables(opaths.CATALOG_DIR,
+                                               card["db_name"]) or [])
+            if not _tables:
+                _tables, _columns_of = None, None
+            else:
+                def _columns_of(t, _db=card["db_name"]):
+                    return set(ncols.table_columns(opaths.CATALOG_DIR, _db, t) or [])
+        except Exception:  # noqa: BLE001  catalog 读不到：analyze 跳过核对，审批环节还会再核
+            _tables, _columns_of = None, None
+
+        schema_hint = None
+        if _tables and _columns_of:
+            schema_hint = {}
+            for t in sorted(_tables)[:12]:
+                schema_hint[t] = sorted(_columns_of(t))[:14]
         out = learnmod.analyze(state, self._learning_chat_fn(),
-                               tables=None, columns_of=None)
+                               tables=_tables, columns_of=_columns_of,
+                               options_hint=self._learning_options_hint(card["db_name"]),
+                               schema_hint=schema_hint)
+
+        # 同一个澄清问题不要连问两遍：连续两轮问同一件事说明没学会，直接转人工，
+        # 并用人话说清楚（不再把内部规则原文怼给用户）。
+        newq = (out.get("clarify") or {}).get("question")
+        repeat = bool(newq and ev.get("clarify_question")
+                      and newq.strip() == str(ev["clarify_question"]).strip())
+        force_human = False
+        if repeat:
+            out["clarify"] = None
+            out["reply"] = ("这条纠正我连续两次都理解成同一个问题，先停在这里，"
+                            "避免继续追问打扰你。")
+            out["refs_error"] = out.get("refs_error") or "连续澄清未收敛"
+            force_human = True
 
         # 澄清轮次管理：最多 ROUNDS_MAX 轮，学不明白就转人工
         rounds = int(card.get("rounds") or 0)
@@ -1854,6 +2006,10 @@ class Handler(BaseHTTPRequestHandler):
             if rounds >= learnmod.ROUNDS_MAX:
                 status = "needs_human"
                 note = "已达澄清上限"
+        if force_human:
+            status = "needs_human"
+            note = note or "连续澄清未收敛"
+            rounds = max(rounds, learnmod.ROUNDS_MAX)
         if out.get("card"):
             ev["tables"] = out["card"].get("tables") or []
             ev["columns"] = out["card"].get("columns") or []
@@ -1867,14 +2023,9 @@ class Handler(BaseHTTPRequestHandler):
             if fix["ok"] and fix["sql"]:
                 ev["fixed_sql"] = fix["sql"]
                 ev["fixed_rows"] = fix["rows"]
-                preview = "".join(
-                    "<tr>" + "".join("<td>%s</td>" % esc(str(v))
-                                     for v in (r or {}).values()) + "</tr>"
-                    for r in fix["rows"][:5])
                 out["reply"] += (
-                    "\n\n<b>已按规则改写并重新执行</b>（共 %d 行，预览前 5 行）：\n"
-                    '<table class="tbl-mini"><tbody>%s</tbody></table>'
-                    % (fix["row_count"], preview))
+                    "\n\n**已按规则改写并重新执行**（共 %d 行，预览前 5 行）：%s"
+                    % (fix["row_count"], _learning_preview_md(fix["rows"])))
             elif fix["error"]:
                 out["reply"] += "\n\n（自动改写未成功：%s——规则已记录，人工复核后生效。）" % fix["error"]
             conflict = 1 if out["card"].get("kind") == "metric" else 0
@@ -1903,19 +2054,39 @@ class Handler(BaseHTTPRequestHandler):
                                 0, user=user)
 
         reply = out.get("reply") or "这条纠错已记录，待人工补充口径。"
+        clarify_info = out.get("clarify") or {}
+        if status == "needs_human":
+            # 转人工时给一句人话，并明确"不会自动进知识库"+ 退出方式。
+            # 以前直接把内部澄清问句当终态回复，用户看不懂也退不出去（截图实测）。
+            why = out.get("refs_error") or ""
+            clarify_info = {}
+            out["clarify"] = None
+            reply = ("这条纠错暂时没学明白%s。已转人工补充口径，**不会自动进知识库**。\n\n"
+                     "你可以直接说具体口径，例如「销售额只算已完成订单」「按销量取前 5」；"
+                     "或输入「取消」退出这条纠错。"
+                     % (("（%s）" % why) if why and why not in ("service", "parse", "meta_rule") else ""))
         if ev.get("suppressed"):
             reply += ("\n\n（已暂停 %d 条相关缓存，同类问题会重新生成而不是返回旧答案；"
                       "审批通过后用修正 SQL 恢复。）" % len(ev["suppressed"]))
-        STORE.add_message(sid, "assistant", reply,
-                          {"learning_card": card_id, "kind": "learning",
-                           "learning_status": status})
+        meta = {"learning_card": card_id, "kind": "learning",
+                "learning_status": status}
+        if clarify_info.get("options"):
+            opts = [str(x) for x in clarify_info["options"]][:8]
+            if "取消" not in opts:
+                opts.append("取消")
+            clarify_info["options"] = opts
+            meta["learning_options"] = opts
+        if clarify_info.get("question"):
+            meta["learning_question"] = clarify_info["question"]
+        STORE.add_message(sid, "assistant", reply, meta)
         STORE.add_audit(sid, "learning", "turn",
                         {"card": card_id, "status": status,
                          "category": out.get("category")},
                         True, out.get("diagnosis") or "", 0, user=user)
         return self._send_json({"ok": True, "reply": reply,
                                 "learning_card": card_id,
-                                "learning_status": status})
+                                "learning_status": status,
+                                "learning_clarify": (clarify_info or None)})
 
     def _learning_approve(self, body, user):
         """审批：approve=核对引用后写入向量库；reject=驳回。"""
@@ -1923,6 +2094,12 @@ class Handler(BaseHTTPRequestHandler):
             card_id = int(body.get("card_id") or 0)
         except (TypeError, ValueError):
             return self._send_json({"ok": False, "error": "card_id 非法"}, 400)
+        # decision 必须先取再判：此前在 needs_human 分支里先用后赋值，
+        # 审批「需人工补充口径」的卡片会抛 UnboundLocalError → 500（用户体验：按钮无反应/报内部错误）。
+        decision = (body.get("decision") or "").strip().lower()
+        if decision not in ("approve", "reject"):
+            return self._send_json({"ok": False, "error": "decision 必须是 approve/reject"},
+                                   400)
         card = STORE.learning_get(card_id)
         if not card or card["status"] not in ("pending", "needs_human"):
             return self._send_json(
@@ -1932,10 +2109,6 @@ class Handler(BaseHTTPRequestHandler):
                 {"ok": False,
                  "error": "该卡澄清失败没有候选内容，只能驳回或人工改写口径后重新导入"},
                 409)
-        decision = (body.get("decision") or "").strip().lower()
-        if decision not in ("approve", "reject"):
-            return self._send_json({"ok": False, "error": "decision 必须是 approve/reject"},
-                                   400)
         if decision == "reject":
             STORE.learning_update(card_id, status="rejected",
                                   updated_by=(user or {}).get("id"))
@@ -1943,17 +2116,24 @@ class Handler(BaseHTTPRequestHandler):
                             True, "", 0, user=user)
             return self._send_json({"ok": True, "decision": "reject"})
 
-        ev = json.loads(card["evidence"] or "{}")
+        ev = _load_card_evidence(card.get("evidence"))
         db = card["db_name"]
-        cand = {"kind": card["kind"], "text": card["text"],
-                "tables": ev.get("tables") or [],
-                "columns": ev.get("columns") or []}
         try:
             from plugins.nl2s import columns as ncols
-            tables = ncols.catalog_tables(opaths.CATALOG_DIR, db)
+            tables = set(ncols.catalog_tables(opaths.CATALOG_DIR, db) or [])
+        except Exception:  # noqa: BLE001
+            tables = set()
+        cand = {"kind": card["kind"], "text": card["text"],
+                "tables": [learnmod._norm_ref(x, db, tables)
+                           for x in (ev.get("tables") or [])],
+                "columns": [learnmod._norm_ref(x, db, tables)
+                            for x in (ev.get("columns") or [])]}
+        try:
             def columns_of(t):
-                return {c.get("name") for c in
-                        (ncols.table_columns(opaths.CATALOG_DIR, db, t) or [])}
+                # table_columns 返回的是字段名字符串列表，不是 dict 列表
+                # （2026-11-21 实测：以前这里 c.get("name") 直接 AttributeError，
+                # 导致审批永远 409「catalog 校验失败」，知识卡批不了）。
+                return set(ncols.table_columns(opaths.CATALOG_DIR, db, t) or [])
             why = learnmod.refs_error(cand, set(tables), columns_of)
         except Exception as e:  # noqa: BLE001
             why = "catalog 校验失败：%s" % e
@@ -1985,6 +2165,11 @@ class Handler(BaseHTTPRequestHandler):
 
         STORE.learning_update(card_id, status="confirmed",
                               updated_by=(user or {}).get("id"))
+        if chunk_err:
+            # 写向量库失败时不要把卡标成 confirmed：那会让审批面板里直接消失，
+            # 用户看到"失败"却找不到可重试的条目（2026-11-21 UX 实测）。
+            STORE.learning_update(card_id, status="pending",
+                                  updated_by=(user or {}).get("id"))
         # 自我纠正产出过修正 SQL → 顺手替换缓存 pattern（清 stale + verified）
         replaced = 0
         if ev.get("fixed_sql") and ev.get("pattern_id"):
@@ -2009,8 +2194,8 @@ class Handler(BaseHTTPRequestHandler):
         out = {"ok": not chunk_err, "decision": "approve", "chunk_stat": stat,
                "pattern_replaced": replaced}
         if chunk_err:
-            out["error"] = ("审批已确认，但写入向量库失败：%s（规则文本在 _rules 状态里保留）"
-                            % chunk_err)
+            out["error"] = ("审批未生效：写入向量库失败（%s）。知识卡已保留在待审批，"
+                            "可稍后重试或先「重建知识库」。" % chunk_err)
         return self._send_json(out, 200 if not chunk_err else 500)
 
     # ---------------- 知识库重建（不动数据） ----------------
@@ -2478,10 +2663,51 @@ class Handler(BaseHTTPRequestHandler):
                 # 误判的代价被设计成无害：学习 agent 最多多问一句澄清，
                 # 不确认就永不进知识库。
                 open_card = STORE.learning_open_by_session(sid)
-                if open_card and open_card["status"] == "clarifying":
-                    return self._learning_turn(sid, text, open_card, user)
+                target_msg_id = body.get("correct_msg_id")
+                if open_card:
+                    ostatus = open_card["status"]
+                    ocid = open_card["id"]
+                    if ostatus == "clarifying":
+                        return self._learning_turn(sid, text, open_card, user,
+                                                   target_msg_id=target_msg_id)
+                    # 未结卡（needs_human/pending）也必须能「取消」，否则用户被卡住：
+                    # 2026-11-21 实测：澄清失败转人工后输入「取消」被当普通聊天，
+                    # 回了句"取消什么操作？"，用户彻底出不来。
+                    if learnmod.is_cancel(text):
+                        STORE.learning_update(ocid, status="rejected")
+                        STORE.add_message(sid, "assistant",
+                                          "已取消这条纠错，不会进入知识库。",
+                                          {"kind": "learning", "learning_card": ocid,
+                                           "learning_status": "rejected"})
+                        STORE.add_audit(sid, "learning", "cancel",
+                                        {"card": ocid}, True, "", 0, user=user)
+                        return self._send_json({"ok": True, "cancelled": True,
+                                                "learning_card": ocid,
+                                                "learning_status": "rejected"})
+                    if ostatus == "pending":
+                        msg = ("这条纠错已经在待审批（#%d），无需重复提交。"
+                               "等待 boss/ops 处理即可；输入「取消」可撤回。" % ocid)
+                        STORE.add_message(sid, "assistant", msg, {
+                            "kind": "learning", "learning_card": ocid,
+                            "learning_status": "pending"})
+                        return self._send_json({"ok": True, "reply": msg,
+                                                "learning_card": ocid,
+                                                "learning_status": "pending"})
+                    if ostatus == "needs_human" and learnmod.looks_like_correction(text, True):
+                        # 用户补了新说法：重开同一张卡，而不是再建一张（否则卡片越堆越多）
+                        ev = _load_card_evidence(open_card.get("evidence"))
+                        ev["correction"] = text
+                        ev["history"] = []
+                        ev["clarify_question"] = ""
+                        STORE.learning_update(ocid, status="clarifying", rounds=0,
+                                              evidence=json.dumps(ev, ensure_ascii=False))
+                        STORE.add_audit(sid, "learning", "reopen",
+                                        {"card": ocid}, True, "", 0, user=user)
+                        return self._learning_turn(sid, text, STORE.learning_get(ocid),
+                                                   user, target_msg_id=target_msg_id)
                 if learnmod.looks_like_correction(text, self._prev_has_sql(sid)):
-                    return self._learning_turn(sid, text, None, user)
+                    return self._learning_turn(sid, text, None, user,
+                                               target_msg_id=target_msg_id)
                 # 注意：body 里的 user_id 一律忽略，身份只来自会话
                 if not text:
                     return self._send_json({"ok": False, "error": "消息为空"}, 400)

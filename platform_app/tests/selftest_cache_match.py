@@ -63,7 +63,7 @@ def main():
     # 临时库放在测试目录下并显式清理。
     # 不用 tempfile.mkdtemp() 的默认位置：本机 gettempdir() 会退化成当前工作目录，
     # 结果在项目根留下 selftest_cache_* 目录（实测被 git 误收进去过）。
-    tmp_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_tmp")
+    tmp_root = tempfile.mkdtemp(prefix="selftest_")  # 不落仓库：中断也不污染工作区
     os.makedirs(tmp_root, exist_ok=True)
     tmp = tempfile.mkdtemp(prefix="cache_", dir=tmp_root)
     try:
@@ -90,6 +90,7 @@ def main():
         check("第三个城市也不命中", pat3 is None, "how=%s" % how3)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+        shutil.rmtree(tmp_root, ignore_errors=True)
 
     bad = [c for c in CASES if not c[1]]
     for name, ok, detail in CASES:

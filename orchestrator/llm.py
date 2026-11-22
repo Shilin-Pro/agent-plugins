@@ -434,7 +434,10 @@ def build_payload(messages, max_tokens=None, temperature=None,
     else:
         p["n"] = 1
         p["enable_thinking"] = thinking
-        p["temperature"] = temp
+        # 确定性模式必须贪婪解码：以前这里先写 temp=0.7、只在 deterministic
+        # 分支补 top_k/seed（没覆盖 temperature），导致网关路径「配了确定性
+        # 但仍在 0.7 采样」。core.llm_payload 一直是 temp=0，两边必须一致。
+        p["temperature"] = 0 if c["deterministic"] else temp
         if c["deterministic"]:
             p.update({"top_p": 1, "top_k": 1, "presence_penalty": 0,
                       "frequency_penalty": 0, "seed": c["seed"]})

@@ -51,6 +51,27 @@ class SchemaStoreTest(unittest.TestCase):
         self.assertEqual(second["inserted"], 0)
         self.assertEqual(second["updated"], 1)
 
+    def test_search_text_keyword_fallback(self):
+        """没有 embedding 服务时，search_text 仍要能按关键词召回（不能全空）。"""
+        self.st.replace_db("d", [
+            self._chunk("table", "04_fact_order", "04_fact_order",
+                        "订单表：order_status 订单状态，order_time 下单时间"),
+            self._chunk("metric", "", "order_count", "订单数：COUNT(DISTINCT order_id)"),
+            self._chunk("redline", "", "redlines", "退款不计入销售额"),
+        ], do_embed=False)
+        hits = self.st.search_text("d", "订单状态 order_status", k=2)
+        self.assertTrue(hits, "关键词通道应有召回")
+        self.assertEqual(hits[0]["table_name"], "04_fact_order")
+        self.assertEqual(hits[0]["via"], "keyword")
+
+    def test_search_text_ranks_metric(self):
+        self.st.replace_db("d", [
+            self._chunk("table", "04_fact_order", "04_fact_order", "订单表"),
+            self._chunk("metric", "", "order_count", "订单数：订单状态只算已完成"),
+        ], do_embed=False)
+        hits = self.st.search_text("d", "订单数口径", k=3)
+        self.assertTrue(any(h["kind"] == "metric" for h in hits), hits)
+
     def test_removed_table_chunks_are_deleted(self):
         self.st.replace_db("d", [
             self._chunk("table", "t1", "t1", "表 t1"),

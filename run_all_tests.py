@@ -40,11 +40,13 @@ SUITES = [
     ("platform_app.tests.selftest_cache_match", "缓存·三层匹配", "offline"),
     ("platform_app.tests.selftest_gate_persist", "确认闸门·落库与幂等", "offline"),
     ("platform_app.tests.selftest_stats", "运营看板·口径与成本", "offline"),
+    ("platform_app.tests.test_learning_turn", "自学习·纠错主链路", "offline"),
     ("platform_app.tests.selftest_import_paths", "Excel 导入·路径与文件名边界", "offline"),
     ("plugins.dml.tests.test_dml", "DML 写操作", "offline"),
     ("orchestrator.tests.test_registry", "插件注册表", "offline"),
     ("orchestrator.tests.test_contract_conformance", "契约一致性（CLI/预算/分层）", "offline"),
     ("orchestrator.tests.test_router", "意图路由", "offline"),
+    ("orchestrator.tests.test_context_hint", "轻量会话背景", "offline"),
     ("orchestrator.tests.test_dispatch", "进程内分发", "offline"),
     ("orchestrator.tests.test_tool_visibility", "工具清单·哪些插件给模型看", "offline"),
     ("orchestrator.tests.test_llm_breaker", "LLM 熔断与降级", "offline"),
@@ -60,6 +62,8 @@ SUITES = [
     ("plugins.kb.tests.selftest_kb", "知识库插件", "offline"),
     ("plugins.e2s.tests.test_rules", "规则生成与双重复核", "offline"),
     ("tests.unit.test_schema_store", "schema 知识块存储", "offline"),
+    ("tests.unit.test_sql_review", "问题↔SQL 对齐审查", "offline"),
+    ("tests.unit.test_llm_payload_core", "LLM 稳定性·思考/温度/seed", "offline"),
     ("platform_app.tests.test_learning_brute", "自学习暴力测试", "offline"),
     ("tests.unit.test_knowledge_rebuild", "知识库重建", "offline"),
     ("tests.team.test_platform_smoke", "团队验收·平台冒烟与知识库问答", "offline"),
@@ -180,6 +184,40 @@ def _pick_python(requested=""):
     return sys.executable               # 都没有就用当前，让报错说话
 
 
+_RESIDUE_PREFIX = ("learn_brute_", "kb_test_", "team_kb_", "team_platform_",
+                   "team_cache_", "cache_", "cachever_", "stats_",
+                   "gatepersist_", "selftest_")
+
+
+def _clean_residue():
+    """清掉测试中断留下的临时目录（正常结束各 fixture 会自己清）。
+
+    只删 ROOT 下命中已知前缀、且不含任何 .py 的目录——避免误删源码。
+    2026-11-21：本机 tempfile.gettempdir() 退化时单测曾把 225 个目录撒在仓库根；
+    fixture 已统一迁移（tests/tmp_utils.py），这里只是最后一道兜底。
+    """
+    removed = 0
+    try:
+        for name in os.listdir(ROOT):
+            p = os.path.join(ROOT, name)
+            if not (os.path.isdir(p) and name.startswith(_RESIDUE_PREFIX)):
+                continue
+            has_py = any(f.endswith(".py")
+                         for _r, _d, fs in os.walk(p) for f in fs)
+            if has_py:
+                continue
+            try:
+                import shutil
+                shutil.rmtree(p, ignore_errors=True)
+                removed += 1
+            except OSError:
+                pass
+    except OSError:
+        pass
+    if removed:
+        print("清理测试残留目录 %d 个" % removed)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", action="store_true", help="含数据库用例")
@@ -244,6 +282,7 @@ def main():
                                   for r in rows]}, f, ensure_ascii=False, indent=1)
         print("报告：%s" % path)
 
+    _clean_residue()
     return 1 if bad else 0
 
 

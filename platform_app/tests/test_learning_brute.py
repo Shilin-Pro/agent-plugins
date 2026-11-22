@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))))
 
 from platform_app import learning as L  # noqa: E402
+from tests.tmp_utils import mkdtemp as _mkdtemp  # noqa: E402
 from platform_app import store as S  # noqa: E402
 from pluginlib import schema_store as ss  # noqa: E402
 
@@ -51,7 +52,7 @@ class Harness(unittest.TestCase):
     """每个用例：干净 store + 干净向量库 + 独立脚本。"""
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="learn_brute_")
+        self.tmp = _mkdtemp("learn_brute_")
         self.addCleanup(lambda: shutil.rmtree(self.tmp, ignore_errors=True))
         self.store = S.Store(os.path.join(self.tmp, "p.db"))
         self.addCleanup(self.store.close)
@@ -285,6 +286,24 @@ class CacheLinkTest(Harness):
         self.assert_well_formed(out)
         self.assertIsNotNone(out["card"], "库名前缀不该导致候选被拒")
         self.assertEqual(out["card"]["tables"], ["04_fact_order"])
+
+    def test_17b_no_whitelist_skips_refcheck_never_reject_all(self):
+        """服务端拿不到 catalog 白名单（tables=None）时必须跳过核对，不能全拒。
+
+        2026-11-21 用户截图缺陷的根因：_learning_turn 曾传 tables=None，
+        refs_error 对空集合核对 → 任何候选都被判「表不存在」→ 永远走不到审批。
+        修复后：None=跳过核对（审批环节还会用真实 catalog 再核）。
+        """
+        out = L.analyze(self.state("不对，应该返回并列第一"),
+                        FakeChat([reply({"category": "rule", "diagnosis": "并列",
+                                         "need_clarify": False,
+                                         "candidate": {"kind": "rule",
+                                                       "text": "最高类问题返回全部并列记录",
+                                                       "tables": ["excel_import.03_dim_product"],
+                                                       "columns": []}})]),
+                        tables=None, columns_of=None)
+        self.assertIsNotNone(out["card"], "tables=None 应跳过核对而不是拒杀候选：%s" % out)
+        self.assertEqual(out["card"]["tables"], ["03_dim_product"])
 
     def test_18_correction_suppresses_cache(self):
         cache = self._cache()

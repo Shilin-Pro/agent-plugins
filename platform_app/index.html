@@ -141,6 +141,23 @@ a{color:var(--blue)}
 .typing{display:flex;gap:4px;align-items:center;padding:14px 16px}
 .typing i{width:6px;height:6px;border-radius:50%;background:#c3cad6;animation:blink 1.2s infinite}
 .typing i:nth-child(2){animation-delay:.2s}.typing i:nth-child(3){animation-delay:.4s}
+.typing-tip{font-size:11.5px;color:#98a1ad;margin-left:6px;white-space:nowrap}
+.send.stop{background:#c4342b}
+.send.stop:hover{background:#a92a22}
+.learn-tip{margin-top:6px;font-size:11.5px;color:#8a6d2f;background:var(--warn-weak);
+  border:1px solid #f0d9a8;border-radius:8px;padding:6px 9px}
+.learn-opts{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
+.learn-opts button{font-size:12px;padding:5px 11px;border:1px solid #c9d6f6;border-radius:16px;
+  background:var(--blue-weak);color:var(--blue);cursor:pointer}
+.learn-opts button:hover{background:#e4ecfd}
+.learn-opts button.cancel{border-color:var(--line);background:#fff;color:#7a8290}
+.correct-banner{display:flex;align-items:center;gap:8px;margin:0 0 7px;
+  font-size:12px;color:#8a6d2f;background:var(--warn-weak);border:1px solid #f0d9a8;
+  border-radius:9px;padding:7px 10px}
+.correct-banner .q{color:#5b4a2a;font-weight:600;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;flex:1}
+.correct-banner button{flex:0 0 auto;font-size:11.5px;padding:3px 9px;border-radius:7px;
+  border:1px solid #e3c98d;background:#fff;color:#8a6d2f;cursor:pointer}
 @keyframes blink{0%,80%,100%{opacity:.3}40%{opacity:1}}
 </style><style>
 /* ---------------- 输入区 ---------------- */
@@ -326,9 +343,14 @@ tbody tr:hover td{background:#fafbfc}
       <div id="chat" class="chat"></div>
       <div class="composer-wrap">
         <div class="chips" id="chips"></div>
+        <div id="correctBanner" class="correct-banner" style="display:none">
+          正在纠正：<span class="q" id="correctQ"></span>
+          <button onclick="cancelCorrect()">取消纠正</button>
+        </div>
         <div class="composer">
           <textarea id="input" rows="1" placeholder="问数据、问制度，或让系统帮你改数据…"></textarea>
           <button class="send" id="send" onclick="send()">发送</button>
+          <button class="send stop" id="stop" onclick="stopChat()" style="display:none">停止</button>
         </div>
         <div class="hint">Enter 发送 · Shift+Enter 换行 · 库名用上方下拉，不用手打</div>
       </div>
@@ -359,7 +381,7 @@ tbody tr:hover td{background:#fafbfc}
           </div>
         </div>
         <div class="imp-row" style="margin-top:10px;align-items:center">
-          <button class="new-chat" style="margin:0;padding:9px 18px" onclick="importUpload()">上传并预检</button>
+          <button class="new-chat" id="impUp" style="margin:0;padding:9px 18px" onclick="importUpload()">上传并预检</button>
           <div id="impFileList" class="imp-staged"><span class="sub">未选择文件</span></div>
         </div>
         <div class="imp-hint" id="impHint">
@@ -416,6 +438,7 @@ tbody tr:hover td{background:#fafbfc}
 <script>
 let SID = localStorage.getItem("sid") || null;
 let PERM = null, USER = null, BUSY = false;
+let ABORT = null, TICK = null, CORRECT_TARGET = null;
 let SESSIONS = [], ACTIVE_VIEW = "chat";
 const ROLES = [
   {id:"boss", name:"老板", desc:"全部插件 + 全部页面"},
@@ -730,12 +753,24 @@ function fmtSize(n){
   return (n/1048576).toFixed(1)+" MB";
 }
 function importInit(){
+  // 不自动带入查询库：导入会 DROP/重建同名表，默认带入当前查询库是危险默认值
   const dbEl=document.getElementById("impDb");
-  if(dbEl&&!dbEl.value){
-    const sel=document.getElementById("dbSel");
-    if(sel&&sel.value) dbEl.value=sel.value;
-  }
+  if(dbEl) dbEl.placeholder="例如 sales_2026（建议新库名；填已有库会提示覆盖）";
 }
+// 预检结果只在「文件 + 目标库 + 表名前缀」都没变时有效。
+// 以前改完参数还能点确认 → 会按旧预检的表清单往新库/新前缀导（隐藏的错库写入）。
+function invalidateImportPreview(reason){
+  if(!IMP||!IMP.previewBatch) return;
+  IMP.batch=""; IMP.previewDb=""; IMP.previewBatch=""; IMP.names=[];
+  const pv=document.getElementById("impPreview"); if(pv) pv.innerHTML="";
+  const rs=document.getElementById("impResult");
+  if(rs) rs.innerHTML='<div class="imp-warn">'+esc(reason)+'，旧预检已作废，请重新点「上传并预检」。</div>';
+}
+(function(){
+  const db=document.getElementById("impDb"), tb=document.getElementById("impTable");
+  if(db) db.addEventListener("input",function(){ invalidateImportPreview("目标库已修改"); });
+  if(tb) tb.addEventListener("input",function(){ invalidateImportPreview("表名参数已修改"); });
+})();
 function canImport(){
   return ((PERM&&PERM.pages)||[]).indexOf("import")>=0;
 }
@@ -757,6 +792,7 @@ function renderStaged(){
 }
 function addFiles(list){
   if(!canImport()) return toast("当前账号没有导入权限（需 boss 登录）");
+  invalidateImportPreview("文件列表已变化");
   const arr=Array.prototype.slice.call(list||[]);
   let skipped=0;
   arr.forEach(function(f){
@@ -771,6 +807,7 @@ function addFiles(list){
   if(!db) toast("已选 "+IMP_FILES.length+" 个文件，填好目标库名后点「上传并预检」");
 }
 function removeStaged(i){
+  invalidateImportPreview("文件列表已变化");
   IMP_FILES.splice(i,1); renderStaged();
 }
 function importDropFiles(list){
@@ -781,12 +818,15 @@ function importDropFiles(list){
 async function importUpload(){
   const db=(document.getElementById("impDb").value||"").trim();
   const hint=document.getElementById("impHint");
+  const upBtn=document.getElementById("impUp");
   if(!IMP_FILES.length) return toast("请先选择文件（可多选，也可直接拖进来）");
   if(!db) return toast("请先填写目标库名");
-  IMP={batch:"",db:db};
+  if(IMP.uploading) return toast("正在上传，请稍候…");
+  IMP={batch:"",db:db,uploading:true};
   document.getElementById("impResult").innerHTML="";
   const pv=document.getElementById("impPreview");
   hint.style.display="none";
+  if(upBtn){ upBtn.disabled=true; upBtn.textContent="上传中…"; }
   try{
     // 一个批次一个目录：多文件传进同一个 batch，最后整目录交给 e2s（目录批量）
     for(let i=0;i<IMP_FILES.length;i++){
@@ -810,14 +850,21 @@ async function importUpload(){
         '<div class="imp-err">预检失败：'+esc(p.error||"未知错误")
         +(p.hint?'<div class="imp-hint">'+esc(p.hint)+'</div>':'')+'</div>';
       hint.style.display="block";
+      IMP.batch="";
       return;
     }
+    IMP.previewDb=db; IMP.previewBatch=IMP.batch;
     renderImpPreview(p, db);
   }catch(e){
     pv.innerHTML="";
+    IMP.batch=""; IMP.previewDb=""; IMP.previewBatch="";
     document.getElementById("impResult").innerHTML=
-      '<div class="imp-err">上传失败：'+esc(String(e.message||e))+'</div>';
+      '<div class="imp-err">上传失败：'+esc(String(e.message||e))
+      +'<div class="imp-hint">本次批次已作废，请重新点「上传并预检」。目标库不会被改动。</div></div>';
     hint.style.display="block";
+  }finally{
+    if(upBtn){ upBtn.disabled=false; upBtn.textContent="上传并预检"; }
+    IMP.uploading=false;
   }
 }
 function renderImpPreview(d, db){
@@ -846,18 +893,28 @@ function renderImpPreview(d, db){
   document.getElementById("impPreview").innerHTML=h;
 }
 async function importCommit(ack){
-  if(!IMP.batch) return toast("请先上传并预检");
-  const db=(document.getElementById("impDb").value||"").trim();
+  if(!IMP.batch || !IMP.previewBatch) return toast("请先上传并预检");
+  const dbInput=(document.getElementById("impDb").value||"").trim();
   const table=(document.getElementById("impTable").value||"").trim();
+  if(dbInput !== IMP.previewDb){
+    invalidateImportPreview("目标库与预检时不一致");
+    return toast("目标库已改动，请重新预检后再导入",true);
+  }
+  const db=IMP.previewDb;
+  const batch=IMP.previewBatch;
   const names=(IMP.names||[]);
   const btn=document.getElementById("impGo");
-  if(btn){ btn.disabled=true; btn.textContent="导入中，请稍候…"; }
+  if(btn){ btn.disabled=true; btn.textContent="导入中…"; }
   const t0=Date.now();
+  const timer=setInterval(function(){
+    const b=document.getElementById("impGo");
+    if(b) b.textContent="导入中… "+Math.floor((Date.now()-t0)/1000)+"s";
+  },1000);
+  const box=document.getElementById("impResult");
   try{
     const d=await api("/api/import/commit",
-      {method:"POST",body:JSON.stringify({batch:IMP.batch,db:db,table:table,
+      {method:"POST",body:JSON.stringify({batch:batch,db:db,table:table,
         expect_names:names,ack_overwrite:!!ack})});
-    const box=document.getElementById("impResult");
     if(!d.ok&&d.need_ack){
       box.innerHTML='<div class="imp-warn">'+esc(d.error||"表已存在")
         +'<div class="imp-row" style="margin-top:8px">'
@@ -866,7 +923,9 @@ async function importCommit(ack){
         +'<span class="sub">旧表会被删除，数据不可恢复</span></div></div>';
     }else if(!d.ok){
       box.innerHTML='<div class="imp-err">导入失败：'+esc(d.error||"未知错误")
-        +(d.hint?'<div class="imp-hint">'+esc(d.hint)+'</div>':'')+'</div>';
+        +(d.hint?'<div class="imp-hint">'+esc(d.hint)+'</div>':'')
+        +'<div class="imp-hint">若刚才是长时间等待后报错，可能请求已超时但导入仍在后台继续；'
+        +'先到「对话」页问一下这个库，或看「数据看板 → 知识库」，不要立刻重复导入。</div></div>';
     }else{
       const data=d.data||{};
       const tabs=data.tables||[];
@@ -919,9 +978,14 @@ async function importCommit(ack){
         +'onclick="askImported(\''+esc(d.db).replace(/'/g,"\\'")+'\')">去问这个库的数据</button></div>';
       box.innerHTML=h;
       IMP_FILES=[]; renderStaged();
+      IMP.batch=""; IMP.previewDb=""; IMP.previewBatch="";
       loadDbs();
     }
+  }catch(e){
+    box.innerHTML='<div class="imp-err">导入请求失败/超时：'+esc(String(e.message||e))
+      +'<div class="imp-hint">先确认是否已经导入成功（问一下这个库），不要立刻重复导入（会 DROP 重建）。</div></div>';
   }finally{
+    clearInterval(timer);
     const b=document.getElementById("impGo");
     if(b){ b.disabled=false; b.textContent="确认导入到 "+db; }
   }
@@ -955,33 +1019,74 @@ async function importCommit(ack){
   });
 })();
 
-async function rebuildKB(db){
+function refreshGovernanceView(){
+  // boss 在看板、ops 在审计页，按当前页刷新，避免 ops 去请求自己无权访问的统计接口
+  if(ACTIVE_VIEW==="audit") loadAudit(); else loadDashboard();
+}
+async function rebuildKB(db, btn){
   if(!confirm("重建 "+db+" 的知识块？不会改数据，只会重新切块入向量库。")) return;
+  if(btn){ btn.disabled=true; btn.textContent="重建中…"; }
   toast("重建中，请稍候…");
-  const d=await api("/api/knowledge/rebuild",
-    {method:"POST",body:JSON.stringify({db:db})});
-  if(!d.ok){ toast(d.error||"重建失败"); }
-  else{
-    const st=d.stat||{};
-    toast("完成："+d.chunks+" 块，新写 "+(st.inserted||0)+"，跳过 "+(st.skipped||0)+
-      "，向量化 "+(st.embedded||0)+((st.embed_error)?"（"+st.embed_error+"）":""));
+  try{
+    const d=await api("/api/knowledge/rebuild",
+      {method:"POST",body:JSON.stringify({db:db})});
+    if(!d.ok){ toast(d.error||"重建失败",true); }
+    else{
+      const st=d.stat||{};
+      toast("完成："+d.chunks+" 块，新写 "+(st.inserted||0)+"，跳过 "+(st.skipped||0)+
+        "，向量化 "+(st.embedded||0)+((st.embed_error)?"（"+st.embed_error+"）":""));
+    }
+  }catch(e){ toast("重建失败："+e,true); }
+  finally{ if(btn){ btn.disabled=false; btn.textContent="重建"; } }
+  refreshGovernanceView();
+}
+
+async function learnApprove(id, decision, btn){
+  if(decision==="approve" && !confirm("通过后会写入知识库，对后续问答生效。确定通过？")) return;
+  if(btn){ btn.disabled=true; btn.textContent=decision==="approve"?"入库中…":"处理中…"; }
+  try{
+    const d=await api("/api/learning/approve",
+      {method:"POST",body:JSON.stringify({card_id:id,decision:decision})});
+    if(!d.ok){ toast(d.error||"操作失败",true); }
+    else{ toast(decision==="approve"?"已通过并写入知识库":"已驳回"); }
+  }catch(e){ toast("操作失败："+e,true); }
+  finally{ if(btn){ btn.disabled=false; } }
+  refreshGovernanceView();
+}
+
+function _exitCorrectMode(clearInput){
+  CORRECT_TARGET=null;
+  const b=document.getElementById("correctBanner"); if(b) b.style.display="none";
+  const inp=document.getElementById("input");
+  if(inp){
+    inp.placeholder="问数据、问制度，或让系统帮你改数据…";
+    if(clearInput) inp.value="";
   }
-  loadDashboard();
 }
-
-async function learnApprove(id, decision){
-  const d=await api("/api/learning/approve",
-    {method:"POST",body:JSON.stringify({card_id:id,decision:decision})});
-  if(!d.ok){ toast(d.error||"操作失败"); }
-  else{ toast(decision==="approve"?"已通过并写入知识库":"已驳回"); }
-  loadDashboard();
+function cancelCorrect(){
+  _exitCorrectMode(true);
+  toast("已退出纠错模式，这条回答保持不变");
+  const inp=document.getElementById("input"); if(inp) inp.focus();
 }
-
-function startCorrect(mid){
+function useLearningOption(text){
+  if(BUSY) return toast("正在处理，请稍候…");
   const inp=document.getElementById("input");
   if(!inp) return;
+  inp.value=text;
+  send();
+}
+function startCorrect(mid, question){
+  const inp=document.getElementById("input");
+  if(!inp) return;
+  CORRECT_TARGET=mid;
+  const b=document.getElementById("correctBanner");
+  const q=document.getElementById("correctQ");
+  if(b) b.style.display="flex";
+  if(q) q.textContent="「"+(question||"上一条数据回答")+"」";
   inp.value="纠正：";
+  inp.placeholder="说明哪里不对，例如：只算已完成订单 / 按销量排序";
   inp.focus();
+  try{ inp.setSelectionRange(inp.value.length, inp.value.length); }catch(e){}
   toast("已进入纠错：说明哪里不对，或直接回答系统的问题（输入「取消」退出）");
 }
 
@@ -998,6 +1103,7 @@ function askImported(db){
   show("chat");
   const inp=document.getElementById("input");
   if(inp){ inp.value="这个库有哪些表？各有多少行？"; inp.focus(); }
+  toast("已切到对话并填好问题，按发送开始查询（库已选为 "+db+"）");
 }
 </script><script>
 const EXAMPLES=[
@@ -1023,10 +1129,20 @@ function renderMessages(msgs){
       }).join("")+"</div></div>";
     return;
   }
-  box.innerHTML=msgs.map(function(m){ return msgHtml(m); }).join("");
+  // 只有「最近一条带 SQL 的回答」才显示纠错按钮：
+  // 后端按"上一问的 SQL 回答"定位纠错目标，点旧消息会纠错错对象（隐藏 bug）。
+  let lastSqlId=null, lastUserQ="";
+  msgs.forEach(function(m){
+    const mt=m.meta||{};
+    if(m.role==="assistant"&&mt.sql) lastSqlId=m.id;
+  });
+  box.innerHTML=msgs.map(function(m){
+    if(m.role==="user"){ lastUserQ=(m.content||"").trim(); return msgHtml(m,false,""); }
+    return msgHtml(m, m.id===lastSqlId, lastUserQ);
+  }).join("");
   box.scrollTop=box.scrollHeight;
 }
-function msgHtml(m){
+function msgHtml(m, allowCorrect, prevQ){
   const meta=m.meta||{};
   let extra="";
   if(meta.needs_confirm && meta.pending_id){
@@ -1054,17 +1170,38 @@ function msgHtml(m){
       (meta.confirmed?'<span class="tag ok">已确认</span>':"")+
       (meta.kb_direct?'<span class="tag">知识库</span>':"")+"</div>";
   }
+  let learnTip="";
+  if(meta.learning_status==="pending"){
+    learnTip='<div class="learn-tip">已提交知识审批：boss/ops 在「数据看板」通过后对后续问答生效。</div>';
+  }else if(meta.learning_status==="clarifying"){
+    learnTip='<div class="learn-tip">正在澄清：直接回答上面的问题即可（最多 2 轮）；输入「取消」可退出。</div>';
+  }else if(meta.learning_status==="needs_human"){
+    learnTip='<div class="learn-tip">澄清失败，已转人工补充口径；本次纠错不会自动入库。</div>';
+  }
+  // 澄清选项做成可点按钮（后端给 options）：别再让用户对着长句自己打字
+  let learnActions="";
+  if(meta.learning_options&&meta.learning_options.length){
+    learnActions='<div class="learn-opts">'+meta.learning_options.map(function(o){
+      const cls=(o==="取消")?' class="cancel"':"";
+      return '<button'+cls+' onclick="useLearningOption(\''+esc(o)+'\')">'+esc(o)+'</button>';
+    }).join("")+'</div>';
+  }else if(meta.learning_status==="needs_human"){
+    learnActions='<div class="learn-opts"><button class="cancel" '
+      +'onclick="useLearningOption(\'取消\')">取消这条纠错</button></div>';
+  }
   let sqlHtml="";
   if(meta.sql){
     const src=meta.sql_source||(meta.cache_hit?"cache":(meta.path||"llm"));
-    extra+='<div class="learn-act"><button class="learn-btn" '
-      +'onclick="startCorrect(\''+esc(m.id)+'\')">✎ 纠正这条</button></div>';
+    if(allowCorrect){
+      extra+='<div class="learn-act"><button class="learn-btn" '
+        +'onclick="startCorrect(\''+esc(m.id)+'\',\''+esc((prevQ||"").slice(0,40))+'\')">✎ 纠正这条</button></div>';
+    }
     sqlHtml='<details class="sqlbox"><summary>查看 SQL<span class="src">'+esc(src)+
       '</span></summary><pre>'+esc(meta.sql)+"</pre></details>";
   }
   const body=(m.role==="user")?plain(m.content):md(m.content);
   return '<div class="msg '+(m.role==="user"?"user":"assistant")+'">'+
-    '<div class="bubble">'+body+"</div>"+extra+sqlHtml+tags+"</div>";
+    '<div class="bubble">'+body+"</div>"+extra+sqlHtml+tags+learnTip+learnActions+"</div>";
 }
 function addLocal(role,text,typing){
   const box=document.getElementById("chat");
@@ -1072,7 +1209,8 @@ function addLocal(role,text,typing){
   const d=document.createElement("div");
   d.className="msg "+role;
   if(typing){
-    d.innerHTML='<div class="bubble"><div class="typing"><i></i><i></i><i></i></div></div>';
+    d.innerHTML='<div class="bubble"><div class="typing"><i></i><i></i><i></i>'
+      +'<span class="typing-tip">正在处理… 0s</span></div></div>';
     d.id="typingMsg";
   }else{
     d.innerHTML='<div class="bubble">'+(role==="user"?plain(text):md(text))+"</div>";
@@ -1085,31 +1223,62 @@ async function send(){
   if(BUSY) return;
   const inp=document.getElementById("input");
   const text=inp.value.trim(); if(!text) return;
+  // 纠错模式下直接说「取消」= 退出纠错，不要当普通问题发给模型
+  if(CORRECT_TARGET && ["取消","算了","不用了","不学了"].indexOf(text)>=0){
+    cancelCorrect(); return;
+  }
   if(!SID){
     const d=await api("/api/sessions",{method:"POST",body:"{}"});
     if(!d.ok){ toast(d.error||"会话创建失败",true); return; }
     SID=d.session_id; localStorage.setItem("sid",SID); await loadSessions();
   }
   BUSY=true;
-  const btn=document.getElementById("send"); btn.disabled=true; btn.textContent="…";
+  const btn=document.getElementById("send"), stopBtn=document.getElementById("stop");
+  btn.disabled=true; btn.textContent="…";
+  if(stopBtn) stopBtn.style.display="inline-block";
+  const started=Date.now();
+  clearInterval(TICK);
+  TICK=setInterval(function(){
+    const el=document.getElementById("typingMsg");
+    const tip=el&&el.querySelector(".typing-tip");
+    if(tip) tip.textContent="正在处理… "+Math.floor((Date.now()-started)/1000)+"s";
+  },500);
   inp.value=""; inp.style.height="auto";
   addLocal("user",text); addLocal("assistant","",true);
+  ABORT = (typeof AbortController!=="undefined") ? new AbortController() : null;
+  const body={session_id:SID,text:text};
+  const sel=document.getElementById("dbSel");
+  if(sel&&sel.value) body.db=sel.value;
+  if(CORRECT_TARGET){ body.correct_msg_id=CORRECT_TARGET; CORRECT_TARGET=null; }
   try{
-    const sel=document.getElementById("dbSel");
-    const body={session_id:SID,text:text};
-    if(sel&&sel.value) body.db=sel.value;
-    const d=await api("/api/chat",{method:"POST",body:JSON.stringify(body)});
+    const d=await api("/api/chat",{method:"POST",body:JSON.stringify(body),
+      signal:ABORT?ABORT.signal:undefined});
     if(d.session_id){ SID=d.session_id; localStorage.setItem("sid",SID); }
     removeTyping();
-    if(!d.ok && d.error && !d.answer){ toast(d.error,true); }
+    if(!d.ok && d.error && !d.answer && !d.reply){ toast(d.error,true); }
+    if(d.learning_status==="pending"){ toast("已生成纠错候选，等 boss/ops 在「数据看板」审批后生效"); }
+    else if(d.learning_status==="needs_human"){ toast("这条纠错需要人工补充口径，已转人工"); }
+    else if(d.learning_status==="clarifying"){ toast("还需要你补充一句口径（可直接点选项，或输入「取消」退出）"); }
+    if(d.learning_status) _exitCorrectMode(false);
     const dd=await api("/api/sessions/"+SID);
     renderMessages(dd.messages||[]);
     await loadSessions();
   }catch(e){
-    removeTyping(); toast("请求失败："+e,true);
+    removeTyping();
+    if(e && (e.name==="AbortError"||String(e).indexOf("abort")>=0)){
+      toast("已停止等待（后台可能仍在处理，稍后刷新会话可看到结果）");
+    }else{ toast("请求失败："+e,true); }
+  }finally{
+    clearInterval(TICK); TICK=null; ABORT=null;
+    BUSY=false; btn.disabled=false; btn.textContent="发送";
+    if(stopBtn) stopBtn.style.display="none";
+    _exitCorrectMode(false);
+    inp.focus();
   }
-  BUSY=false; btn.disabled=false; btn.textContent="发送";
-  inp.focus();
+}
+function stopChat(){
+  if(ABORT){ try{ ABORT.abort(); }catch(e){} }
+  else if(BUSY){ toast("当前请求不支持中断，请稍候"); }
 }
 async function confirmOp(pid){
   const d=await api("/api/confirm/"+pid,{method:"POST",body:"{}"});
@@ -1135,37 +1304,26 @@ document.getElementById("dbSel").addEventListener("change",function(){
 function card(k,v,s,color){
   return '<div class="card"><div class="k">'+esc(k)+'</div><div class="v"'+(color?' style="color:'+color+'"':"")+'>'+esc(v)+'</div><div class="s">'+esc(s||"")+"</div></div>";
 }
-async function loadDashboard(){
-  // 知识审批与知识库面板的数据先取（渲染放在 h 构建之后，避免 TDZ）
-  const knP=api("/api/learning/pending").catch(function(){return {items:[]};});
-  const ksP=api("/api/knowledge/stats").catch(function(){return {items:[]};});
-  const s=await api("/api/stats/summary?days=30");
-  const qs=await api("/api/stats/questions?days=30");
-  const kn=await knP, ks=await ksP;
-  let h='<div class="cards">'+
-    card("总调用",s.total||0,"近 "+(s.days||30)+" 天")+
-    card("成功率",(s.success_rate||0)+"%",(s.ok||0)+" 次成功",(s.success_rate||0)>=90?"#12865a":"#b26b00")+
-    card("平均耗时",((s.avg_ms||0)/1000).toFixed(1)+"s","主 LLM 平均 "+(s.avg_hops||0)+" 跳")+
-    card("平均 prompt",s.avg_prompt||0,"字符")+
-  "</div>";
-  // —— 知识审批面板（自学习候选）——
-  if(kn.items&&kn.items.length){
-    let k='<div class="panel"><h3>知识审批 <span class="sub">自学习候选，boss/ops 决定是否入库</span></h3><table><tbody>';
-    kn.items.forEach(function(c){
-      const nh=c.status==="needs_human";
-      k+='<tr><td><b>#'+c.id+'</b> ['+esc(c.kind)+'] '+
-        (nh?'<span style="color:#b26b00">需人工补充口径</span>　':(c.text?esc(c.text):""))+
-        '<div class="sub">问：'+esc(c.question||"")+'　DB：<code>'+esc(c.db_name||"")+'</code>　'+
-        (c.conflict?'<span style="color:#b26b00">⚠ 涉及口径，请人工裁决</span>':'')+
-        '</div><div class="acts" style="margin-top:6px">'+
-        (nh?'<span class="sub">无候选内容，不能入库</span>'
-           :'<button class="btn ok" onclick="learnApprove('+c.id+',\'approve\')">通过入库</button>')+
-        '<button class="btn no" onclick="learnApprove('+c.id+',\'reject\')">驳回</button></div></td></tr>';
-    });
-    k+='</tbody></table></div>';
-    h+=k;
-  }
-  // —— 知识库（向量块）状态 + 重建入口 ——
+function learningPanelHtml(items, refreshCall){
+  items=items||[];
+  if(!items.length) return "";
+  let k='<div class="panel"><h3>知识审批 <span class="sub">自学习候选，boss/ops 决定是否入库</span> '
+    +'<button class="learn-btn" style="float:right" onclick="'+refreshCall+'">刷新</button></h3><table><tbody>';
+  items.forEach(function(c){
+    const nh=c.status==="needs_human";
+    k+='<tr><td><b>#'+c.id+'</b> ['+esc(c.kind)+'] '+
+      (nh?'<span style="color:#b26b00">需人工补充口径</span>　':(c.text?esc(c.text):""))+
+      '<div class="sub">问：'+esc(c.question||"")+'　DB：<code>'+esc(c.db_name||"")+'</code>　'+
+      (c.conflict?'<span style="color:#b26b00">⚠ 涉及口径，请人工裁决</span>':'')+
+      '</div><div class="acts" style="margin-top:6px">'+
+      (nh?'<span class="sub">无候选内容，不能入库</span>'
+         :'<button class="btn ok" onclick="learnApprove('+c.id+',\'approve\',this)">通过入库</button>')+
+      '<button class="btn no" onclick="learnApprove('+c.id+',\'reject\',this)">驳回</button></div></td></tr>';
+  });
+  return k+'</tbody></table></div>';
+}
+function knowledgePanelHtml(ks, refreshCall){
+  ks=ks||{};
   const by={};
   (ks.items||[]).forEach(function(x){
     if(x.kind==="error") return;
@@ -1173,7 +1331,8 @@ async function loadDashboard(){
     by[x.db_name].n+=x.n; by[x.db_name].nv+=x.no_vec||0;
   });
   const canRebuild=(PERM&&PERM.role==="boss")||(PERM&&PERM.role==="ops");
-  let kv='<div class="panel"><h3>知识库（向量块）<span class="sub">结构/口径/规则；导入或重建时生成</span></h3>';
+  let kv='<div class="panel"><h3>知识库（向量块）<span class="sub">结构/口径/规则；导入或重建时生成</span> '
+    +'<button class="learn-btn" style="float:right" onclick="'+refreshCall+'">刷新</button></h3>';
   const dbs=Object.keys(by);
   if(!dbs.length){
     kv+='<div class="sub">还没有知识块。导入 Excel，或对已有库点「重建」。</div>';
@@ -1181,12 +1340,40 @@ async function loadDashboard(){
     kv+='<table><thead><tr><th>库</th><th>块数</th><th>未向量化</th><th></th></tr></thead><tbody>';
     dbs.forEach(function(d){
       kv+='<tr><td><code>'+esc(d)+'</code></td><td>'+by[d].n+'</td><td>'+(by[d].nv||0)+'</td><td>'
-        +(canRebuild?'<button class="learn-btn" onclick="rebuildKB(\''+esc(d)+'\')">重建</button>':'')
+        +(canRebuild?'<button class="learn-btn" onclick="rebuildKB(\''+esc(d)+'\',this)">重建</button>':'')
         +'</td></tr>';
     });
     kv+='</tbody></table></div>';
   }
-  h+=kv;
+  return kv;
+}
+async function loadDashboard(){
+  // 单个接口失败不能把整个看板打空（以前 summary 一 500 就永远停在"加载中…"）
+  async function safe(p, fb){
+    try{ const r=await api(p); return (r&&typeof r==="object")?r:fb; }
+    catch(e){ return fb; }
+  }
+  // 知识审批与知识库面板的数据先取（渲染放在 h 构建之后，避免 TDZ）
+  const knP=safe("/api/learning/pending",{items:[]});
+  const ksP=safe("/api/knowledge/stats",{items:[]});
+  const sP=safe("/api/stats/summary?days=30",{__error:true});
+  const qP=safe("/api/stats/questions?days=30",{items:[]});
+  const kn=await knP, ks=await ksP, s=await sP, qs=await qP;
+  if(s.__error || s.ok===false){
+    document.getElementById("dashBody").innerHTML=
+      '<div class="panel"><h3>数据看板</h3><div class="empty-row">统计接口暂时不可用'
+      +'（数据库忙或服务异常）。<button class="btn primary" onclick="loadDashboard()">重新加载</button></div></div>';
+    return;
+  }
+  let h='<div class="cards">'+
+    card("总调用",s.total||0,"近 "+(s.days||30)+" 天")+
+    card("成功率",(s.success_rate||0)+"%",(s.ok||0)+" 次成功",(s.success_rate||0)>=90?"#12865a":"#b26b00")+
+    card("平均耗时",((s.avg_ms||0)/1000).toFixed(1)+"s","主 LLM 平均 "+(s.avg_hops||0)+" 跳")+
+    card("平均 prompt",s.avg_prompt||0,"字符")+
+  "</div>";
+  // —— 知识审批 / 知识库（boss 在数据看板；ops 在审计页，见 loadAudit）——
+  h+=learningPanelHtml(kn.items||[], "loadDashboard()");
+  h+=knowledgePanelHtml(ks, "loadDashboard()");
   h+='<div class="panel"><h3>插件使用分布</h3><table><thead><tr><th>插件</th><th>次数</th><th>成功</th><th>平均耗时</th></tr></thead><tbody>';
   (s.by_plugin||[]).forEach(function(p){
     h+="<tr><td><code>"+esc(p.plugin)+"</code></td><td>"+p.n+"</td><td>"+(p.ok||0)+"</td><td>"+((p.avg_ms||0)/1000).toFixed(1)+"s</td></tr>";
@@ -1209,12 +1396,15 @@ async function loadDashboard(){
 }
 async function saveQuery(btn){
   const q=decodeURIComponent(btn.getAttribute("data-q"));
-  const r=await api("/api/kb/promote",{method:"POST",body:JSON.stringify({question:q,db:"excel_import"})});
+  const sel=document.getElementById("dbSel");
+  const db=(sel&&sel.value)||"";
+  const r=await api("/api/kb/promote",{method:"POST",body:JSON.stringify({question:q,db:db})});
   if(r.ok){ toast("已沉淀，下次同样问题可直接命中"); loadDashboard(); }
   else{ toast("沉淀失败："+(r.error||"未知"),true); }
 }
 async function loadAudit(){
-  const d=await api("/api/audit/writes");
+  async function safe(p,fb){ try{ const r=await api(p); return (r&&typeof r==="object")?r:fb; }catch(e){ return fb; } }
+  const d=await safe("/api/audit/writes",{items:[]});
   let h='<div class="panel"><h3>写操作审计 <span class="sub">近 60 天，倒序</span></h3>';
   if((d.items||[]).length){
     h+='<table><thead><tr><th>时间</th><th>动作</th><th>插件</th><th>结果</th><th>详情</th></tr></thead><tbody>';
@@ -1226,6 +1416,15 @@ async function loadAudit(){
     h+="</tbody></table>";
   } else { h+='<div class="empty-row">暂无写操作记录</div>'; }
   h+="</div>";
+  // ops 没有「数据看板」页，但后端允许 ops 审批知识卡/重建知识库：
+  // 把治理面板也放到审计页，权限与入口才一致（否则 ops 能批却找不到按钮）。
+  const role=(PERM&&PERM.role)||"";
+  if(role==="boss"||role==="ops"){
+    const kn=await safe("/api/learning/pending",{items:[]});
+    const ks=await safe("/api/knowledge/stats",{items:[]});
+    h+=learningPanelHtml(kn.items||[],"loadAudit()");
+    h+=knowledgePanelHtml(ks,"loadAudit()");
+  }
   document.getElementById("auditBody").innerHTML=h;
 }
 </script><script>
@@ -1242,11 +1441,17 @@ async function loadSaved(){
   h+="</div>";
   document.getElementById("savedBody").innerHTML=h;
 }
-async function delSaved(id){await fetch("/api/saved/"+id,{method:"DELETE"});loadSaved();}
+async function delSaved(id){
+  if(!confirm("删除这条已沉淀查询？")) return;
+  const r=await api("/api/saved/"+id,{method:"DELETE"});
+  if(!r.ok){ toast(r.error||"删除失败",true); return; }
+  loadSaved(); toast("已删除");
+}
 async function loadKB(){
-  const st=await api("/api/kb/stats?days=30");
-  const ps=await api("/api/kb/patterns");
-  const cd=await api("/api/kb/candidates?days=30");
+  async function safe(p,fb){ try{ const r=await api(p); return (r&&typeof r==="object")?r:fb; }catch(e){ return fb; } }
+  const st=await safe("/api/kb/stats?days=30",{});
+  const ps=await safe("/api/kb/patterns",{items:[]});
+  const cd=await safe("/api/kb/candidates?days=30",{items:[]});
   let h='<div class="cards">'+
     card("缓存命中",st.hits||0,"近 "+(st.days||30)+" 天")+
     card("累计省时",((st.saved_ms||0)/1000).toFixed(0)+"s","省下等 LLM 的时间")+
@@ -1278,17 +1483,24 @@ async function loadKB(){
 }
 async function promote(btn){
   const q=decodeURIComponent(btn.getAttribute("data-q"));
-  const r=await api("/api/kb/promote",{method:"POST",body:JSON.stringify({question:q,db:"excel_import"})});
+  const sel=document.getElementById("dbSel");
+  const db=(sel&&sel.value)||"";
+  const r=await api("/api/kb/promote",{method:"POST",body:JSON.stringify({question:q,db:db})});
   if(r.ok){ toast("已沉淀到知识库，下次同样问题约省 7 秒"); loadKB(); }
   else{ toast("沉淀失败："+(r.error||"未知"),true); }
 }
 async function delPattern(id){
-  await fetch("/api/kb/patterns/"+id,{method:"DELETE"});
+  if(!confirm("删除这条沉淀查询？之后同类问题会重新走生成。")) return;
+  const r=await api("/api/kb/patterns/"+id,{method:"DELETE"});
+  if(!r.ok){ toast(r.error||"删除失败",true); return; }
   loadKB(); toast("条目已删除");
 }
 </script><script>
 async function loadMonitor(){
-  const h=await api("/api/kb/harvest?days=7");
+  let h={};
+  try{ h=await api("/api/kb/harvest?days=7"); }
+  catch(e){ toast("采集监控加载失败："+e,true); }
+  if(!h||typeof h!=="object") h={};
   const healthy=h.healthy;
   let hh='<div class="cards">'+
     card("采集成功率",(h.success_rate||0)+"%",healthy?"正常":"⚠ 有失败",healthy?"#12865a":"#c4342b")+

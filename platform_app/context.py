@@ -109,6 +109,61 @@ def build_history(messages, turns=HISTORY_TURNS):
     return out
 
 
+# 轻量背景（非追问也带一点上文）：只回顾最近 2 个问题 + 一次结果形状
+HINT_TURNS = 2
+HINT_CHARS = 220   # 背景串总长上限；远小于完整 history 的 3000
+
+
+def build_context_hint(messages, turns=HINT_TURNS, max_chars=HINT_CHARS):
+    """给「独立新问题」拼一段轻量会话背景（声明式，不是对话消息）。
+
+    ## 为什么需要（2026-11-21）
+
+    is_followup 是「宁丢不错」的：三条规则没命中的省略式问句
+    （如上一问是「每个城市有多少订单」，本轮「按销售额排序」「广州的明细」）
+    会被判成独立问题，上文全丢，模型只看到一句残缺指令。
+    全量 history 又不能直接给——一给就禁用规则路由，且实测
+    LLM 会拿历史里的旧数据直接作答（server.py 实测注释）。
+
+    折中方案：拼一段**事实型背景说明**（聊过什么、结果长什么样），
+    由 server 传给 orchestrator，经 system 通道注入决策/总结 prompt。
+    它不进路由判定参数、不进缓存、不进快路径，也不拼进用户问题文本
+    （nl2s 对 question 做 BM25/FAQ 词法匹配，拼进去会污染）。
+
+    内容只含「上一问了什么 + 结果形状（行数/列名）」，不带数据行——
+    模型需要的是"知道聊过什么"，不是旧数据本身。
+    """
+    if not messages:
+        return ""
+    # 最近 N 个用户问题（不含本轮——server 传入前已剔除）
+    qs = []
+    for m in reversed(messages):
+        if m.get("role") != "user":
+            continue
+        c = (m.get("content") or "").strip()
+        if c and c not in qs:
+            qs.append(c[:60])
+        if len(qs) >= turns:
+            break
+    # 最近一次结果形状：行数 + 列名（从落库 meta 的 envelope 里取）
+    shape = ""
+    for m in reversed(messages):
+        if m.get("role") != "assistant":
+            continue
+        data = ((m.get("meta") or {}).get("envelope") or {}).get("data") or {}
+        rows = data.get("rows")
+        cols = data.get("columns")
+        if isinstance(rows, list) and rows:
+            shape = "，最近一次返回 %d 行%s" % (
+                len(rows), ("（列：%s）" % ", ".join(str(c) for c in cols[:4]))
+                if cols else "")
+            break
+    if not qs:
+        return ""
+    bg = "此前聊过：" + "；".join("「%s」" % q for q in qs) + shape
+    return bg[:max_chars]
+
+
 def rewrite_followup(text, messages):
     """把追问改写成完整问题（用规则，不调 LLM）。
 

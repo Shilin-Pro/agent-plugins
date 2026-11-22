@@ -201,13 +201,34 @@ DECISION_SYSTEM = """你是调度器。你只有插件，没有数据源。
    应直接把 db 填成它，不要反问用户要文件路径。
 6. 只有当用户确实要给文件才需要 path；问数据不需要文件。"""
 
+# 轻量会话背景（2026-11-21）：非追问的独立问题也带一段"此前聊过什么"，
+# 让模型在指令省略（如「按销售额排序」「广州的明细」）时能补全主语/维度。
+# 关键是护栏句：防止模型拿背景里的旧结果直接当答案（实测多轮时
+# LLM 看到历史就把独立数据问题答成"缺少数据库信息"或直接报旧数）。
+HINT_GUARD_DECISION = (
+    "【会话背景说明】下面是一段关于本次会话此前聊过什么的背景，仅供理解，"
+    "不是本次要回答的问题。当前指令通常是一个独立的新问题：能查数就调工具查，"
+    "不要依据背景里的旧结果直接作答。只有当当前指令语义不完整"
+    "（缺主语或缺维度，如「按销售额排序」「广州的明细」）时，"
+    "才参考背景把它补全成完整问题后再调用插件。")
+HINT_GUARD_SUMMARY = (
+    "【会话背景说明】下面是本次会话此前的问答背景，仅供理解当前指令指的是什么；"
+    "你的解读仍然只依据本次插件返回的数据，不要复述背景里的旧数字。")
 
-def decision_messages(query, manifests, tools, history=None):
+
+def decision_messages(query, manifests, tools, history=None, context_hint=""):
     """hop1 的 messages。只含 manifest 摘要 + 用户指令 + 可选历史，不含任何表结构。
 
     history 只放最近几轮，且已经过 platform 层瘦身（每轮最多几行数据），
     避免把大结果集塞进决策 prompt。
+
+    context_hint: 轻量会话背景（一行事实描述）。非追问的独立问题也带一点上文，
+    注入 system 段而不是拼进用户指令——指令文本会被 nl2s 的
+    BM25/FAQ 词法匹配当原文用，拼进去会污染。
     """
+    sys = DECISION_SYSTEM
+    if context_hint:
+        sys += "\n\n" + HINT_GUARD_DECISION + "\n" + context_hint[:400]
     lines = ["可用插件："]
     for n in sorted(manifests):
         m = manifests[n]
@@ -231,7 +252,7 @@ def decision_messages(query, manifests, tools, history=None):
     lines.append("说明：用户没给文件路径时不要猜路径，直接说明需要用户提供。")
     lines.append("用户指令：%s" % query)
 
-    msgs = [{"role": "system", "content": DECISION_SYSTEM}]
+    msgs = [{"role": "system", "content": sys}]
     # 历史放中间：system 之后、当前指令之前，模型能顺着上文理解追问
     for h in (history or []):
         role = h.get("role")
@@ -262,17 +283,21 @@ FAIL_SYSTEM = """你是调度器，插件调用失败了，你要决定下一步
 判断依据：错误提示里明确说了该怎么改参数才 retry，否则 answer 并向用户说明。"""
 
 
-def summary_messages(query, plugin, envelope, history=None):
+def summary_messages(query, plugin, envelope, history=None, context_hint=""):
     """hop2 的 messages：喂插件 data + 可选历史。不喂源码。
 
     为什么要 history：用户可能问「这个数据说明什么」，
     模型需要知道上下文才能答得准。
+    context_hint: 轻量会话背景，注入 system 段（见 decision_messages）。
     """
     meta = envelope.get("meta") or {}
     body = {"plugin": plugin,
             "elapsed_ms": meta.get("elapsed_ms"),
             "data": _shrink(envelope.get("data"))}
-    msgs = [{"role": "system", "content": SUMMARY_SYSTEM}]
+    sys = SUMMARY_SYSTEM
+    if context_hint:
+        sys += "\n\n" + HINT_GUARD_SUMMARY + "\n" + context_hint[:400]
+    msgs = [{"role": "system", "content": sys}]
     for h in (history or []):
         role = h.get("role")
         if role not in ("user", "assistant"):
@@ -494,7 +519,7 @@ def _apply_json_decision(d, obj, manifests):
     d.reason = str(obj.get("reason") or "模型判断无需插件")
 
 
-def _json_fallback(query, manifests, tools):
+def _json_fallback(query, manifests, tools, context_hint=""):
     """降级：不用 tools，让模型输出一段 JSON 决策。"""
     compact = json.dumps([{"name": n,
                            "summary": _one_line(m.get("summary"), 40),
@@ -502,26 +527,31 @@ def _json_fallback(query, manifests, tools):
                            "params": {k: ((v or {}).get("desc") or "")[:30]
                                       for k, v in (m.get("params") or {}).items()}}
                           for n, m in sorted(manifests.items())], ensure_ascii=False)
-    msgs = [{"role": "system", "content":
-             "你是调度器。根据用户指令在插件里选一个，或选择不调。只输出一个 JSON，不要解释。\n"
-             "格式：{\"action\":\"call\",\"plugin\":\"<名称>\",\"params\":{...},\"reason\":\"...\"}\n"
-             "或：{\"action\":\"answer\",\"answer\":\"给用户的中文回答\"}\n"
-             "可用插件：\n" + compact},
+    sys = ("你是调度器。根据用户指令在插件里选一个，或选择不调。只输出一个 JSON，不要解释。\n"
+           "格式：{\"action\":\"call\",\"plugin\":\"<名称>\",\"params\":{...},\"reason\":\"...\"}\n"
+           "或：{\"action\":\"answer\",\"answer\":\"给用户的中文回答\"}\n"
+           "可用插件：\n" + compact)
+    if context_hint:
+        sys += "\n\n" + HINT_GUARD_DECISION + "\n" + context_hint[:400]
+    msgs = [{"role": "system", "content": sys},
             {"role": "user", "content": query}]
     r = llm.chat(msgs, tools=None, timeout=60, max_tokens=600)
     return r, msgs
 
 
-def decide(query, manifests, tools=None, prefer_native=True, history=None):
+def decide(query, manifests, tools=None, prefer_native=True, history=None,
+           context_hint=""):
     """hop1：主 LLM 决策。返回 Decision。
 
     优先原生 function calling；服务端明确不支持时自动降级为 JSON 决策，并记在 decision.hop。
 
     history: 最近几轮对话。追问「那广州呢」必须靠它才知道"那"指什么。
+    context_hint: 轻量会话背景（非追问也带上文用），注入 system 段。
     """
     d = Decision()
     tools = tools if tools is not None else build_tools(manifests)[0]
-    msgs = decision_messages(query, manifests, tools, history=history)
+    msgs = decision_messages(query, manifests, tools, history=history,
+                             context_hint=context_hint)
     d.prompt_chars = llm._prompt_chars(msgs)
 
     # 降级标记到期就重试原生：别因为一次 400 永久走慢路径
@@ -572,7 +602,7 @@ def decide(query, manifests, tools=None, prefer_native=True, history=None):
                 raise
 
     # 降级路径
-    r, msgs = _json_fallback(query, manifests, tools)
+    r, msgs = _json_fallback(query, manifests, tools, context_hint=context_hint)
     d.hop = "json"
     d.llm_ms = r["elapsed_ms"]
     d.usage = r["usage"]
@@ -605,9 +635,11 @@ def parse_tool_call(msg, manifests):
     return d
 
 
-def summarize(query, plugin, envelope, timeout=90, history=None):
+def summarize(query, plugin, envelope, timeout=90, history=None,
+              context_hint=""):
     """hop2：拿插件 data 做总结/分析。返回 (text, info)。"""
-    msgs = summary_messages(query, plugin, envelope, history=history)
+    msgs = summary_messages(query, plugin, envelope, history=history,
+                            context_hint=context_hint)
     r = llm.text(msgs, timeout=timeout)
     return r["text"], {"llm_ms": r["elapsed_ms"], "via": r["via"],
                        "prompt_chars": r["prompt_chars"], "usage": r["usage"]}
