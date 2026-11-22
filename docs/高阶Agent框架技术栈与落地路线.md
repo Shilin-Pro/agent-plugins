@@ -43,11 +43,11 @@
 |---|---|---|
 | L1 模型服务 | 闭源 API / 本地推理 | `orchestrator/llm.py`（DeepSeek 官方，可切 Ollama）；`LLM_ENABLE_THINKING=0` |
 | L2 数据与检索 | 向量库 / BM25 / re-rank | `data/catalog/<db>/_index.json` 选表；`data/kb/kb.sqlite` 的 `schema_chunk` 向量块 |
-| L3 上下文与提示 | prompt 瘦身、检索拼装 | 8843 → 6538 → **1753 字符**（原始 schema 的 20%） |
+| L3 上下文与提示 | prompt 瘦身、检索拼装 | 8843 → **2000 字符**（MAX_PROMPT_CHARS 硬上限，常态满载；原始 schema 8699 字符的 23%） |
 | L4 编排与运行时 | loop / graph / 断点 | `agent_loop.py`：3 步 + 1 总结，硬上限 5 |
 | L5 工具执行 | 权限、沙箱、幂等、超时 | 只读账号（DB 层保证）+ `dml` 模板 + `dry_run` + 乐观锁 + 审计 |
-| L6 状态与记忆 | 短期 / 会话 / 长期 | 三层缓存（归一化 → 精确 → 模糊 0.82）；`turn_trace` + JSONL 冷存档 |
-| 横切 | 可观测 / 评测 | `audit` 表 14 处调用点；200 题评测 + 46 套件回归 |
+| L6 状态与记忆 | 短期 / 会话 / 长期 | 三层缓存（SQL 指纹 → 原始归一精确 → 同义归一精确，**零模糊**）；`turn_trace` + JSONL 冷存档 |
+| 横切 | 可观测 / 评测 | `audit` 表 **32 处**调用点；200 题回归集 + **54 套件**回归 + 真实问法集 pass^3 = 8/8 |
 
 ### 1.3 一个必须纠正的认知
 
@@ -109,15 +109,34 @@ OBS_MAX_CHARS = 4000       # agent_loop.py:55  单条观察上限
 - 实测：注入 `'; DROP TABLE 04_fact_order; --` 作为 remark 参数 → 影响 1 行，表 20 行完好；两人同时发货 → A 成功 affected=1，B 被 `AFFECTED_MISMATCH` 拦截回滚
 - **一句话**：不可逆动作不交给模型自主决定，闸门要落库、要原子抢占、要留痕。
 
-### 2.6 记忆与缓存：缓存 SQL，不缓存结果
+### 2.6 记忆与缓存：三层零误判，宁可慢不可错
 
-- 位置：`platform_app/KNOWLEDGE_CACHE.md`、`platform_app/learning.py`
-- 三层：归一化 → 精确（`question_norm` 相等）→ 模糊（长度差 ≤4 且相似度 ≥0.82）→ 未命中走 LLM 并自动采集
-- 数字：完整链路 10~12s，精确命中 0.14~0.45s，模糊命中 0.12~0.14s，**约 27 倍**
-- 防误伤：长度差 >4 直接跳过；「有多少个客户」不会命中「每个城市多少订单」
-- 防假 SQL：拒绝 `<str>` 占位符、必须含 SELECT、入库前过 guard；命中执行失败即 `stale=1` 并回退
-- 自学习闭环：纠错 → 联合学习 → ≤2 轮澄清 → 知识候选 → boss/ops 审批 → 写向量库 + 暂停同表族缓存
-- **一句话**：缓存的是"怎么查"而不是"查到什么"，数据变了结果自然跟着变。
+- 位置：`platform_app/qcache.py`（**以源码为准**）、`platform_app/learning.py`
+  - ⚠️ `platform_app/KNOWLEDGE_CACHE.md` 是**过时文档**：它写的"模糊匹配相似度 ≥0.82 / 27 倍"已被源码删除。以 `qcache.py` 模块注释为准。
+- **实际三层**（`qcache.py:7-39, 342-380`）：
+  1. SQL 指纹精确（`sql_fingerprint()`：抹掉反引号/空白/大小写/`AS 别名`/句尾 LIMIT，取 SHA1 前 16 位）
+  2. 同义归一精确（`normalize_syn()`：只抽实体 + 是否问数量 + 是否问排序 + **具体值** + 时间值，与语序无关）
+  3. 原始归一精确（`normalize()`：去标点 + 去口语词）
+  - 不命中 → 走 LLM。**没有任何模糊匹配**。
+- 为什么删掉模糊匹配（`qcache.py:17-38` 实测）：相似度 ≥0.82 的 10 题正确率仅 **10%**，5 题误命中；「一共有多少个订单」命中了「有多少个客户」的 SQL，返回 18（品牌数）当订单数。对比五方案：相似度 10% / 相似度+实体校验 60% / **LLM rerank 50% 且 2883ms** / SQL 能力对齐 40% / 同义归一+精确 **80% 且 <1ms**。rerank 是为"文档相关性"训练的，不是为"是不是同一条 SQL"训练的。
+- 关键判断：**漏命中只是慢，误命中是给错答案**。用户看到错误数字且浑然不觉，比慢 7 秒严重得多。
+- 防护：`cache_eligible()`（`qcache.py:152-183`）在沉淀前拦掉"能跑但口径不对"的 SQL（销量问题没事实表 / 相对时间没锚定到数据截止日）；按 `data_version`（catalog `_index.json` 的 mtime+size）和 scope（角色）隔离，升级后老模式不命中、自动重建
+- 自学习闭环：纠错 → 联合学习 → ≤2 轮澄清 → 知识候选 → boss/ops 审批 → 写向量库 + 暂停同表族缓存（`platform_app/learning.py:1-17`）
+- **一句话**：缓存的是"怎么查"而不是"查到什么"；匹配必须零误判，宁可慢 7 秒，不可给一个用户浑然不觉的错数字。
+
+---
+
+### 2.7 读源码后必须补记的四个设计（之前只有文档二手描述）
+
+2026-11-22 通读源码后确认，以下设计才是当前真实行为：
+
+1. **规则前置路由比 LLM 决策更常用**（`orchestrator/route.py`）。`pick_plugin()` 只选插件、`fill_params()` 只填参数，两阶段分开是为了观测上区分"选错插件"和"填错参数"。取数意图靠 `_QUERY_SIGNAL` + `_ENTITY` 双命中；写操作只路由"目标值 + 当前值都能从句子里确定"的场景——「把订单3001发货」不路由（不知道 expect_status），宁可多花 3.7 秒让 LLM 判断。多步问句（`looks_multi_step`：先…再/分别/对比）会主动让给工具循环，因为规则是贪心的，会把整句吞成一次查询只答半句。
+
+2. **PII 脱敏在"数据出内网"的最后一公里**（`orchestrator/pii.py`）。按列名判断（phone/idcard/email/address/bank/secret/name 七类），不猜内容（猜内容会误伤 `product_name`）。`router._shrink()` 在拼总结 prompt 前脱敏，`render.py` 直接渲染给用户的表格**不脱敏**——那是用户自己的数据。分析链路 `orchestrator/analysis.py` 用 raw envelope 但先过 `pii.mask_rows`，避免 brief 版把 SQL 压成 `<str>` 让模型瞎猜。
+
+3. **熔断状态必须跨模块共享**（`orchestrator/llm.py:56-82`）。hop1、SQL 生成、e2s 类型推断调的是同一个云端服务，熔断状态不互通就会"hop1 秒挂，SQL 生成还在各自干等 60s"。所以优先加载 `excel2mysql/llm_breaker.py` 的共享 CLOSED/OPEN/HALF_OPEN 三态，加载失败才退化到进程内计数。
+
+4. **DB 层双重只读**（`plugins/nl2s/db.py`、`guard.py`）。除了只读账号，`db.py` 连接后还 `SET SESSION TRANSACTION READ ONLY`；`guard_sql()` 的库白名单 `check_scope()` 是审计 P1 #4 后加的——纯黑名单挡得住 `DROP`，挡不住 `SELECT * FROM other_db.salary` 这种"合法的读、读错了库"。
 
 ---
 
@@ -142,20 +161,59 @@ OBS_MAX_CHARS = 4000       # agent_loop.py:55  单条观察上限
 
 按优先级排。每条都给"做什么 / 改哪里 / 怎么验收"。P0 是审计里已经标红的设计风险，建议先清。
 
-### P0-1 保护 stock-flow 表，避免重导入 DROP
+### ~~P0-1 保护 stock-flow 表，避免重导入 DROP~~ ✅ 已完成
 
-- **问题**（审计 R1，P0 设计）：`03_dim_product` 同时是 e2s 导入目标、stock-flow 状态机主表、dml 写目标；一次 e2s 重导入会 DROP 掉库存状态
-- **做什么**：e2s 增 `E2S_PROTECTED_TABLES`（默认保护 stock-flow 表），需显式 `overwrite=true` 才重建；stock-flow 用迁移脚本拥有 schema（UNIQUE(product_id) / KEY(status)）
-- **验收**：跑一次 e2s 重导入后，stock-flow 的库存数量与状态行不变；新增 `plugins.e2s.tests.test_e2s_safety` 用例
+- **状态更新（2026-11-22 读源码确认）**：这条已经修好了，**不要再做一遍**。
+- 实现位置：`plugins/e2s/plugin.py:52-84` 定义 `DEFAULT_PROTECTED_TABLES = ("03_dim_product",)` 与 `protected_tables()`；`pluginlib/envelope.py:13-14` 登记 `TABLE_PROTECTED` 错误码；显式 `overwrite=true` 才允许 DROP。
+- 回归：`plugins/e2s/tests/test_protected_tables.py` 共 8 条用例——保护生效、默认清单、显式覆盖、非保护表可导入、环境变量增删、`none` 显式关闭、inspect 不受影响、错误码已登记。
+- 仍需人工确认的一点：stock-flow 是否已有自己的 schema 迁移脚本（UNIQUE(product_id) / KEY(status)），避免两边同时声明 schema 所有权。
 
-### P0-2 把"自测 100%"换成可信的评测基线
+### ~~P0-2 把"自测 100%"换成可信的评测基线~~ ✅ 已完成（2026-11-22）
 
-- **问题**：README 自己声明 200 题是回归集，不是客户验收集，不能对外承诺准确率；真实 LLM 复跑曾因账户 HTTP 402 失败
-- **做什么**：
-  1. 建 `data/eval/<db>/golden_cases.jsonl`，问法来自真实会话（不是自己编的），每条带独立 SQL 算出的黄金值
-  2. 引入 **pass^k**：同一题重复跑 k 次（建议 k=3），只有 k 次都对才算通过；现在的 9/9 稳定性可以升级成这个口径
-  3. CI 门禁：`run_all_tests.py --all` 不通过禁止部署；评测通过率下降 >3 个点报警
-- **验收**：报告里同时给出"回归集 200 题"和"真实问法集 N 题"两套数字，不混用
+- **实现位置**：`plugins/nl2s/tests/eval_golden.py`（pass^k 评测器）+ `data/eval/excel_import/golden_cases.jsonl`（8 条真实问法）
+- **口径**：同一题跑 k 次（默认 3），k 次全对才算通过；单次对、k 次不对标成 `flaky`
+- **compare 模式**：`scalar / oneof / rows / set`；排名题必须用 `oneof`（存在并列第一时单值比较必然抖动）
+- **CI 门禁**：`python -m plugins.nl2s.tests.eval_golden --k 3 --strict --min-rate 1.0`
+- **实测**：pass^1 = 8/8，**pass^3 = 8/8**（报告 `results/golden_k3.json`）
+
+> 建用例过程本身有价值：第一版 8 题跑出 **37.5%**，查下来是**用例错**而不是产品错
+> ——漏了 `status_groups` 状态过滤、客户数误用维表行数、排名题没处理并列。
+> 修正后 100%。这说明黄金 SQL 必须与语义层口径对齐，否则测的是评测者。
+- 剩余：把问法换成**真实会话记录**（当前是照着语义层写的真实风格问法），并扩充到 20+ 条覆盖多表 JOIN、时间范围、退款场景。
+
+### P0-3 catalog 新鲜度：catalog 是生成物，会过期（2026-11-22 新增，比 R1 更该先修）
+
+- **问题（实测）**：`data/catalog/<db>/*.md` 由 e2s 在导入那一刻生成，之后**不再更新**；
+  但 stock-flow 会用 `ALTER TABLE` 改真实表。catalog 却是 nl2s 选表 / `check_tables` /
+  `check_columns` 的**权威白名单**。catalog 过期时模型按错的枚举回答，**不报错但答错**：
+  - `04_fact_order.order_status`：catalog 写 `completed/cancelled`（2 值），真实库 **7 值**
+    （还有 shipped / paid / refunded / pending_payment / closed）
+  - `03_dim_product.status`：catalog 写 `on_sale/off_shelf`（2 态），stock-flow 改成三态
+    （producing / on_sale / sold）
+  - 另有 `06_fact_payment.pay_status`、`08_fact_refund.refund_status` 同类问题
+- **为什么 R1（口径双源）救不了它**：R1 是"两个源都写对但重复"；这里是**一个源已经错了**，
+  而且错的正是程序做校验时用的那个。
+- **已做**：`plugins/nl2s/catalog_fresh.py` —— 对照 `information_schema` 与真实
+  `SELECT DISTINCT` 校验表/列/枚举；识别「枚举过期」与「枚举不全」；忽略 e2s 内部列
+  （`_id`/`_imported_at`）与业务主键（`refund_no`/`coupon_code`）。
+  跑法：`python -m plugins.nl2s.catalog_fresh --strict`（默认进程返回 0，`--strict` 才非零）。
+- **剩余（重要，别以为已经修完）**：4 处漂移**仍在**。我试过用
+  `catalog.generate(...)` 重建 catalog，结果更糟——枚举还是旧的，还混进了
+  `t1_header_noise` 这类测试残留表，已回滚。
+
+  **根因不是"忘了重建"，而是 catalog 的「取值」列从来不是完整枚举**：
+  它来自样例值 / LLM 描述，不是 `SELECT DISTINCT`。所以"重建 catalog"治不了
+  这个病，必须二选一：
+
+  1. **改生成器**：让 e2s 在写 `取值` 时对低基数列（status/level/channel…）
+     真的执行一次 `SELECT DISTINCT ... LIMIT 50` 写进去——一次性投入，
+     以后自动正确（推荐）；
+  2. **改消费方**：nl2s 在回答"有哪些状态/某状态有多少"时，不信 catalog 的
+     枚举，改为实时查库。
+
+  在那之前，`catalog_fresh --strict` 只应作为**观察项**（能跑、看得见），
+  不要打开成 CI 门禁——否则永远是红的。
+- **状态**：校验器 ✅ 已完成；漂移修复 ⬜ 未做（需要动 e2s 生成器或用例）。
 
 ### P1-1 让工具循环看得见 kb 的结果（审计 R2）
 
@@ -214,13 +272,14 @@ OBS_MAX_CHARS = 4000       # agent_loop.py:55  单条观察上限
 
 ## 5. 验收清单（可直接打勾）
 
-- [ ] `python -m orchestrator.main --check` 的 tools token 在预算内，且 `within_budget=true`
+- [x] `python -m orchestrator.main --check`：313 token / 预算 360，`within_budget=true`
 - [ ] `python -m plugins.nl2s.semantics_lint` 通过（改语义配置后必跑）
 - [ ] `python -m plugins.dml.lint` 通过（改写模板后必跑）
-- [ ] `python run_all_tests.py --db --json results/test_report.json` 全绿
-- [ ] `python -m plugins.nl2s.tests.eval_metrics_200 --json results/metrics_eval_200.json` 三率 100%
-- [ ] 真实问法集 pass^k 报告已生成（P0-2）
-- [ ] e2s 重导入后 stock-flow 数据完好（P0-1）
+- [x] `python run_all_tests.py --db` 全绿（54/54，2026-11-22）
+- [x] `python -m plugins.nl2s.tests.eval_metrics_200` 三率 100/100/100
+- [x] 真实问法集 pass^k 报告已生成：`results/golden_k3.json`（pass^3 = 8/8）
+- [ ] catalog 与真实库一致：校验器已就绪（`catalog_fresh`），**漂移未修**（4 处枚举，需改 e2s 生成器）
+- [x] e2s 重导入后 stock-flow 数据完好（P0-1）：`test_protected_tables` 8 条
 - [ ] 闸门落库且重启后待确认卡片仍可操作：`selftest_gate_persist.py`
 - [ ] 公网部署前：`PLATFORM_DEMO_LOGIN=0`、只读账号、`DML_ALLOWED_DBS` 白名单、HTTPS
 

@@ -49,6 +49,46 @@ MAX_FILES = max(1, _env_int("E2S_MAX_FILES", 20))
 MAX_FILE_MB = max(1, _env_int("E2S_MAX_FILE_MB", 50))
 MAX_TOTAL_MB = max(1, _env_int("E2S_MAX_TOTAL_MB", 200))
 
+# 默认保护的表：这些表除了 e2s 建表，还被别的子系统「拥有」，
+# DROP 重建会把别人的状态数据一起抹掉（审计 P0-1 / 文档 §4）。
+#   03_dim_product —— stock-flow 状态机主表：stock-flow 用 ALTER 把它扩成
+#                     三态（producing/on_sale/sold）并加了 stock_qty 语义，
+#                     一次 e2s 重导入就退回两态、库存归零。
+# 需要覆盖时显式传 overwrite=true，或把它从 E2S_PROTECTED_TABLES 里删掉（设为空串表示不保护）。
+DEFAULT_PROTECTED_TABLES = ("03_dim_product",)
+
+
+def protected_tables():
+    """受保护表清单（小写比较）。
+
+    E2S_PROTECTED_TABLES 取值语义：
+      未配置              → 用 DEFAULT_PROTECTED_TABLES（保护 stock-flow 主表）
+      配了表名（; 或 , 分隔）→ 自定义清单
+      配成 none / off / -  → 显式关闭保护
+
+    注意 `_paths.read_env_value` 在"没配"时返回空串（不是 None），
+    所以这里不能拿空串当"显式关闭"，否则默认保护会静默失效——
+    那正是本次要修的 bug。
+    """
+    raw = os.environ.get("E2S_PROTECTED_TABLES")
+    if raw is None:
+        raw = _paths.read_env_value("E2S_PROTECTED_TABLES")
+    raw = (raw or "").strip()
+    if not raw:
+        names = DEFAULT_PROTECTED_TABLES
+    elif raw.lower() in ("none", "off", "-", "0", "false"):
+        names = ()
+    else:
+        parts = [x.strip() for x in raw.replace("\n", ";").replace(",", ";").split(";")]
+        names = tuple(p for p in parts if p)
+    return {n.lower() for n in names}
+
+
+def _is_truthy(v):
+    if isinstance(v, bool):
+        return v
+    return str(v or "").strip().lower() in ("1", "true", "yes", "on", "y")
+
 
 def allowed_roots():
     """允许导入的根目录列表（realpath）。"""
@@ -454,6 +494,20 @@ def _run_impl(params, ctx, t0):
                        "检查 MySQL 是否启动、账号密码是否正确")
 
     # ---- 7. 建表 + 灌数 ----
+    # 保护表预检：必须在 drop_and_create 之前拦，DROP 之后什么都晚了。
+    # 只拦「真的会 DROP」的路径；inspect 已经在上面 return 了。
+    protect = protected_tables()
+    if protect:
+        hit = [j["table"] for j in jobs
+               if str(j.get("table") or "").lower() in protect]
+        allow_overwrite = _is_truthy(params.get("overwrite")) or _is_truthy(
+            (ctx or {}).get("overwrite"))
+        if hit and not allow_overwrite:
+            raise E2SError(
+                "TABLE_PROTECTED",
+                "以下表被保护，导入会 DROP 重建并丢失其它子系统的状态数据：%s"
+                % "、".join(hit),
+                "确认要重建就传 overwrite=true；或从 E2S_PROTECTED_TABLES 里移除该表")
     created, db_failed = [], []
     try:
         for job in jobs:

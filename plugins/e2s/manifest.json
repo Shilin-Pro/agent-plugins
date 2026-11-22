@@ -27,6 +27,13 @@
       "required": false,
       "desc": "inspect 只探测不写库 / import 建表灌数（默认）",
       "default": "import"
+    },
+    "overwrite": {
+      "type": "boolean",
+      "required": false,
+      "desc": "允许覆盖受保护表（E2S_PROTECTED_TABLES，默认含 03_dim_product）；不传则拒绝 DROP 重建",
+      "default": false,
+      "expose_to_llm": false
     }
   },
   "returns": "db、tables[{name,rows,cols}]、catalog_path；mode=inspect 时只返回 tables 结构不写库",

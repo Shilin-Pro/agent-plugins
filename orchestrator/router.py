@@ -103,6 +103,20 @@ def _param_schema(spec):
     return d
 
 
+def _llm_params(m):
+    """模型可见的参数：排除 `expose_to_llm: false` 的。
+
+    有些参数是**危险开关或运维开关**，不该由模型决定：
+      - e2s.overwrite：允许 DROP 重建受保护表 —— 绝不能靠模型猜；
+      - 未来类似 "force"/"debug" 这类。
+    这些参数仍走契约校验（pluginlib.validate 照样认），只是不写进 tool schema，
+    既能避免模型乱填，也省下每次请求的固定 token 税。
+    """
+    params = m.get("params") or {}
+    return {k: v for k, v in params.items()
+            if not (isinstance(v, dict) and v.get("expose_to_llm") is False)}
+
+
 def _tool_from_manifest(m, with_not=True, desc_limit=100, summary_limit=60):
     """把一份 manifest 压成一个 OpenAI tool。不放 examples（省 token）。"""
     parts = [_one_line(m.get("summary"), summary_limit)]
@@ -110,7 +124,7 @@ def _tool_from_manifest(m, with_not=True, desc_limit=100, summary_limit=60):
         parts.append("用：" + _one_line(m["when_to_use"], desc_limit))
     if with_not and m.get("when_not_to_use"):
         parts.append("不用：" + _one_line(m["when_not_to_use"], desc_limit))
-    params = m.get("params") or {}
+    params = _llm_params(m)
     return {
         "type": "function",
         "function": {
@@ -152,14 +166,15 @@ def build_tools(manifests, budget=None):
             m = manifests[n]
             if params_only:
                 desc = _one_line(m.get("summary"), summary_limit) if summary_limit else ""
+                llm_ps = _llm_params(m)
                 if params_bare:
                     props = {k: {"type": (v or {}).get("type", "string")}
-                             for k, v in (m.get("params") or {}).items()}
+                             for k, v in llm_ps.items()}
                 else:
                     props = {k: {"type": (v or {}).get("type", "string"),
                                  "description": _one_line((v or {}).get("desc", ""), 24)}
                              if summary_limit else {"type": (v or {}).get("type", "string")}
-                             for k, v in (m.get("params") or {}).items()}
+                             for k, v in llm_ps.items()}
                 tools.append({
                     "type": "function",
                     "function": {

@@ -1733,9 +1733,30 @@ class Handler(BaseHTTPRequestHandler):
                           % "、".join(existing),
                  "hint": "确认要覆盖就带 ack_overwrite=true 重新提交"}, 409)
 
+        # 受保护表（stock-flow 主表等）是**另一道闸**：ack_overwrite 只表示
+        # "我看见表已存在了"，不代表"我愿意把一个被其它系统拥有的表重建"。
+        # 这里必须再要一个独立确认，否则页面上点一下覆盖就把库存状态抹了。
+        try:
+            from plugins.e2s import plugin as e2smod
+            prot = e2smod.protected_tables()
+        except Exception:  # noqa: BLE001  保护模块异常不该阻塞导入
+            prot = set()
+        need = sorted(n for n in (expect or ([table] if table else []))
+                      if str(n).lower() in prot) if prot else []
+        if need and not body.get("ack_protected"):
+            return self._send_json(
+                {"ok": False, "need_protected_ack": True,
+                 "protected_tables": need,
+                 "error": "以下表受保护（承载其它子系统的状态数据），重建会丢库存/状态：%s"
+                          % "、".join(need),
+                 "hint": "确认要重建就带 ack_protected=true；一般应改用增量导入或先迁移数据"}, 409)
+
         params = {"path": rel_upload(target), "db": db, "mode": "import"}
         if table:
             params["table"] = table
+        if need:
+            # 用户已二次确认受保护表 → 透传 overwrite，否则插件层还会再拦一次
+            params["overwrite"] = bool(body.get("ack_protected"))
         t0 = time.time()
         env, info, why = self._run_e2s(params, IMPORT_TIMEOUT_S)
         if env is None:

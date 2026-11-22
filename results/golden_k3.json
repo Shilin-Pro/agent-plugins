@@ -1,0 +1,212 @@
+{
+  "k": 3,
+  "total": 8,
+  "ran": 8,
+  "passed_at_1": 8,
+  "passed_at_k": 8,
+  "flaky": 0,
+  "golden_failed": 0,
+  "cases": [
+    {
+      "id": "excel_import-001",
+      "db": "excel_import",
+      "question": "各城市的订单数",
+      "k": 3,
+      "golden_error": null,
+      "attempts": [
+        {
+          "ok": true,
+          "detail": "期望 16 行 实际 16 行（差异 0 行）"
+        },
+        {
+          "ok": true,
+          "detail": "期望 16 行 实际 16 行（差异 0 行）"
+        },
+        {
+          "ok": true,
+          "detail": "期望 16 行 实际 16 行（差异 0 行）"
+        }
+      ],
+      "passed_at_1": true,
+      "passed_at_k": true,
+      "ok_count": 3,
+      "flaky": false
+    },
+    {
+      "id": "excel_import-002",
+      "db": "excel_import",
+      "question": "销售额是多少",
+      "k": 3,
+      "golden_error": null,
+      "attempts": [
+        {
+          "ok": true,
+          "detail": "期望 31269.7 实际 31269.7"
+        },
+        {
+          "ok": true,
+          "detail": "期望 31269.7 实际 31269.7"
+        },
+        {
+          "ok": true,
+          "detail": "期望 31269.7 实际 31269.7"
+        }
+      ],
+      "passed_at_1": true,
+      "passed_at_k": true,
+      "ok_count": 3,
+      "flaky": false
+    },
+    {
+      "id": "excel_import-003",
+      "db": "excel_import",
+      "question": "订单总数",
+      "k": 3,
+      "golden_error": null,
+      "attempts": [
+        {
+          "ok": true,
+          "detail": "期望 16.0 实际 16.0"
+        },
+        {
+          "ok": true,
+          "detail": "期望 16.0 实际 16.0"
+        },
+        {
+          "ok": true,
+          "detail": "期望 16.0 实际 16.0"
+        }
+      ],
+      "passed_at_1": true,
+      "passed_at_k": true,
+      "ok_count": 3,
+      "flaky": false
+    },
+    {
+      "id": "excel_import-004",
+      "db": "excel_import",
+      "question": "客户数",
+      "k": 3,
+      "golden_error": null,
+      "attempts": [
+        {
+          "ok": true,
+          "detail": "期望 16.0 实际 16.0"
+        },
+        {
+          "ok": true,
+          "detail": "期望 16.0 实际 16.0"
+        },
+        {
+          "ok": true,
+          "detail": "期望 16.0 实际 16.0"
+        }
+      ],
+      "passed_at_1": true,
+      "passed_at_k": true,
+      "ok_count": 3,
+      "flaky": false
+    },
+    {
+      "id": "excel_import-005",
+      "db": "excel_import",
+      "question": "退款总额",
+      "k": 3,
+      "golden_error": null,
+      "attempts": [
+        {
+          "ok": true,
+          "detail": "期望 1107.9 实际 1107.9"
+        },
+        {
+          "ok": true,
+          "detail": "期望 1107.9 实际 1107.9"
+        },
+        {
+          "ok": true,
+          "detail": "期望 1107.9 实际 1107.9"
+        }
+      ],
+      "passed_at_1": true,
+      "passed_at_k": true,
+      "ok_count": 3,
+      "flaky": false
+    },
+    {
+      "id": "excel_import-006",
+      "db": "excel_import",
+      "question": "卖的最多的产品",
+      "k": 3,
+      "golden_error": null,
+      "attempts": [
+        {
+          "ok": true,
+          "detail": "实际 '每日坚果混合装500g' 是否在并列集 ['一级压榨花生油5L', '每日坚果混合装500g'] 中"
+        },
+        {
+          "ok": true,
+          "detail": "实际 '每日坚果混合装500g' 是否在并列集 ['一级压榨花生油5L', '每日坚果混合装500g'] 中"
+        },
+        {
+          "ok": true,
+          "detail": "实际 '每日坚果混合装500g' 是否在并列集 ['一级压榨花生油5L', '每日坚果混合装500g'] 中"
+        }
+      ],
+      "passed_at_1": true,
+      "passed_at_k": true,
+      "ok_count": 3,
+      "flaky": false
+    },
+    {
+      "id": "excel_import-007",
+      "db": "excel_import",
+      "question": "各品牌商品金额",
+      "k": 3,
+      "golden_error": null,
+      "attempts": [
+        {
+          "ok": true,
+          "detail": "期望 15 行 实际 15 行（差异 0 行）"
+        },
+        {
+          "ok": true,
+          "detail": "期望 15 行 实际 15 行（差异 0 行）"
+        },
+        {
+          "ok": true,
+          "detail": "期望 15 行 实际 15 行（差异 0 行）"
+        }
+      ],
+      "passed_at_1": true,
+      "passed_at_k": true,
+      "ok_count": 3,
+      "flaky": false
+    },
+    {
+      "id": "excel_import-008",
+      "db": "excel_import",
+      "question": "库存最多的产品",
+      "k": 3,
+      "golden_error": null,
+      "attempts": [
+        {
+          "ok": true,
+          "detail": "期望 '65W氮化镓快充充电器' 实际 '65W氮化镓快充充电器'"
+        },
+        {
+          "ok": true,
+          "detail": "期望 '65W氮化镓快充充电器' 实际 '65W氮化镓快充充电器'"
+        },
+        {
+          "ok": true,
+          "detail": "期望 '65W氮化镓快充充电器' 实际 '65W氮化镓快充充电器'"
+        }
+      ],
+      "passed_at_1": true,
+      "passed_at_k": true,
+      "ok_count": 3,
+      "flaky": false
+    }
+  ],
+  "elapsed_s": 9.3
+}

@@ -323,6 +323,34 @@ class ImportUploadTest(unittest.TestCase):
         self.assertEqual(st, 200, res3)
         self.assertTrue(res3.get("ok"), res3)
 
+    def test_9_protected_table_needs_second_ack(self):
+        """受保护表（stock-flow 主表）要**另一道**确认，不能只靠 ack_overwrite。
+
+        ack_overwrite 的语义是"我知道表已存在了"；受保护表的语义是
+        "我知道这表被别的系统拥有、重建会抹掉它的状态"——两件事不能合并。
+        实测背景：03_dim_product 被 stock-flow 用 ALTER 扩成三态 + stock_qty，
+        一次 e2s 重导入就退回两态、库存归零，且不报错。
+        """
+        ck = self._login("u_boss")
+        st, up = _raw_post(
+            self.base + "/api/import/upload?name=%E5%BA%93%E5%AD%98.csv",
+            "product_id,stock_qty\n1,10\n".encode("utf-8"), {"Cookie": ck})
+        self.assertEqual(st, 200, up)
+        batch = up["batch"]
+        self._remember_batch(batch)
+
+        # 直接对准受保护表名
+        st, _, res = http("POST", self.base + "/api/import/commit",
+                          {"batch": batch, "db": self.db3,
+                           "table": "03_dim_product",
+                           "expect_names": ["03_dim_product"],
+                           "ack_overwrite": True},
+                          headers={"Cookie": ck}, timeout=300)
+        self.assertEqual(st, 409, res)
+        self.assertTrue(res.get("need_protected_ack"), res)
+        self.assertIn("03_dim_product", res.get("protected_tables") or [])
+        self.assertFalse(res.get("ok"), res)
+
     def test_6_browser_origin_allowed_same_site_rejected(self):
         """浏览器一定会带 Origin：同源必须放行，跨源必须拒绝。
 

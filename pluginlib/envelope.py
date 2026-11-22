@@ -10,6 +10,8 @@ ERRORS = {
     "PARSE_FAILED": "解析不出表头或没有有效行",
     "DB_UNAVAILABLE": "连不上数据库",
     "TABLE_NOT_FOUND": "表不存在",
+    # e2s 保护表：目标表被其它子系统（stock-flow）拥有，DROP 重建会抹掉其状态
+    "TABLE_PROTECTED": "目标表受保护，拒绝覆盖重建",
     "SQL_UNSAFE": "生成的不是单条 SELECT",
     "SQL_FAILED": "SQL 执行报错",
     "NO_SCHEMA_FOUND": "检索不到相关表",

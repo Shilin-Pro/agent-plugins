@@ -316,7 +316,45 @@ python -m plugins.nl2s.tests.eval_metrics_200 --json results/metrics_eval_200.js
 
 > ⚠️ 这 200 题是**自己写的回归集**，不是客户验收集。它的作用是锁住当前行为、
 > 防止改同义词或口径时悄悄退化；不能拿这个 100% 对外承诺准确率。
-> 真实准确率要用客户自己的问法重测（见 ARCHITECTURE-REVIEW 的 P1-11）。
+> 真实准确率要用客户自己的问法重测（见下面的 pass^k）。
+
+## 评测（真实问法集 · pass^k，对外的那个口径）
+
+```
+python -m plugins.nl2s.tests.eval_golden --k 3 --json results/golden_k3.json
+python -m plugins.nl2s.tests.eval_golden --k 3 --strict --min-rate 0.95   # CI 门禁
+```
+
+- 用例在 `data/eval/<db>/golden_cases.jsonl`，一行一题，带**独立写的黄金 SQL**；
+- **pass^k**：同一题跑 k 次（默认 3），k 次全对才算通过。单次对、k 次不对的
+  题会被标成 `flaky`——这正是 pass^1 会高估的地方；
+- 报告同时给 pass^1 与 pass^k 两个数，**对外只引用 pass^k**；
+- `compare` 支持 `scalar / oneof / rows / set`；排名类问题常有并列第一，
+  必须用 `oneof`，否则会随机假失败。
+
+实测（2026-11-22，8 题 × 3 次）：pass^1 = 8/8，**pass^3 = 8/8**。
+
+> 用例不是越多越好：第一版 8 题里有 3 题本身口径写错（漏 status 过滤、
+> 客户数误用维表行数、排名题没处理并列），跑出来 37.5% —— 这正说明
+> **黄金 SQL 必须与语义层口径对齐**，否则测的是评测者而不是产品。
+
+## catalog 新鲜度（catalog 是生成物，会过期）
+
+```
+python -m plugins.nl2s.catalog_fresh                       # 全库体检
+python -m plugins.nl2s.catalog_fresh --db excel_import --strict   # CI 门禁
+```
+
+catalog 由 e2s 在**导入那一刻**生成，之后不再更新；但 `stock-flow` 会用
+`ALTER TABLE` 改真实表。catalog 过期时 nl2s 会把错的枚举当真（例如
+`order_status` catalog 写 2 个值、真实库 7 个值），**不报错但答错**。
+
+校验项：表缺失/新增、列缺失/新增（忽略 e2s 内部列 `_id`/`_imported_at`）、
+枚举过期与**枚举不全**（只对 status/level/channel 这类低基数列，跳过
+`refund_no`/`coupon_code` 等业务主键）。
+
+实测（2026-11-22）：`excel_import` 有 1 张表、6 个列、4 处枚举过期/不全。
+
 
 ## 目录职责边界
 
@@ -492,9 +530,11 @@ cd E:\dify实战\agent-plugins
 新增插件/指标/业务库/API 前先读 [docs/扩展新功能模块.md](docs/扩展新功能模块.md)：
 里面写了扩展点、必须同步修改的文件、以及当前**已知耦合热点**（不读会踩坑）。
 
-想看这个项目在行业技术栈里处于什么位置、以及 R1/R2/R3 缺口具体怎么补，读
+想看这个项目在行业技术栈里处于什么位置、以及还有哪些缺口要补，读
 [docs/高阶Agent框架技术栈与落地路线.md](docs/高阶Agent框架技术栈与落地路线.md)：
-行业三层（Runtime / Framework / Harness）对照、六个已落地设计的代码位置与实测数字、分阶段落地清单。
+行业三层（Runtime / Framework / Harness）对照、已落地设计的代码位置与实测数字、分阶段落地清单。
+注：R1（e2s 保护表）已修完（见 `plugins/e2s/tests/test_protected_tables.py`）；
+缓存以 `platform_app/qcache.py` 源码为准，`platform_app/KNOWLEDGE_CACHE.md` 的模糊匹配描述已过时。
 
 
 全部实测通过（7 个套件，失败 0）。
