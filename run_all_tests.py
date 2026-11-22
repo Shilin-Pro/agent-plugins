@@ -247,6 +247,10 @@ def main():
 
     todo = [s for s in SUITES
             if s[2] in groups and (not a.only or a.only in s[0])]
+    if not todo:
+        print("没有匹配的套件（--only=%r，分组=%s）；db 用例记得加 --db"
+              % (a.only, "+".join(sorted(groups))))
+        return 2
 
     # 解释器预检：换了自动挑选的 venv 会在这里如实说明。
     if py != sys.executable:
@@ -280,18 +284,64 @@ def main():
         for r in bad:
             print("  · %-28s %s" % (r["label"], r["count_line"] or r["note"]))
 
-    if a.json:
-        path = a.json if os.path.isabs(a.json) else os.path.join(ROOT, a.json)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump({"generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                       "groups": sorted(groups),
-                       "suites": [{k: v for k, v in r.items() if k != "output"}
-                                  for r in rows]}, f, ensure_ascii=False, indent=1)
-        print("报告：%s" % path)
+    # ---- 可追溯：每次回归都落 JSON + 一行台账（含 commit / 分组 / 失败清单）
+    run_id = time.strftime("%Y%m%d-%H%M%S")
+    path = a.json
+    if not path:
+        rundir = os.path.join(ROOT, "results", "runs")
+        os.makedirs(rundir, exist_ok=True)
+        path = os.path.join(rundir, "%s-regression.json" % run_id)
+    elif not os.path.isabs(path):
+        path = os.path.join(ROOT, path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    commit = _git(["rev-parse", "--short", "HEAD"])
+    dirty = bool(_git(["status", "--porcelain"]))
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"run_id": run_id,
+                   "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                   "commit": commit, "dirty": dirty,
+                   "argv": sys.argv[1:],
+                   "groups": sorted(groups),
+                   "suites": [{k: v for k, v in r.items() if k != "output"}
+                              for r in rows]}, f, ensure_ascii=False, indent=1)
+    print("报告：%s" % path)
+    _append_ledger({
+        "kind": "regression", "run_id": run_id,
+        "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "commit": commit, "dirty": dirty, "argv": sys.argv[1:],
+        "groups": sorted(groups), "suites": len(rows),
+        "passed": len(rows) - len(bad), "failed": len(bad),
+        "failed_labels": [r["label"] for r in bad],
+        "json": _rel(path),
+    })
 
     _clean_residue()
     return 1 if bad else 0
+
+
+def _git(args):
+    """取 git 信息；仓库不可用/超时都不影响测试本身。"""
+    try:
+        out = subprocess.check_output(["git"] + list(args), cwd=ROOT,
+                                      stderr=subprocess.DEVNULL, timeout=5)
+        return out.decode("utf-8", "replace").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _rel(path):
+    try:
+        return os.path.relpath(path, ROOT).replace("\\", "/")
+    except ValueError:
+        return path
+
+
+def _append_ledger(rec):
+    """追加一行到 results/test_runs.jsonl（JSONL 便于 grep / 后续入库）。"""
+    path = os.path.join(ROOT, "results", "test_runs.jsonl")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
 if __name__ == "__main__":

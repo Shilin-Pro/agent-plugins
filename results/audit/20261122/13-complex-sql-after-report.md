@@ -202,6 +202,21 @@ python run_all_tests.py --db
 python -m plugins.nl2s.tests.eval_metrics_200
 ```
 
+---
+
+## 七、可追溯（每次测试都有记录）
+
+本轮起，测试不再只有终端输出：
+
+1. `eval_complex` 每次运行都自动写 `results/runs/<run_id>-complex.json`
+   （含每条 SQL、耗时、失败原因），即使没传 `--json`；
+2. 同时往 `results/test_runs.jsonl` 追加一行台账：commit、是否 dirty、
+   完整参数、题目/调用数、通过数、分批成绩、JSON 路径；
+3. `run_all_tests.py` 同样自动落盘并记账（套件数、失败清单）；
+4. 台账说明与今日全部记录见 `results/TEST-RUNS.md`。
+
+> 目的：任何一个数字都能回溯到「哪次运行、哪个 commit、什么参数、逐条 SQL 是什么」。
+
 ## 附：本轮产物
 
 - `results/complex_after_fresh13_final.json`：87 次全记录（含每次 SQL、耗时、失败明细）

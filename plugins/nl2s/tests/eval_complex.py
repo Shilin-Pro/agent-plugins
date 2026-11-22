@@ -39,10 +39,14 @@ import argparse
 import json
 import os
 import statistics
+import subprocess
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__)))))
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))))
 
 DB = "excel_import"
@@ -511,13 +515,60 @@ def main(argv=None):
                        for t, (o, n) in by.items()},
            "flaky_cases": [r["id"] for r in recs if r.get("flaky")],
            "details": recs}
-    if args.json:
-        with open(args.json, "w", encoding="utf-8") as f:
-            json.dump(rep, f, ensure_ascii=False, indent=2)
-        print("报告：%s" % args.json)
+    # ---- 可追溯：每次运行都落一份 JSON + 一行台账（含 commit / 参数 / 结果）
+    # 没显式给 --json 也要留档：否则"跑过什么"只存在于终端滚屏里。
+    run_id = time.strftime("%Y%m%d-%H%M%S")
+    json_path = args.json
+    if not json_path:
+        rundir = os.path.join(_ROOT, "results", "runs")
+        os.makedirs(rundir, exist_ok=True)
+        json_path = os.path.join(rundir, "%s-complex.json" % run_id)
+    rep["run_id"] = run_id
+    rep["generated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    rep["commit"] = _git(["rev-parse", "--short", "HEAD"])
+    rep["dirty"] = bool(_git(["status", "--porcelain"]))
+    rep["argv"] = sys.argv[1:]
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(rep, f, ensure_ascii=False, indent=2)
+    print("报告：%s" % json_path)
+    _append_ledger({
+        "kind": "complex", "run_id": run_id, "at": rep["generated_at"],
+        "commit": rep["commit"], "dirty": rep["dirty"], "argv": rep["argv"],
+        "db": rep["db"], "k": rep["k"],
+        "cases": rep["cases"], "attempts": rep["attempts"],
+        "passed": rep["passed"], "rate": rep["rate"],
+        "batches": rep["batches"], "by_batch": rep["by_batch"],
+        "elapsed_s": rep["elapsed_s"],
+        "json": _rel(json_path),
+    })
     if args.strict and rate < args.min_rate:
         return 1
     return 0
+
+
+def _git(args):
+    """取 git 信息；仓库不可用/超时都不影响评测本身。"""
+    try:
+        out = subprocess.check_output(["git"] + list(args), cwd=_ROOT,
+                                      stderr=subprocess.DEVNULL, timeout=5)
+        return out.decode("utf-8", "replace").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _rel(path):
+    try:
+        return os.path.relpath(path, _ROOT).replace("\\", "/")
+    except ValueError:
+        return path
+
+
+def _append_ledger(rec):
+    """追加一行到 results/test_runs.jsonl（JSONL 便于 grep / 后续入库）。"""
+    path = os.path.join(_ROOT, "results", "test_runs.jsonl")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
 if __name__ == "__main__":

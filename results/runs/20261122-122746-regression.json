@@ -1,0 +1,14 @@
+{
+ "run_id": "20261122-122746",
+ "generated_at": "2026-11-22T12:27:46+0800",
+ "commit": "3d4847b",
+ "dirty": true,
+ "argv": [
+  "--only",
+  "selftest_metrics"
+ ],
+ "groups": [
+  "offline"
+ ],
+ "suites": []
+}
