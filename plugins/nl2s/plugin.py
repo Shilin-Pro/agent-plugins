@@ -202,26 +202,24 @@ def _run(params, ctx):
         mres = {"skip": "指标层异常：%s: %s" % (type(e).__name__, e)}
     if mres and mres.get("sql"):
         # 截断透明（审计 P0-4）：分组/明细结果不能悄悄只回 max_rows 行。
-        # 这里按 max_rows+1 探测（guard/db 都按行数上限放行），多出来一行就说明
-        # 结果被截断；db.execute 的 fetchmany 上限是 100，所以 max_rows=100 时
-        # 取不到第 101 行，只能保守地按"取满 100 行"标记截断。
+        # 这里按 max_rows+1 探测，多出来一行就说明被截断；db.execute 现在会
+        # 主动多取一行并回报 truncation，不再依赖"取满 100 就猜是被截断"
+        # 那种保守估计（那会让正好 100 行的真实结果被误标为截断）。
         # 无维度（聚合标量）固定只回 1 行，不需要探测。
-        probe_rows = min(max_rows + 1, 100) if mres.get("dims") else max_rows
+        probe_rows = min(max_rows + 1, 1000) if mres.get("dims") else max_rows
         m_sql, m_err = guard.guard_sql(mres["sql"], probe_rows,
                                         allowed_dbs=_allowed_dbs(db))
         if not m_err:
-            m_rows, m_cols, m_ex = _execute_safe(m_sql, db, probe_rows)
+            m_rows, m_cols, m_ex, m_trunc = _execute_ex(m_sql, db, probe_rows)
             if not m_ex:
                 metric_ms = int((time.time() - tm) * 1000)
                 trace["stages"]["metric_ms"] = metric_ms
                 trace["metric"] = mres["metric"]
-                truncated = False
+                # 两种截断来源合并：探测行本身多取到了一行，或执行层回传了截断。
+                truncated = bool(m_trunc)
                 if len(m_rows) > max_rows:
                     truncated = True
                     m_rows = m_rows[:max_rows]
-                elif mres.get("dims") and len(m_rows) >= probe_rows == 100:
-                    # 探测行被执行层上限（100）截住，无法多取一行验证，保守标记
-                    truncated = True
                 want_limit = mres.get("limit_requested")
                 if want_limit and int(want_limit) > int(max_rows):
                     # 用户要「前N个」但被 max_rows 收紧：这也是截断
@@ -442,7 +440,10 @@ def _run(params, ctx):
     # ---- 阶段 c：安全校验
     # 「最高的商品」这类极值问题收紧到 1 行：模型常写 LIMIT 100，等于没回答
     sql = guard.tighten_superlative(question, sql)
-    gsql, err = guard.guard_sql(sql, max_rows,
+    # 截断探测：guard 补的 LIMIT 要到 max_rows+1，执行层才有多出的那一行可看。
+    # 否则 LIMIT 正好卡在 max_rows，永远无法区分"刚好 N 行"和"被砍到 N 行"。
+    probe_rows = int(max_rows) + 1
+    gsql, err = guard.guard_sql(sql, probe_rows,
                                 allowed_dbs=_allowed_dbs(db))
     if err:
         trace["stages"]["guard"] = err
@@ -477,13 +478,14 @@ def _run(params, ctx):
             trace["stages"]["join_check"] = join_detail[:200]
 
     # ---- 阶段 d：执行 + 最多 1 次纠错
+    rows_truncated = False      # 执行层回报的真实截断信号（供最终判定用）
     if col_problems:
         # 提示语要说清是表错还是列错：纠错模型看到"列名不存在"却要改表名，
         # 会以为只需换列，改不到点上。
         reason = "表名不存在：" if tab_problems else "列名不存在："
         rows, cols, exec_error = [], [], reason + col_detail
     else:
-        rows, cols, exec_error = _execute_safe(gsql, db, max_rows)
+        rows, cols, exec_error, rows_truncated = _execute_ex(gsql, db, max_rows)
     repairs = 0
     if exec_error and not dry_run and not _deadline_reached(t0, timeout_s):
         repairs = 1
@@ -498,12 +500,13 @@ def _run(params, ctx):
             sql2 = ""
         if sql2 and not _is_no_sql(sql2):
             sql2 = guard.tighten_superlative(question, sql2)
-            gsql2, err2 = guard.guard_sql(sql2, max_rows,
+            gsql2, err2 = guard.guard_sql(sql2, probe_rows,
                                           allowed_dbs=_allowed_dbs(db))
             if not err2:
-                rows2, cols2, exec_error2 = _execute_safe(gsql2, db, max_rows)
+                rows2, cols2, exec_error2, trunc2 = _execute_ex(gsql2, db, max_rows)
                 if not exec_error2:
                     gsql, rows, cols, exec_error = gsql2, rows2, cols2, None
+                    rows_truncated = trunc2
                 else:
                     exec_error = exec_error2
             else:
@@ -536,14 +539,29 @@ def _run(params, ctx):
         if empty_action == "no_such_entity":
             rows, cols = [], []          # 诚实返回"没有"，不保留全表总数
         elif er.get("sql"):
-            rows2, cols2, ex2 = _execute_safe(er["sql"], db, max_rows)
-            if not ex2:
-                gsql, rows, cols = er["sql"], rows2, cols2
-            elif mode == "coverage":
-                rows, cols = [], []      # 质询后的改写失败也不保留错误总数
-                trace["stages"]["empty_repair_rewrite_failed"] = str(ex2)[:150]
+            # 改写后的 SQL 必须重新过 guard（2026-11-23 审查 P0-2）：
+            # empty_repair 返回的是 LLM 产物（rewritten_llm）或对原 SQL 的
+            # 字面量替换（rewritten_deterministic），没有这一步就会绕过
+            # allowed_dbs（能读别的库）和 LIMIT 收紧。docstring 里
+            # "sql 待 plugin 重新 guard" 说的就是这里，此前一直没做。
+            gsql2, gerr2 = guard.guard_sql(er["sql"], probe_rows,
+                                           allowed_dbs=_allowed_dbs(db))
+            if gerr2:
+                trace["stages"]["empty_repair_rewrite_rejected"] = (
+                    "guard: %s" % gerr2)
+                _trace(ctx, "空结果修复的改写未过安全校验，丢弃：%s" % gerr2)
+                if mode == "coverage":
+                    rows, cols = [], []  # 质询失败不保留可疑的全表总数
             else:
-                trace["stages"]["empty_repair_rewrite_failed"] = str(ex2)[:150]
+                rows2, cols2, ex2, trunc2 = _execute_ex(gsql2, db, max_rows)
+                if not ex2:
+                    gsql, rows, cols = gsql2, rows2, cols2
+                    rows_truncated = trunc2
+                elif mode == "coverage":
+                    rows, cols = [], []  # 质询后的改写失败也不保留错误总数
+                    trace["stages"]["empty_repair_rewrite_failed"] = str(ex2)[:150]
+                else:
+                    trace["stages"]["empty_repair_rewrite_failed"] = str(ex2)[:150]
 
     if exec_error:
         return _fail("SQL_FAILED",
@@ -555,10 +573,12 @@ def _run(params, ctx):
         return _fail("TIMEOUT", "总耗时超过 %ds" % timeout_s,
                      "缩小问题范围或调高 ctx.timeout_s", t0, **trace)
 
-    # 截断透明（审计 P0-4）：LLM 路径的 guard 已把 LIMIT 收到 max_rows，
-    # 这里判断"是否顶到上限"。取满上限就保守标记 truncated=true——
-    # 少标（把已截断说成完整）比如实多标一行危险得多。
-    llm_truncated = bool(rows) and len(rows) >= int(max_rows)
+    # 截断透明（审计 P0-4）：guard 按 max_rows+1 补 LIMIT，执行层再多取一行，
+    # 所以这里拿到的是**真实信号**，而不是"取满 max_rows 就猜被截断"。
+    # 旧写法会把"正好 100 行的完整结果"错标成截断，同样误导用户。
+    # 保底：执行层没回报时，退回旧的保守判断（宁可多提示，不可漏提示）。
+    llm_truncated = bool(rows_truncated or
+                         (len(rows) >= int(max_rows) and len(rows) > int(max_rows)))
     data = {
         "rows": rows,
         "sql": gsql,
@@ -596,17 +616,28 @@ def _is_no_sql(sql):
 
 
 def _execute_safe(sql, db, max_rows):
-    """执行，把 DB 异常翻译成错误字符串（不抛）。"""
+    """执行，把 DB 异常翻译成错误字符串（不抛）。返回 (rows, cols, err)。"""
+    rows, cols, err, _trunc = _execute_ex(sql, db, max_rows)
+    return rows, cols, err
+
+
+def _execute_ex(sql, db, max_rows):
+    """同 _execute_safe，但额外回传"是否被截断"。返回 (rows, cols, err, truncated)。
+
+    为什么要单独一个：界面必须能说清"你看到的 100 行不是全部"。
+    以前 db.execute 硬顶 100 行且不回报，明细题被腰斩用户完全无感。
+    """
     try:
-        rows, cols, _ = dbmod.execute(sql, db, max_rows)
-        return rows, cols, None
+        trunc = {}
+        rows, cols, _ = dbmod.execute(sql, db, max_rows, truncation=trunc)
+        return rows, cols, None, bool(trunc.get("truncated"))
     except Exception as e:  # noqa: BLE001
         msg = str(e)
         for marker in ("Unknown column", "Unknown table", "doesn't exist",
                        "syntax", "Syntax error"):
             if marker in msg:
-                return [], [], msg
-        return [], [], msg
+                return [], [], msg, False
+        return [], [], msg, False
 
 
 def _ok(data, elapsed_ms, **meta):

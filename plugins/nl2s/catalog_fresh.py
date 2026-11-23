@@ -118,16 +118,32 @@ def _distinct(db, table, column, limit=_DISTINCT_LIMIT):
         return None
 
 
+# information_schema 一次要取全库"每表每列"一行，量级是 表数×列数。
+# 以前这里写死 100、而 db.execute 又硬顶 100，导致大库被截断后**误报**
+# 「表已不存在 / 列已不存在」（实测 excel_import：真实 15 表 150 列，
+# 只取到 9 表 100 列，于是 10_fact_order_status_log 和 09_fact_review 的 6 列
+# 全被报成"已删除"）。截断时必须明确"不知道"，绝不能当成"没有"。
+_SCAN_LIMIT = 20000
+
+
 def _real_tables(db):
-    """真实库的表清单 + 每表列清单。连不上返回 (None, None)。"""
+    """真实库的表清单 + 每表列清单。连不上/取不全返回 (None, None)。
+
+    返回 None 表示"这次没查明白"，调用方会跳过该库而不是报漂移——
+    不确定 ≠ 失败，这是本模块一贯的口径。
+    """
     try:
         from plugins.nl2s import db as dbmod
+        trunc = {}
         rows, _c, err = dbmod.execute(
             "SELECT TABLE_NAME AS t, COLUMN_NAME AS c"
             " FROM information_schema.COLUMNS"
             " WHERE TABLE_SCHEMA = '%s' ORDER BY TABLE_NAME, ORDINAL_POSITION"
-            % db.replace("'", "''"), db, 100)
+            % db.replace("'", "''"), db, _SCAN_LIMIT, truncation=trunc)
         if err:
+            return None, None
+        if trunc.get("truncated"):
+            # 取不全就不是全量清单，报漂移一定是假的。宁可说"查不明白"。
             return None, None
         tables = {}
         for r in (rows or []):
@@ -161,7 +177,9 @@ def check_db(db, catalog_dir=None, max_enum_issues=30,
 
     real, real_cols = (real_fn or _real_tables)(db)
     if real is None:
-        res["skipped"] = "连不上库或没有 information_schema 权限"
+        # 两种情况都归到这里：连不上/没权限，或元数据被截断取不全。
+        # 二者都不是"库里的表被删了"，所以跳过而不是报漂移。
+        res["skipped"] = "连不上库、没有 information_schema 权限，或元数据未取全"
         return res          # 不确定 ≠ 失败，不误报
     res["real_table_count"] = len(real)
 

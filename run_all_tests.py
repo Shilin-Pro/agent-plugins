@@ -48,6 +48,9 @@ SUITES = [
     ("orchestrator.tests.test_registry", "插件注册表", "offline"),
     ("orchestrator.tests.test_contract_conformance", "契约一致性（CLI/预算/分层）", "offline"),
     ("orchestrator.tests.test_router", "意图路由", "offline"),
+    # 2026-11-23：这个套件此前没注册，里面一条用例红了很久没人看见
+    # （「导入后有多少行」被路由成 e2s 真导入）。测试不在网里 = 等于没测。
+    ("orchestrator.tests.test_route_rules", "规则前置路由·误判边界", "offline"),
     ("orchestrator.tests.test_context_hint", "轻量会话背景", "offline"),
     ("orchestrator.tests.test_dispatch", "进程内分发", "offline"),
     ("orchestrator.tests.test_tool_visibility", "工具清单·哪些插件给模型看", "offline"),
@@ -73,6 +76,7 @@ SUITES = [
     ("tests.unit.test_catalog_fresh", "catalog 新鲜度校验器", "offline"),
     ("tests.unit.test_eval_golden", "pass^k 评测器自测", "offline"),
     ("plugins.e2s.tests.test_protected_tables", "E2S 保护表·禁止静默 DROP", "offline"),
+    ("plugins.e2s.tests.test_e2s_safety", "E2S dry_run·只读不写库", "offline"),
     ("platform_app.tests.test_learning_brute", "自学习暴力测试", "offline"),
     ("tests.unit.test_knowledge_rebuild", "知识库重建", "offline"),
     ("tests.team.test_platform_smoke", "团队验收·平台冒烟与知识库问答", "offline"),
@@ -83,6 +87,8 @@ SUITES = [
     ("tests.team.test_kb_rbac", "团队验收·知识库权限", "offline"),
     ("tests.team.test_kb_relevance", "团队验收·知识库相关度", "offline"),
     ("tests.team.test_kb_confirm", "团队验收·写确认卡片", "offline"),
+    # 写操作的终态不能被"排版/记账失败"篡改：写成功了就必须显示成功。
+    ("tests.team.test_confirm_terminal", "团队验收·写确认终态不可篡改", "offline"),
     ("tests.team.test_gateway_contract", "团队验收·网关契约", "offline"),
 
     ("plugins.nl2s.tests.selftest_selector", "选表", "db"),

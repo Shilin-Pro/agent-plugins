@@ -58,6 +58,15 @@ _ENTITY = re.compile(
 _WRITE_VERB = re.compile(r"(发货|标记|改成|改为|设为|调整|修改|加备注|追加备注|退款完成|升级)")
 _IMPORT_VERB = re.compile(r"(导入|入库|建表|加载|录入)")
 
+# 「导入后有多少行 / 导入完是不是成功了」这类问句**看起来**像导入，实际是在问结果。
+# 单纯用 _IMPORT_VERB 命中就路由，会把一句"查询"直接执行成写库建表——
+# 用户只是问一句，表却被 DROP + 重建了。这是本文件里破坏力最大的误判。
+# 判据：句子里出现"导入之后"的疑问信号（多少/几行/是否/成功没/结果…）时，
+# 让给 LLM 判断（它会反问或先查），绝不走规则的写路径。
+_IMPORT_RESULT_ASK = re.compile(
+    r"(多少|几行|几条|几个|是否|成功|失败|完成|结果|怎么样|有没有|对吗|"
+    r"导完|导入后|导入之后|导进去后)")
+
 # 导入路径：带引号、Windows 盘符、UNC、或以表格扩展名结尾
 _PATH_QUOTED = re.compile(r"[\"“”'‘’]([^\"“”'‘’]+\.(?:xlsx|xlsm|xls|csv|txt))[\"“”'‘’]", re.I)
 _PATH_WIN = re.compile(r"([A-Za-z]:[\\/][^\s，。；;、]+?\.(?:xlsx|xlsm|xls|csv|txt))", re.I)
@@ -182,7 +191,11 @@ def pick_plugin(text, manifests, default_db=None):
                        rule="capability", confidence=1.0)
 
     # 1. 导入（e2s）：动词 + 路径同时具备才路由
-    if "e2s" in manifests and _IMPORT_VERB.search(t):
+    #    例外：句中带"结果类疑问"时说明用户在问导入的后果，不是在让平台导入。
+    #    实测「把 D:/a.csv 导入后有多少行」曾被路由成 e2s 真导入，
+    #    DROP + 重建一张表只为回答一句"有多少行"。
+    if "e2s" in manifests and _IMPORT_VERB.search(t) \
+            and not _IMPORT_RESULT_ASK.search(t):
         path, is_dir = extract_path(t)
         if path:
             db = extract_db(t, default_db)

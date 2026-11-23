@@ -157,6 +157,26 @@ class TestImportRule(unittest.TestCase):
                          default_db="excel_import")
         self.assertIsNone(d)     # 导入规则缺 db 也不该退化成查数
 
+    def test_asking_about_import_result_is_not_an_import(self):
+        """问「导入后有多少行」是在问结果，不是让平台去导入。
+
+        真执行的话是 DROP + 重建整张表，只为回答一句"有多少行"。
+        """
+        for q in ("把 D:/a.csv 导入后有多少行",
+                  "D:/a.csv 导入成功了吗",
+                  "刚才那个表格导进去后有几条数据"):
+            d = route.decide(q, self.ms, default_db="excel_import")
+            self.assertIsNone(d, "「%s」不该被路由成写操作：%r" % (q, d))
+
+    def test_plain_import_still_routes(self):
+        """反向断言：正常导入不能被上面的护栏一起挡掉。"""
+        for q in ("把 D:/a.csv 导入 excel_import",
+                  "导入 D:/data/orders.xlsx 到 excel_import 库",
+                  "把 D:/a.csv 入库"):
+            d = route.decide(q, self.ms, default_db="excel_import")
+            self.assertIsNotNone(d, "正常导入不该被拦：%s" % q)
+            self.assertEqual(d.plugin, "e2s", q)
+
 
 class TestSplitIntents(unittest.TestCase):
     def test_two_actions_split(self):

@@ -276,25 +276,55 @@ def _apply_session_guards(conn):
                           "长查询不会被数据库侧中断" % type(e).__name__)
 
 
-def execute(sql, db, max_rows=100):
+# 单次取回的行数硬上限。以前写死在 execute() 里的 `min(max_rows, 100)` 是一个
+# **静默截断**：guard 允许到 1000 行、调用方传 500/1000，落到这里全被砍成 100，
+# 而且不回报任何标志。实测后果：
+#   - catalog_fresh 查 information_schema 只拿到前 100 列 → 报"表已不存在 / 列已不存在"
+#     的假警报（真实 15 表 150 列，工具只看见 9 表 100 列）；
+#   - 明细类问句把 300 行砍成 100 行，界面上看不出被砍过。
+# 现在：上限提到 1000（与 guard 对齐），并且**越界一定回报**，不再静默。
+MAX_FETCH_ROWS = 1000
+
+
+def execute(sql, db, max_rows=100, truncation=None):
     """只读执行。返回 (rows: list[dict], column_names, error_message or None)。
 
-    rows 最多 max_rows 行（SQL 已被 guard 补过 LIMIT，这里再截一刀兜底）。
-    连不上库抛异常，由 plugin.py 转成 DB_UNAVAILABLE。
+    rows 最多 max_rows 行，且硬上限 MAX_FETCH_ROWS(1000)（SQL 已被 guard 补过
+    LIMIT，这里再截一刀兜底）。连不上库抛异常，由 plugin.py 转成 DB_UNAVAILABLE。
+
+    截断透明（2026-11-23）
+    ---------------------
+    多取一行来"探测"是否还有数据：取满 max_rows 且还能再取到第 max_rows+1 行，
+    说明结果被截断了。此时：
+      - 传入 truncation(dict) 时，把 {"truncated": True, "row_limit": n} 写进去；
+      - 否则往 stderr 打一行告警（至少日志里看得见，不再是彻底无声）。
+    调用方不做任何事也能保住旧签名——旧的三元组解包依然成立。
     """
     from sqlalchemy import text
     try:
         max_rows = int(max_rows)
     except (TypeError, ValueError):
         max_rows = 100
-    max_rows = max(1, min(max_rows, 100))
+    max_rows = max(1, min(max_rows, MAX_FETCH_ROWS))
 
     eng = get_engine(db)
     with eng.connect() as conn:
         _apply_session_guards(conn)
         result = conn.execute(text(sql))
         cols = list(result.keys())
-        raw = result.fetchmany(max_rows)
+        # 多取一行用于探测；实际返回仍裁到 max_rows。
+        raw = result.fetchmany(max_rows + 1)
+    truncated = len(raw) > max_rows
+    if truncated:
+        raw = raw[:max_rows]
+    if truncated:
+        if truncation is not None:
+            truncation["truncated"] = True
+            truncation["row_limit"] = max_rows
+        else:
+            _warn_once("trunc:%s:%d" % (db, max_rows),
+                       "结果被截断：只取到前 %d 行（db=%s）。"
+                       "需要全量请调大 max_rows 或缩小查询范围。" % (max_rows, db))
     rows = [{c: json_safe(v) for c, v in zip(cols, r)} for r in raw]
     return rows, cols, None
 

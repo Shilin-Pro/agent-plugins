@@ -260,6 +260,96 @@ def t_attempt_coverage():
     check("coverage: 补上过滤条件 → rewritten_llm", r3["action"] == "rewritten_llm", r3["note"])
 
 
+def t_plugin_reguards_rewritten_sql():
+    """端到端锁 2026-11-23 审查 P0-2：empty_repair 的改写 SQL 必须重新过 guard。
+
+    LLM 改写产物若不二次校验，`SELECT ... FROM other_db.salary` 会直接执行
+    （绕过库白名单），LIMIT 也会丢失。用 mock 打桩整条 _run 链路，
+    只让 guard 走真实现，断言：坏 SQL 被拒绝且从未执行；好 SQL 正常换上。
+    """
+    from plugins.nl2s import plugin as pl
+
+    base_sql = "SELECT 1 AS a FROM excel_import.03_dim_product LIMIT 100"
+    ok_sql = "SELECT 2 AS a FROM excel_import.03_dim_product LIMIT 100"
+    bad_sql = "SELECT secret FROM other_db.salary"
+    executed = []
+
+    def fake_exec(sql, db, max_rows):
+        executed.append(sql)
+        return ([], [], None) if sql == base_sql else ([{"a": 9}], ["a"], None)
+
+    def fake_exec_ex(sql, db, max_rows):
+        # 2026-11-23：插件内部执行改走 _execute_ex（要回传"是否被截断"），
+        # 这里两个都打桩，避免只桩了一个导致另一条路径仍打真库。
+        rows, cols, err = fake_exec(sql, db, max_rows)
+        return rows, cols, err, False
+
+    saved = {n: getattr(pl, n) for n in
+             ("generate_sql", "run_select", "_execute_safe", "_execute_ex")}
+    saved_mods = {
+        "llm_available": pl.dbmod.llm_available,
+        "review_loop": pl.sql_review.review_loop,
+        "check_tables": pl.colmod.check_tables,
+        "check_columns": pl.colmod.check_columns,
+        "check_joins": pl.colmod.check_joins,
+        "enabled": pl.faqmod.enabled,
+        "suspicious_total": pl.empty_repair.suspicious_total,
+        "attempt": pl.empty_repair.attempt,
+    }
+
+    def run_with(rewrite_sql, action):
+        executed.clear()
+        pl.dbmod.llm_available = lambda: True
+        pl.generate_sql = lambda prompt, timeout_s=90: (base_sql, 1)
+        pl.run_select = lambda q, cd, db: (
+            {"tables": ["03_dim_product"], "glossary": [], "join_hints": [],
+             "fk_added": [], "top_score": 9.9}, {"tables": []})
+        pl.sql_review.review_loop = lambda *a, **k: (a[1], {})
+        pl.colmod.check_tables = lambda *a, **k: ([], "")
+        pl.colmod.check_columns = lambda *a, **k: ([], "")
+        pl.colmod.check_joins = lambda *a, **k: ([], "")
+        pl.faqmod.enabled = lambda: False
+        pl.schemarag_enabled = lambda: False
+        pl._execute_safe = fake_exec
+        pl._execute_ex = fake_exec_ex
+        pl.empty_repair.suspicious_total = lambda *a, **k: False
+        pl.empty_repair.attempt = lambda *a, **k: {
+            "action": action, "sql": rewrite_sql, "note": "mock 改写"}
+        try:
+            return pl._run({"db": "excel_import", "question": "测试取数"},
+                           {"timeout_s": 30})
+        finally:
+            for n, v in saved.items():
+                setattr(pl, n, v)
+            for n, v in saved_mods.items():
+                if n == "llm_available":
+                    pl.dbmod.llm_available = v
+                elif n == "review_loop":
+                    pl.sql_review.review_loop = v
+                elif n == "enabled":
+                    pl.faqmod.enabled = v
+                elif n in ("suspicious_total", "attempt"):
+                    setattr(pl.empty_repair, n, v)
+                else:
+                    setattr(pl.colmod, n, v)
+
+    # 1) LLM 改写出跨库 SQL → guard 拒绝，从未执行
+    env = run_with(bad_sql, "rewritten_llm")
+    check("改写 SQL 被拒后从未执行", executed == [base_sql], str(executed))
+    check("拒绝原因进了 trace",
+          "empty_repair_rewrite_rejected" in json.dumps(env, default=str),
+          json.dumps(env.get("meta", {}), default=str)[:200])
+    check("原结果不被坏 SQL 污染", not (env.get("data") or {}).get("rows"),
+          str((env.get("data") or {}).get("rows")))
+
+    # 2) 同库的合法改写 → 正常换上并执行
+    env2 = run_with(ok_sql, "rewritten_llm")
+    check("合法改写被执行", ok_sql in executed, str(executed))
+    check("改写后的 SQL 成为最终 sql",
+          (env2.get("data") or {}).get("sql") == ok_sql,
+          str((env2.get("data") or {}).get("sql")))
+
+
 def main():
     t_literal_pairs()
     t_best_match()

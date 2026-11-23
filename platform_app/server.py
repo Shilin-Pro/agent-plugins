@@ -1296,63 +1296,23 @@ def do_confirm(pid, sid=None, user=None):
         env, info = odispatch.run(rec, params, timeout_s=180,
                                   plugins_root=opaths.PLUGINS_ROOT)
         ok = bool(env.get("ok"))
-        if ok:
-            d = env.get("data") or {}
-            if p["plugin"] == "e2s":
-                tabs = d.get("tables") or []
-                failed = d.get("failed_files") or []
-                answer = ("已导入 **%d** 张表、共 **%d** 行到 `%s`。"
-                          % (len(tabs), sum(int(t.get("rows") or 0) for t in tabs),
-                             d.get("db") or ""))
-                if failed:
-                    answer += ("\n\n⚠ **有 %d 个文件/表没有导入成功**，"
-                               "不是全部完成：\n%s"
-                               % (len(failed), "\n".join(
-                                   "- %s：%s" % (f.get("file") or f.get("table"),
-                                                 f.get("error"))
-                                   for f in failed[:8])))
-            elif p["plugin"] == "kb":
-                answer = ("已导入 **%d** 个文档、**%d** 个分块到知识库。"
-                          % (int(d.get("docs") or 0), int(d.get("chunks") or 0)))
-                if d.get("skipped"):
-                    answer += "\n\n跳过 **%d** 个重复文档（内容哈希相同）。" % int(
-                        d.get("skipped") or 0)
-                detail = d.get("detail") or []
-                if detail:
-                    answer += "\n\n" + "\n".join(
-                        "- %s（%d 块）" % (x.get("doc") or "未命名",
-                                          int(x.get("chunks") or 0))
-                        for x in detail[:8])
-            else:
-                answer = ("已执行 `%s`，影响 **%s** 行。%s\n\n```json\n%s\n```"
-                          % (p["plugin"], d.get("affected"),
-                             "（值与原值相同，未实际改动）" if d.get("unchanged") else "",
-                             json.dumps({k: d.get(k) for k in
-                                         ("task", "affected", "table", "unchanged")},
-                                        ensure_ascii=False, indent=2)))
-        else:
-            err = env.get("error") or {}
-            answer = ("执行失败：`%s`\n\n%s\n\n提示：%s"
-                      % (err.get("code"), err.get("message"), err.get("hint", "")))
-        STORE.add_message(p["session_id"], "assistant", answer,
-                          {"confirmed": True, "plugin": p["plugin"],
-                           "operator": operator, "envelope": env, "dispatch": info})
-        STORE.add_audit(p["session_id"], p["plugin"], "write_confirmed",
-                        p["params"], ok,
-                        json.dumps(env.get("data") or env.get("error"), ensure_ascii=False)[:500],
-                        int((time.time() - t0) * 1000), operator=operator,
-                        user=user,
-                        error_code=("" if ok else ((env.get("error") or {}).get("code") or "")))
-        err = "" if ok else ((env.get("error") or {}).get("code") or "")
-        STORE.log_usage(user or {"id": operator or "u_confirm", "role": "ops",
-                                 "dept": "写操作"},
-                        p["session_id"], p["plugin"],
-                        "write:" + str((p["params"].get("params") or {}).get("task") or ""),
-                        p.get("question") or "", ok, err,
-                        int((time.time() - t0) * 1000))
-        # 结束状态必须落：否则这条确认永远停在 EXECUTING，
-        # 重试会被 claim() 判成"正在执行中"，变成一条永远处理不了的僵尸记录。
-        GATE.finish(pid, ok, err or ("affected=%s" % (env.get("data") or {}).get("affected")))
+        # 写操作的终态**只看业务结果**，不看下面这段"排版/记账"是否顺利。
+        # 审计（2026-11-23）：写库已经在上面执行完了，之后构造回答时
+        # sum(int(t.get("rows"))) 遇到 "1,2xx"、add_message 遇到 sqlite busy
+        # 都会抛异常，被最外层的 except 接住 → GATE.finish(pid, False) →
+        # 卡片显示"失败"，但数据库其实已经写成功。用户重发起 = 重复写。
+        # 所以：先把终态定下来，再把排版和记账放进各自独立的 try。
+        terminal_ok = ok
+        terminal_detail = ""
+        try:
+            answer, terminal_detail = _confirm_answer(p, env, ok)
+        except Exception as e:  # noqa: BLE001  排版失败不能改变业务终态
+            sys.stderr.write("[confirm] 构造确认回答失败（业务已成功=%s）：%s: %s\n"
+                             % (ok, type(e).__name__, e))
+            answer = _confirm_fallback_answer(p, env, ok)
+            terminal_detail = "answer_build_failed: %s" % type(e).__name__
+        GATE.finish(pid, terminal_ok, terminal_detail)
+        _confirm_record(p, env, ok, operator, t0, user, answer)
         return {"ok": ok, "answer": answer, "envelope": env}
     except Exception as e:  # noqa: BLE001
         STORE.add_audit(p["session_id"], p["plugin"], "write_confirmed",
@@ -1361,6 +1321,122 @@ def do_confirm(pid, sid=None, user=None):
                         user=user, error_code="INTERNAL")
         GATE.finish(pid, False, "%s: %s" % (type(e).__name__, str(e)[:300]))
         return {"ok": False, "error": str(e)}
+
+
+def _safe_int(v, default=0):
+    """把可能带千分位/空串/None 的值转成 int，绝不抛异常。
+
+    实测事故：e2s 返回的 rows 有可能是 "1,2xx" 这种带逗号的字符串，
+    裸 int() 抛 ValueError，被外层 except 接住后就把**已经写成功**的
+    确认卡片标成了失败。
+    """
+    if v is None or isinstance(v, bool):
+        return int(v or 0)
+    if isinstance(v, int):
+        return v
+    try:
+        return int(str(v).replace(",", "").replace("，", "").strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def _confirm_fallback_answer(p, env, ok):
+    """排版彻底失败时的兜底话术：保证用户至少知道"到底写没写"。
+
+    这条路径的存在本身就是重点——**业务已成功但文案挂了**时，
+    不能返回一句"失败"，那是要用户去做重复操作。
+    """
+    if not ok:
+        err = env.get("error") or {}
+        return ("执行失败：`%s`（这是业务结果，不是文案问题；详情见审计）"
+                % err.get("code"))
+    d = env.get("data") or {}
+    # 注意用词：这里**不能**出现"失败"两个字。业务已经写成功了，
+    # 用户扫一眼看到"失败"就会去重做一次，那才是真正的危险。
+    return ("已执行 `%s`，影响 **%s** 行。（详细文案未能生成，结果以审计记录为准）"
+            % (p.get("plugin") or "", d.get("affected")))
+
+
+def _confirm_answer(p, env, ok):
+    """把执行结果排版成给人看的话。返回 (answer, 终态备注)。
+
+    单独抽出来是为了能整体包在 try 里：排版出错**不许**改写业务终态。
+    """
+    if not ok:
+        err = env.get("error") or {}
+        return ("执行失败：`%s`\n\n%s\n\n提示：%s"
+                % (err.get("code"), err.get("message"), err.get("hint", ""))), \
+               (err.get("code") or "failed")
+    d = env.get("data") or {}
+    if p["plugin"] == "e2s":
+        tabs = d.get("tables") or []
+        failed = d.get("failed_files") or []
+        answer = ("已导入 **%d** 张表、共 **%d** 行到 `%s`。"
+                  % (len(tabs), sum(_safe_int(t.get("rows")) for t in tabs),
+                     d.get("db") or ""))
+        if failed:
+            answer += ("\n\n⚠ **有 %d 个文件/表没有导入成功**，"
+                       "不是全部完成：\n%s"
+                       % (len(failed), "\n".join(
+                           "- %s：%s" % (f.get("file") or f.get("table"),
+                                         f.get("error"))
+                           for f in failed[:8])))
+        return answer, "imported=%d" % len(tabs)
+    if p["plugin"] == "kb":
+        answer = ("已导入 **%d** 个文档、**%d** 个分块到知识库。"
+                  % (_safe_int(d.get("docs")), _safe_int(d.get("chunks"))))
+        if d.get("skipped"):
+            answer += "\n\n跳过 **%d** 个重复文档（内容哈希相同）。" % _safe_int(
+                d.get("skipped"))
+        detail = d.get("detail") or []
+        if detail:
+            answer += "\n\n" + "\n".join(
+                "- %s（%d 块）" % (x.get("doc") or "未命名", _safe_int(x.get("chunks")))
+                for x in detail[:8])
+        return answer, "docs=%d" % _safe_int(d.get("docs"))
+    answer = ("已执行 `%s`，影响 **%s** 行。%s\n\n```json\n%s\n```"
+              % (p["plugin"], d.get("affected"),
+                 "（值与原值相同，未实际改动）" if d.get("unchanged") else "",
+                 json.dumps({k: d.get(k) for k in
+                             ("task", "affected", "table", "unchanged")},
+                            ensure_ascii=False, indent=2)))
+    return answer, ("affected=%s" % d.get("affected"))
+
+
+def _confirm_record(p, env, ok, operator, t0, user, answer):
+    """写操作的记账：消息、审计、用量。整段独立 try。
+
+    为什么要独立：这三步任何一步失败（sqlite busy / 磁盘满），都**不该**
+    让用户看到"失败"——数据库早就写完了。失败只记 stderr，终态不变。
+    """
+    ms = int((time.time() - t0) * 1000)
+    err_code = "" if ok else ((env.get("error") or {}).get("code") or "")
+    try:
+        STORE.add_message(p["session_id"], "assistant", answer,
+                          {"confirmed": True, "plugin": p["plugin"],
+                           "operator": operator, "envelope": env})
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write("[confirm] 写会话消息失败（业务 ok=%s）：%s: %s\n"
+                         % (ok, type(e).__name__, e))
+    try:
+        STORE.add_audit(p["session_id"], p["plugin"], "write_confirmed",
+                        p["params"], ok,
+                        json.dumps(env.get("data") or env.get("error"),
+                                   ensure_ascii=False)[:500],
+                        ms, operator=operator, user=user,
+                        error_code=err_code)
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write("[confirm] 写审计失败（业务 ok=%s）：%s: %s\n"
+                         % (ok, type(e).__name__, e))
+    try:
+        STORE.log_usage(user or {"id": operator or "u_confirm", "role": "ops",
+                                 "dept": "写操作"},
+                        p["session_id"], p["plugin"],
+                        "write:" + str((p["params"].get("params") or {}).get("task") or ""),
+                        p.get("question") or "", ok, err_code, ms)
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write("[confirm] 写用量失败（业务 ok=%s）：%s: %s\n"
+                         % (ok, type(e).__name__, e))
 
 
 def do_cancel(pid, user=None):

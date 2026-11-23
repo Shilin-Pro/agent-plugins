@@ -134,6 +134,58 @@ class FreshnessTest(unittest.TestCase):
         self.assertIn("合计", text)
 
 
+class TruncationTest(unittest.TestCase):
+    """元数据被截断时，必须"跳过"，绝不能当成"表/列被删了"。
+
+    2026-11-23 实测事故：_real_tables 用 LIMIT 100 查 information_schema，
+    而 db.execute 当时还硬顶 100 行，于是 150 列的库只看到 100 列 ——
+    校验器报出「10_fact_order_status_log 表已不存在」「09_fact_review 6 列全丢」
+    一整套假警报。真实情况是表和列都在，只是没查全。
+
+    教训：不确定 ≠ 失败。取不全时必须闭嘴，不能喊狼来了——
+    一个天天误报的检查器，最后会被所有人忽略，真出问题时也没人看。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="catalog_trunc_")
+        self.addCleanup(lambda: shutil.rmtree(self.tmp, ignore_errors=True))
+        d = os.path.join(self.tmp, "db1")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "04_fact_order.md"), "w", encoding="utf-8") as f:
+            f.write(MD % "04_fact_order")
+
+    def test_real_tables_returns_none_when_truncated(self):
+        """底层 execute 回报截断时，_real_tables 必须返回 (None, None)。"""
+        from plugins.nl2s import db as dbmod
+        real_execute = dbmod.execute
+
+        def fake_execute(sql, db, max_rows=100, truncation=None):
+            if truncation is not None:
+                truncation["truncated"] = True
+            return [{"t": "04_fact_order", "c": "order_id"}], ["t", "c"], None
+
+        dbmod.execute = fake_execute
+        try:
+            tables, cols = F._real_tables("db1")
+        finally:
+            dbmod.execute = real_execute
+        self.assertIsNone(tables, "取不全时必须报'不知道'，不能拿半份清单去比")
+        self.assertIsNone(cols)
+
+    def test_truncated_scan_is_skipped_not_flagged_as_drift(self):
+        """截断 → 跳过该库，而不是报 stale/missing。"""
+        orig = F._real_tables
+        F._real_tables = lambda db: (None, None)
+        try:
+            r = F.check_db("db1", self.tmp)
+        finally:
+            F._real_tables = orig
+        self.assertTrue(r["skipped"], r)
+        self.assertTrue(r["ok"], "截断不是漂移，不能报失败")
+        self.assertEqual(r["stale_tables"], [])
+        self.assertEqual(r["stale_columns"], [])
+
+
 class EnumHeuristicTest(unittest.TestCase):
     def test_looks_enum(self):
         for c in ("order_status", "refund_status", "pay_status", "member_level",
