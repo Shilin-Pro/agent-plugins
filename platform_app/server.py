@@ -2193,33 +2193,157 @@ class Handler(BaseHTTPRequestHandler):
             # 用户看到"失败"却找不到可重试的条目（2026-11-21 UX 实测）。
             STORE.learning_update(card_id, status="pending",
                                   updated_by=(user or {}).get("id"))
-        # 自我纠正产出过修正 SQL → 顺手替换缓存 pattern（清 stale + verified）
+        # ---- 知识沉淀变更：快照 → 转正 → 整族修复，全程留可回退的流水 ----
+        # 一次审批 = 一个 batch_id；回退按 batch 整批退，也可按单条 log 退。
+        import uuid
+        from platform_app.qcache import sql_fingerprint
+        batch_id = "batch_" + uuid.uuid4().hex[:12]
+        actor_id = (user or {}).get("id") or ""
         replaced = 0
-        if ev.get("fixed_sql") and ev.get("pattern_id"):
+        family_fix = {"attempted": 0, "fixed": 0, "failed": 0, "noop": 0,
+                      "details": []}
+
+        def _promote(pid, new_sql, action, detail=""):
+            """转正一条 pattern：走 store 的唯一入口（CAS + 流水，同一事务）。
+
+            为什么不再在这里拼"快照→写库→再快照→写日志"：
+            那是四次独立提交，日志写失败会留下"改了 SQL 但没有流水"的 pattern，
+            永远无法回退；并发审批也可能让 before/after 快照错位。
+            """
+            STORE.apply_pattern_change(
+                int(pid), new_sql, sql_fingerprint(new_sql), action, batch_id,
+                card_id, actor_id, detail=detail)
+
+        if not chunk_err and ev.get("fixed_sql") and ev.get("pattern_id"):
+            # 主 pattern：用户直接纠错的那一条，用已验证的 fixed_sql 原地替换
             try:
-                from platform_app.qcache import sql_fingerprint
-                STORE.set_pattern_sql(int(ev["pattern_id"]), ev["fixed_sql"],
-                                      sql_fingerprint(ev["fixed_sql"]),
-                                      verified=True)
+                _promote(int(ev["pattern_id"]), ev["fixed_sql"], "approve",
+                         "主 pattern：审批通过替换")
                 replaced = 1
             except Exception as e:  # noqa: BLE001
                 STORE.add_audit(None, "learning", "pattern_replace_fail",
                                 {"card": card_id, "pattern": ev.get("pattern_id")},
                                 False, str(e)[:160], 0, user=user,
                                 error_code="PATTERN_REPLACE_FAILED")
+
+            # 整族：被 suppress_cache_family 连带挂起的其他 pattern。
+            # 用同一条已验证规则让 LLM 各改一次，重跑通过的才转正（安全侧）。
+            try:
+                suppressed = [int(x) for x in (ev.get("suppressed") or [])
+                              if str(x).isdigit() and int(x) != int(ev["pattern_id"])]
+                if suppressed:
+                    fam = learnmod.attempt_family_fix(
+                        # 按 id 精确取：不能用 list_query_patterns（默认 LIMIT 500
+                        # 且按 hit_count 排序），否则库内超过 500 条时
+                        # 整族修复会 attempted=0 静默空转（审查 P0-2）。
+                        STORE.get_patterns_by_ids(suppressed),
+                        (card.get("text") or ""), db, self._learning_chat_fn(),
+                        limit=int(os.environ.get("PLATFORM_FAMILY_FIX_LIMIT", "5")),
+                        apply_fn=lambda pid, sql: _promote(
+                            pid, sql, "family_fix", "整族修复：规则改写后重跑通过"))
+                    family_fix = fam
+                    # 每条结果（含失败）都记一笔，失败的保持 stale 不转正
+                    for it in fam.get("details", []):
+                        if not it.get("ok"):
+                            before = STORE.get_pattern_snapshot(it["id"])
+                            STORE.log_pattern_change(
+                                batch_id, card_id, it["id"], "family_fix",
+                                actor_id, before=before, after=before, ok=False,
+                                detail=("整族修复未通过，保持 stale：%s"
+                                        % (it.get("error") or ""))[:500])
+            except Exception as e:  # noqa: BLE001  整族失败不影响主审批结果
+                STORE.add_audit(None, "learning", "family_fix_fail",
+                                {"card": card_id, "suppressed": ev.get("suppressed")},
+                                False, str(e)[:160], 0, user=user,
+                                error_code="FAMILY_FIX_FAILED")
+
         STORE.add_audit(None, "learning", "approve",
-                        {"card": card_id, "kind": kind, "db": db},
+                        {"card": card_id, "kind": kind, "db": db,
+                         "batch_id": batch_id, "family_fixed": family_fix.get("fixed", 0)},
                         not chunk_err,
                         json.dumps(stat, ensure_ascii=False)[:400] if stat
                         else chunk_err,
                         0, user=user,
                         error_code="" if not chunk_err else "KB_WRITE_FAILED")
         out = {"ok": not chunk_err, "decision": "approve", "chunk_stat": stat,
-               "pattern_replaced": replaced}
+               "pattern_replaced": replaced, "batch_id": batch_id,
+               "family_fix": family_fix}
         if chunk_err:
             out["error"] = ("审批未生效：写入向量库失败（%s）。知识卡已保留在待审批，"
                             "可稍后重试或先「重建知识库」。" % chunk_err)
         return self._send_json(out, 200 if not chunk_err else 500)
+
+    def _learning_rollback(self, body, user):
+        """回退知识沉淀：按 batch_id 整批退，或按 log_id 单条退。
+
+        幂等与冲突都由 store 层的印记/版本判断（revert_pattern_change）：
+          - 回退过的记录 reverted=1，再退走 skipped，不会重复写；
+          - 期间被别人改过的记录版本不一致，走 conflicts，不盲覆盖。
+        为什么不再在这里做"查一遍 list_pattern_changes + 字符串前缀"：
+        那是审查里的 P0-1，log#1 会被 log#12 的前缀命中，静默跳过还返回成功。
+        """
+        batch_id = (body.get("batch_id") or "").strip()
+        log_id = body.get("log_id")
+        if not batch_id and not log_id:
+            return self._send_json(
+                {"ok": False, "error": "必须传 batch_id 或 log_id"}, 400)
+        if log_id:
+            try:
+                targets = [int(log_id)]
+            except (TypeError, ValueError):
+                return self._send_json({"ok": False, "error": "log_id 非法"}, 400)
+        else:
+            rows = STORE.list_pattern_changes(batch_id=batch_id, limit=500)
+            targets = [r["id"] for r in rows
+                       if r.get("action") in ("approve", "family_fix")
+                       and r.get("ok") and not r.get("reverted")]
+            if not targets:
+                # 批次的变更是"全都退过了"还是"根本不存在"，要分开回：
+                # 前者是幂等成功（重复点回退不该报错），后者才是 409。
+                reverted_already = [r["id"] for r in rows
+                                    if r.get("action") in ("approve", "family_fix")
+                                    and r.get("ok")]
+                if reverted_already:
+                    return self._send_json(
+                        {"ok": True, "restored": [], "count": 0,
+                         "skipped": len(reverted_already), "conflicts": []})
+                return self._send_json(
+                    {"ok": False,
+                     "error": "没有可回退的变更（可能已回退或不存在）"}, 409)
+        actor = (user or {}).get("id") or ""
+        done, skipped, conflicts, missing = [], 0, [], []
+        # 倒序回退：后改的先退，避免前一条的 before 覆盖后一条的结果
+        for lid in sorted(targets, reverse=True):
+            res = STORE.revert_pattern_change(lid, actor)
+            if res.get("ok"):
+                done.append(res.get("pattern_id"))
+            elif res.get("reason") == "conflict":
+                # 不是错误：期间有人改过这一条，回退旧变更不能覆盖新变更
+                conflicts.append({"log": lid, "pattern": res.get("pattern_id")})
+            elif res.get("reason") in ("already_reverted", "not_reversible"):
+                skipped += 1
+            else:
+                missing.append(lid)
+                STORE.add_audit(None, "learning", "rollback_fail",
+                                {"log": lid, "pattern": res.get("pattern_id")},
+                                False, res.get("reason") or "", 0, user=user,
+                                error_code="ROLLBACK_FAILED")
+        STORE.add_audit(None, "learning", "rollback",
+                        {"batch_id": batch_id, "log_id": log_id,
+                         "restored": done, "skipped": skipped,
+                         "conflicts": [c["log"] for c in conflicts],
+                         "missing": missing},
+                        not conflicts and not missing, "", 0, user=user)
+        out = {"ok": True, "restored": done, "count": len(done),
+               "skipped": skipped, "conflicts": conflicts}
+        if missing:
+            out["missing"] = missing
+        # 单条回退时 log 不存在 / 不是可回退类型：这不是"成功但没做事"，要报 409
+        if not done and not conflicts and missing:
+            out["ok"] = False
+            out["error"] = "没有可回退的变更（不存在或不可回退）"
+            return self._send_json(out, 409)
+        return self._send_json(out)
 
     # ---------------- 知识库重建（不动数据） ----------------
     def _knowledge_stats(self):
@@ -2539,6 +2663,20 @@ class Handler(BaseHTTPRequestHandler):
                         {"ok": False, "error": "仅 boss/ops 可审批知识卡"}, 403)
                 return self._send_json({"ok": True,
                                         "items": STORE.learning_pending()})
+            if path == "/api/learning/changes":
+                if user.get("role") not in ("boss", "ops"):
+                    return self._send_json(
+                        {"ok": False, "error": "仅 boss/ops 可查看变更流水"}, 403)
+                def _qsint(k):
+                    try:
+                        return int((qs.get(k) or [None])[0])
+                    except (TypeError, ValueError):
+                        return None
+                return self._send_json({"ok": True, "items":
+                    STORE.list_pattern_changes(
+                        batch_id=(qs.get("batch_id") or [None])[0],
+                        card_id=_qsint("card_id"), pid=_qsint("pattern_id"),
+                        limit=min(500, max(1, _qsint("limit") or 100)))})
             if path == "/api/knowledge/stats":
                 return self._send_json({"ok": True,
                                         "items": self._knowledge_stats()})
@@ -2672,6 +2810,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_json(
                         {"ok": False, "error": "仅 boss/ops 可审批知识卡"}, 403)
                 return self._learning_approve(body, user)
+            if path == "/api/learning/rollback":
+                if user.get("role") not in ("boss", "ops"):
+                    return self._send_json(
+                        {"ok": False, "error": "仅 boss/ops 可回退知识沉淀"}, 403)
+                return self._learning_rollback(body, user)
             if path == "/api/import/commit":
                 return self._import_commit(body, user)
 

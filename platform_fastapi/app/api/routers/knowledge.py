@@ -16,7 +16,7 @@ from app.core.errors import AppError, Forbidden, NotFound
 from app.core.jsonx import json_response
 from app.core.security import CurrentUser, require_page
 from app.schemas.knowledge import (KnowledgeRebuildIn, LearningApproveIn,
-                                   PatternListOut, PromoteIn)
+                                   LearningRollbackIn, PatternListOut, PromoteIn)
 from app.services import legacy_bridge
 from platform_app import rbac as rbacmod
 
@@ -102,6 +102,29 @@ def learning_approve(body: LearningApproveIn, user: CurrentUser):
     payload, status, _headers = legacy_bridge.call(
         "_learning_approve", body.model_dump(), user)
     return json_response(payload, status)
+
+
+@router.post("/learning/rollback", summary="回退知识沉淀（按批次或单条）")
+def learning_rollback(body: LearningRollbackIn, user: CurrentUser):
+    if user.get("role") not in ("boss", "ops"):
+        raise Forbidden("仅 boss/ops 可回退知识沉淀")
+    if not body.batch_id and not body.log_id:
+        raise AppError("必须传 batch_id 或 log_id")
+    payload, status, _headers = legacy_bridge.call(
+        "_learning_rollback", body.model_dump(exclude_none=True), user)
+    return json_response(payload, status)
+
+
+@router.get("/learning/changes", summary="知识沉淀变更流水（可回溯）")
+def learning_changes(user: CurrentUser, batch_id: str | None = Query(None),
+                     card_id: int | None = Query(None),
+                     pattern_id: int | None = Query(None),
+                     limit: int = Query(100, ge=1, le=500)):
+    if user.get("role") not in ("boss", "ops"):
+        raise Forbidden("仅 boss/ops 可查看变更流水")
+    return {"ok": True, "items": deps.store().list_pattern_changes(
+        batch_id=batch_id, card_id=card_id, pid=pattern_id, limit=limit)}
+
 
 @router.get("/kb/candidates", summary="可沉淀的候选问题",
             dependencies=[Depends(require_page("kb"))])

@@ -52,6 +52,13 @@ class LearningApproveIn(StrictModel):
     decision: Literal["approve", "reject"]
 
 
+class LearningRollbackIn(StrictModel):
+    """回退知识沉淀：batch_id 整批退，或 log_id 单条退（至少一个）。"""
+
+    batch_id: str | None = Field(default=None, max_length=64)
+    log_id: int | None = Field(default=None, ge=1)
+
+
 class KnowledgeRebuildIn(StrictModel):
     db: str = Field(min_length=1, max_length=64)
 

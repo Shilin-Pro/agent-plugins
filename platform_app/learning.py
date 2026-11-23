@@ -315,6 +315,61 @@ def attempt_fix(old_sql, rule_text, db, chat_fn, execute_fn, max_rows=100):
             "row_count": len(rows), "error": ""}
 
 
+def attempt_family_fix(patterns, rule_text, db, chat_fn, max_rows=100,
+                       limit=5, apply_fn=None):
+    """用 boss 已验证的规则，把被连带 stale 的整族 SQL 再改一遍。
+
+    为什么在审批时做（而不是纠错时）：此刻fixed_sql已被 attempt_fix 重跑验证，
+    是"已验证正确的样例"；用它当 few-shot 去改同族问法，才不会把猜测扩散。
+
+    三条硬边界：
+      1. 只转正"改写后重跑成功"的；失败的保持 stale（安全侧，宁可慢也不错答）
+      2. 单条异常不影响其他条（失败隔离）；总数限流 limit 条，不让审批等太久
+      3. apply_fn(pid, new_sql) 由调用方注入，负责版本 CAS + 快照 + 流水，
+         本函数不碰存储，保持纯函数可测
+
+    patterns: [{id, question, sql_text, ...}, ...]（通常是被 suppress 的一族）
+    返回 {attempted, fixed, failed, noop, details:[{id, question, ok, error, row_count}]}
+    """
+    from platform_app.qcache import sql_fingerprint
+    out = {"attempted": 0, "fixed": 0, "failed": 0, "noop": 0, "details": []}
+    for p in (patterns or [])[:max(0, limit)]:
+        pid = p.get("id")
+        question = p.get("question") or ""
+        old_sql = p.get("sql_text") or ""
+        if not pid or not old_sql:
+            continue
+        out["attempted"] += 1
+        fix = attempt_fix(old_sql, rule_text, db, chat_fn, None, max_rows=max_rows)
+        item = {"id": pid, "question": question, "ok": bool(fix.get("ok")),
+                "error": fix.get("error") or "",
+                "row_count": fix.get("row_count") or 0}
+        noop = False
+        if fix.get("ok") and fix.get("sql"):
+            if sql_fingerprint(fix["sql"]) == sql_fingerprint(old_sql):
+                # 改写结果与原 SQL 等价 —— 规则多半不适用于这条问法。
+                # 这不能算"验证通过"：attempt_fix 的 ok 只代表"能执行"，
+                # 原样返回当然也能执行。转正等于把一条可能共犯同样口径错误
+                # 的 pattern 重新以 verified=1 上线（审查 P1-1）。
+                item["ok"] = False
+                item["error"] = "改写后与原 SQL 等价（规则可能不适用），保持 stale"
+                noop = True
+            elif apply_fn:
+                try:
+                    apply_fn(pid, fix["sql"])
+                except Exception as e:  # noqa: BLE001  存储失败不回滚已改的其他条
+                    item["ok"] = False
+                    item["error"] = "转正写入失败：%s" % str(e)[:160]
+        if item["ok"]:
+            out["fixed"] += 1
+        elif noop:
+            out["noop"] += 1
+        else:
+            out["failed"] += 1
+        out["details"].append(item)
+    return out
+
+
 def tables_from_pattern(v):
     """pattern 的 tables 列可能是 "a,b" / JSON 数组 / 单名——都能解。"""
     if not v:
@@ -356,7 +411,9 @@ def suppress_cache_family(cache, store, sql, db, reason="用户纠正"):
     if not bad:
         return suppressed
     try:
-        rows = store.list_query_patterns(db, include_stale=True)
+        # limit 必须显式给大：list_query_patterns 的默认 500 是"看板 top-N"语义，
+        # 拿它当全集会让超过 500 条的库漏掉同族 pattern（审查 P0-2 同源）。
+        rows = store.list_query_patterns(db, include_stale=True, limit=100000)
     except Exception:  # noqa: BLE001
         return suppressed
     for p in rows:

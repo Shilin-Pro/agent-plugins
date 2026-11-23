@@ -95,7 +95,12 @@ CREATE TABLE IF NOT EXISTS query_pattern (
   last_used REAL,
   sql_fp TEXT,
   data_version TEXT,              -- catalog 版本：重新导入后旧模式自动失效
-  scope TEXT                      -- 角色范围：避免跨角色复用别人沉淀的 SQL
+  scope TEXT,                     -- 角色范围：避免跨角色复用别人沉淀的 SQL
+  -- v6: 乐观锁 + 写入时间。为什么不是只靠 sql_fp 比较：
+  -- "改成 A → 改成 B → 又改回 A" 指纹会相同，但中间确实有人动过。
+  -- 版本号每次写自增，回退时用 WHERE version=? 才能识别这种中间态。
+  version INTEGER NOT NULL DEFAULT 1,
+  updated_at REAL DEFAULT 0
 );
 -- 唯一键必须带 scope：同一句问题在不同角色下可能是不同的口径（行级权限前必须收口）。
 -- 老库是 (question_norm, db)，_migrate 会重建这个索引。
@@ -229,6 +234,45 @@ CREATE TABLE IF NOT EXISTS knowledge_card (
 CREATE INDEX IF NOT EXISTS idx_kc_status ON knowledge_card(status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ct_status ON confirm_task(status, expires_at);
 CREATE INDEX IF NOT EXISTS idx_ct_sess ON confirm_task(session_id, created_at DESC);
+
+-- v5: 知识沉淀变更日志（审批/整族修复/回退都可回溯、可回滚）
+-- 为什么单独建表而不是只写 audit：audit 的 params 是无结构 TEXT，
+-- 回退需要精确的 before_sql/before_fp/before_stale/before_verified 四个字段，
+-- 用结构化列才能一条 SQL 恢复，且能按 batch_id 整批回滚。
+CREATE TABLE IF NOT EXISTS pattern_change_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  batch_id TEXT NOT NULL,
+  card_id INTEGER,
+  pattern_id INTEGER NOT NULL,
+  action TEXT NOT NULL,
+  actor TEXT DEFAULT '',
+  before_sql TEXT,
+  before_fp TEXT,
+  before_verified INTEGER DEFAULT 0,
+  before_stale INTEGER DEFAULT 0,
+  after_sql TEXT,
+  after_fp TEXT,
+  after_verified INTEGER DEFAULT 0,
+  after_stale INTEGER DEFAULT 0,
+  ok INTEGER DEFAULT 1,
+  detail TEXT DEFAULT '',
+  created_at REAL NOT NULL,
+  -- v6: 回退印记。为什么不在 detail 里拼 "回退 log#N"：
+  -- 那是自由文本，log#1 会被 log#12 前缀命中，静默跳过回退还返回成功。
+  -- 印记是结构化状态，WHERE reverted=0 本身就是幂等锁。
+  reverted INTEGER NOT NULL DEFAULT 0,
+  reverted_at REAL DEFAULT 0,
+  reverts_log_id INTEGER DEFAULT 0,
+  before_version INTEGER DEFAULT 0,
+  after_version INTEGER DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_pcl_batch ON pattern_change_log(batch_id);
+CREATE INDEX IF NOT EXISTS idx_pcl_card ON pattern_change_log(card_id);
+CREATE INDEX IF NOT EXISTS idx_pcl_pid ON pattern_change_log(pattern_id);
+-- 注意：idx_pcl_open(reverted, action) 不能放这里。
+-- 老库的 pattern_change_log 已经存在（CREATE IF NOT EXISTS 不会补列），
+-- 直接在 SCHEMA 里建依赖新列的索引会让 executescript 整段失败 → 服务起不来。
+-- 由 _migrate 补完列之后再建。
 """
 
 
@@ -251,7 +295,19 @@ def _migrate(conn):
                                        ("total_tokens", "INTEGER DEFAULT 0")]),
                        ("query_pattern", [("sql_fp", "TEXT"),
                                           ("data_version", "TEXT"),
-                                          ("scope", "TEXT")])):
+                                          ("scope", "TEXT"),
+                                          # v6：老库补乐观锁/时间列。不补的话
+                                          # apply_pattern_change 的 WHERE version=?
+                                          # 会整条失败 → 审批写不进去（比没有版本更糟）。
+                                          ("version", "INTEGER NOT NULL DEFAULT 1"),
+                                          ("updated_at", "REAL DEFAULT 0")]),
+                       # v6：老库的变更日志没有回退印记列，回退会直接报 no such column。
+                       ("pattern_change_log",
+                        [("reverted", "INTEGER NOT NULL DEFAULT 0"),
+                         ("reverted_at", "REAL DEFAULT 0"),
+                         ("reverts_log_id", "INTEGER DEFAULT 0"),
+                         ("before_version", "INTEGER DEFAULT 0"),
+                         ("after_version", "INTEGER DEFAULT 0")])):
         have = cols(table)
         for name, typ in add:
             if name not in have:
@@ -262,6 +318,13 @@ def _migrate(conn):
     # 补列之后才能建依赖该列的索引
     try:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_qp_fp ON query_pattern(sql_fp)")
+    except Exception:
+        pass
+    try:
+        # 依赖 v6 的 reverted 列：必须在上面 ALTER 之后建，否则老库直接报
+        # "no such column: reverted"，整段 executescript 中断 → 服务起不来。
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_pcl_open"
+                     " ON pattern_change_log(reverted, action)")
     except Exception:
         pass
     _migrate_unique_scope(conn)
@@ -337,6 +400,24 @@ def _confirm_row(r):
     return d
 
 
+class PatternConflict(Exception):
+    """乐观锁冲突：要写的 pattern 已被别人改过（版本号不一致）。
+
+    为什么要单独一类异常而不是 ValueError：
+      调用方对"不存在"和"版本冲突"的处理完全不同——前者可以忽略，
+      后者必须显式告知用户"这条被别人改过，不能覆盖"，
+      混成一个异常会让冲突被当成普通失败静默吞掉。
+    """
+
+
+class _RevertSkip(Exception):
+    """回退内部用的短路信号：带着 reason 跳出事务并让事务回滚。"""
+
+    def __init__(self, reason):
+        Exception.__init__(self, reason)
+        self.reason = reason
+
+
 class Store(object):
     def __init__(self, path):
         self.path = path
@@ -372,6 +453,15 @@ class Store(object):
             self._conn_obj = conn
         return self._conn_obj
 
+    def close(self):
+        """关闭长连接。只给测试收尾和进程退出用，业务请求不需要调。"""
+        with self._lock:
+            if self._conn_obj is not None:
+                try:
+                    self._conn_obj.close()
+                finally:
+                    self._conn_obj = None
+
     def recent_messages(self, sid, limit=6, role=None):
         """最近消息（新→旧）。meta 解析成 dict；供自学习取上一答。"""
         sql = ("SELECT id, role, content, meta, created_at FROM messages"
@@ -395,12 +485,201 @@ class Store(object):
 
     # ---------------- 知识卡（自学习） ----------------
     def set_pattern_sql(self, pid, sql_text, sql_fp, verified=True):
-        """审批通过后用修正 SQL 替换缓存 pattern（清 stale，标记 verified）。"""
+        """低层写：替换 SQL 并清 stale。
+
+        ⚠️ 不再作为业务入口（2026-11-23 审查 P2-1）：
+        它不做版本校验、不写变更流水，只保留给「内部迁移 / 单测 / 兼容」。
+        业务上的审批与整族修复统一走 `apply_pattern_change`，
+        否则改了一条 pattern 却没有流水，回退时找不到 before 快照。
+
+        仍然自增 version：即使有人绕过业务入口直接写，版本号也不会停滞，
+        回退的 CAS 至少能识别出「中间被动过」。
+        """
+        now = time.time()
         with self._lock, self._conn() as c:
             c.execute(
                 "UPDATE query_pattern SET sql_text=?, sql_fp=?, stale=0,"
-                " verified=?, last_used=? WHERE id=?",
-                (sql_text, sql_fp, 1 if verified else 0, time.time(), pid))
+                " verified=?, last_used=?, version=version+1, updated_at=?"
+                " WHERE id=?",
+                (sql_text, sql_fp, 1 if verified else 0, now, now, pid))
+
+    # ------------- 知识沉淀写入（唯一入口，可回溯/可回退） -------------
+    def apply_pattern_change(self, pid, new_sql, sql_fp, action, batch_id,
+                             card_id, actor, detail="", expect_version=None,
+                             verified=True, stale=False):
+        """改一条 pattern 的唯一业务入口：CAS 更新 + 变更流水，**同一个事务**。
+
+        为什么必须收成一个函数（审查 P1-2 / P2-1）：
+          以前 set_pattern_sql 谁都能调、谁都不留版本号；回退时无法判断
+          "当前值是不是我当初改完的那个"，只能盲写回去，会覆盖别人后来的审批。
+
+        为什么事务边界在 store 而不是 server：
+          query_pattern 与 pattern_change_log 同在 platform.db，一个连接就是一个
+          事务。放在 server 里拼三次调用，中间任何一次失败都会留下
+          "改了 SQL 但没流水"（不可回退）或相反的状态。
+
+        expect_version=None 表示不校验（主 pattern 审批沿用旧语义，最后写入生效）；
+        回退路径必须传版本。
+        """
+        now = time.time()
+        pid = int(pid)
+        with self._lock, self._conn() as c:
+            row = c.execute("SELECT * FROM query_pattern WHERE id=?",
+                            (pid,)).fetchone()
+            if not row:
+                raise ValueError("pattern #%s 不存在" % pid)
+            before = dict(row)
+            ver = int(before.get("version") or 1)
+            if expect_version is not None and int(expect_version) != ver:
+                raise PatternConflict(
+                    "pattern #%s 版本已变（期望 %s，实际 %s）"
+                    % (pid, expect_version, ver))
+            cur = c.execute(
+                "UPDATE query_pattern SET sql_text=?, sql_fp=?, stale=?,"
+                " verified=?, version=version+1, updated_at=?, last_used=?"
+                " WHERE id=? AND version=?",
+                (new_sql, sql_fp or "", 1 if stale else 0,
+                 1 if verified else 0, now, now, pid, ver))
+            if cur.rowcount != 1:
+                raise PatternConflict("pattern #%s 并发写入冲突" % pid)
+            after = dict(c.execute("SELECT * FROM query_pattern WHERE id=?",
+                                   (pid,)).fetchone())
+            log_id = c.execute(
+                "INSERT INTO pattern_change_log (batch_id,card_id,pattern_id,action,"
+                "actor,before_sql,before_fp,before_verified,before_stale,after_sql,"
+                "after_fp,after_verified,after_stale,before_version,after_version,"
+                "ok,detail,created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (batch_id or "", card_id or 0, pid, action, actor or "",
+                 before.get("sql_text") or "", before.get("sql_fp") or "",
+                 1 if before.get("verified") else 0,
+                 1 if before.get("stale") else 0,
+                 after.get("sql_text") or "", after.get("sql_fp") or "",
+                 1 if after.get("verified") else 0,
+                 1 if after.get("stale") else 0,
+                 ver, int(after.get("version") or (ver + 1)),
+                 1, (detail or "")[:500], now)).lastrowid
+            return {"log_id": log_id, "before": before, "after": after,
+                    "before_version": ver,
+                    "after_version": int(after.get("version") or 0)}
+
+    def revert_pattern_change(self, log_id, actor, detail=""):
+        """回退一条 approve / family_fix，返回 {ok, reason, pattern_id}。
+
+        reason 取值：
+          already_reverted —— 印记已被打掉（幂等：重复回退走这里，不报错）
+          conflict         —— 当前版本已不是当初改完的版本，拒绝覆盖
+          not_found        —— 日志或 pattern 不存在
+          not_reversible   —— 不是可回退的变更（rollback 流水 / ok=0 的失败记录）
+
+        为什么用印记而不是查 detail（审查 P0-1）：
+          旧实现 `detail.startswith("回退 log#1")` 会被 "回退 log#12" 命中，
+          导致该退的没退、接口还返回成功。现在 WHERE reverted=0 是幂等锁：
+          抢到就执行，抢不到就是 already_reverted，没有字符串参与判断。
+
+        为什么 CAS 用 after_version（审查 P1-2）：
+          回退只能撤销"我这一笔"，不能撤销别人后来的一笔。版本对不上就
+          报 conflict 让调用方决定，而不是盲写 before 覆盖新审批。
+        """
+        now = time.time()
+        pid = None
+        try:
+            with self._lock, self._conn() as c:
+                row = c.execute("SELECT * FROM pattern_change_log WHERE id=?",
+                                (int(log_id),)).fetchone()
+                if not row:
+                    raise _RevertSkip("not_found")
+                log = dict(row)
+                pid = log.get("pattern_id")
+                if log.get("action") not in ("approve", "family_fix") \
+                        or not log.get("ok"):
+                    raise _RevertSkip("not_reversible")
+                pat = c.execute("SELECT * FROM query_pattern WHERE id=?",
+                                (pid,)).fetchone()
+                if not pat:
+                    raise _RevertSkip("not_found")
+                # 1) 抢印记：这一句就是幂等锁（并发双击只有一个能过）
+                got = c.execute(
+                    "UPDATE pattern_change_log SET reverted=1, reverted_at=?"
+                    " WHERE id=? AND reverted=0", (now, int(log_id)))
+                if got.rowcount != 1:
+                    raise _RevertSkip("already_reverted")
+                cur_row = dict(pat)
+                cur_ver = int(cur_row.get("version") or 1)
+                after_ver = int(log.get("after_version") or 0)
+                after_fp = log.get("after_fp") or ""
+                # 2) 守卫：只撤自己那一笔，别人后来的改动不覆盖。
+                #    先看版本；版本对不上时再看"当前内容是否仍是我当初写下的那份"。
+                #    为什么要留内容兜底：先退新、后退旧的批量回退里，前一次回退
+                #    已经把版本顶上去了，纯版本判断会把合法的连环回退误判成冲突；
+                #    而真正的第三方改动（内容已变）依然会被拦住。
+                if after_ver and cur_ver != after_ver:
+                    same_state = (
+                        bool(after_fp)
+                        and (cur_row.get("sql_fp") or "") == after_fp
+                        and int(cur_row.get("stale") or 0)
+                        == int(log.get("after_stale") or 0)
+                        and int(cur_row.get("verified") or 0)
+                        == int(log.get("after_verified") or 0))
+                    if not same_state:
+                        raise _RevertSkip("conflict")
+                # 3) 恢复 before 四字段，并自增版本（让后续 CAS 看见这次回退）
+                upd = c.execute(
+                    "UPDATE query_pattern SET sql_text=?, sql_fp=?, verified=?,"
+                    " stale=?, version=version+1, updated_at=? WHERE id=?",
+                    (log.get("before_sql") or "", log.get("before_fp") or "",
+                     1 if log.get("before_verified") else 0,
+                     1 if log.get("before_stale") else 0, now, pid))
+                if upd.rowcount != 1:
+                    raise _RevertSkip("conflict")
+                # 4) 反向流水：action=rollback，本身不可再退
+                new_id = c.execute(
+                    "INSERT INTO pattern_change_log (batch_id,card_id,pattern_id,"
+                    "action,actor,before_sql,before_fp,before_verified,before_stale,"
+                    "after_sql,after_fp,after_verified,after_stale,before_version,"
+                    "after_version,ok,detail,reverts_log_id,created_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (log.get("batch_id") or "", log.get("card_id") or 0, pid,
+                     "rollback", actor or "",
+                     log.get("after_sql") or "", log.get("after_fp") or "",
+                     1 if log.get("after_verified") else 0,
+                     1 if log.get("after_stale") else 0,
+                     log.get("before_sql") or "", log.get("before_fp") or "",
+                     1 if log.get("before_verified") else 0,
+                     1 if log.get("before_stale") else 0,
+                     cur_ver, cur_ver + 1, 1,
+                     (detail or "回退 log#%s" % int(log_id))[:500],
+                     int(log_id), now)).lastrowid
+                c.execute("UPDATE pattern_change_log SET reverts_log_id=?"
+                          " WHERE id=?", (new_id, int(log_id)))
+                return {"ok": True, "reason": "", "pattern_id": pid,
+                        "sql_text": log.get("before_sql") or "",
+                        "log_id": new_id}
+        except _RevertSkip as e:
+            return {"ok": False, "reason": e.reason, "pattern_id": pid}
+
+    def get_patterns_by_ids(self, ids, include_stale=True):
+        """按 id 集合精确取 pattern。
+
+        为什么不能再用 list_query_patterns + 内存过滤（审查 P0-2）：
+          那个函数的语义是「看板要看的 top-N」（ORDER BY hit_count DESC LIMIT 500），
+          被当成"全集"用之后，库内超过 500 条时冷门 pattern 落在窗口外，
+          整族修复会 attempted=0 静默空转——不报错、不留日志、不留审计。
+        """
+        pids = []
+        for x in (ids or []):
+            try:
+                pids.append(int(x))
+            except (TypeError, ValueError):
+                continue
+        if not pids:
+            return []
+        ph = ",".join("?" * len(pids))
+        sql = "SELECT * FROM query_pattern WHERE id IN (%s)" % ph
+        if not include_stale:
+            sql += " AND stale=0"
+        with self._lock, self._conn() as c:
+            return [dict(r) for r in c.execute(sql, pids).fetchall()]
 
     def learning_start(self, sid, db, question, sql_text, category,
                        evidence, created_by):
@@ -1270,6 +1549,75 @@ class Store(object):
         with self._lock, self._conn() as c:
             c.execute("UPDATE query_pattern SET verified=? WHERE id=?",
                       (1 if verified else 0, pid))
+
+    # ---------------- 知识沉淀变更日志（回溯 / 回退） ----------------
+    def get_pattern_snapshot(self, pid):
+        """取一条 pattern 的改前快照。没有则 None。"""
+        with self._lock, self._conn() as c:
+            r = c.execute(
+                "SELECT id, sql_text, sql_fp, verified, stale, version, updated_at"
+                " FROM query_pattern WHERE id=?", (pid,)).fetchone()
+            return dict(r) if r else None
+
+    def log_pattern_change(self, batch_id, card_id, pid, action, actor,
+                           before=None, after=None, ok=True, detail=""):
+        """记一条变更。before/after 各是 {sql_text,sql_fp,verified,stale}。"""
+        def _g(d, k, default=""):
+            return (d or {}).get(k, default)
+        with self._lock, self._conn() as c:
+            cur = c.execute(
+                "INSERT INTO pattern_change_log (batch_id,card_id,pattern_id,action,"
+                "actor,before_sql,before_fp,before_verified,before_stale,after_sql,"
+                "after_fp,after_verified,after_stale,ok,detail,created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (batch_id, card_id or 0, pid, action, actor or "",
+                 _g(before, "sql_text"), _g(before, "sql_fp"),
+                 1 if _g(before, "verified", 0) else 0,
+                 1 if _g(before, "stale", 0) else 0,
+                 _g(after, "sql_text"), _g(after, "sql_fp"),
+                 1 if _g(after, "verified", 0) else 0,
+                 1 if _g(after, "stale", 0) else 0,
+                 1 if ok else 0, (detail or "")[:500], time.time()))
+            return cur.lastrowid
+
+    def list_pattern_changes(self, batch_id=None, card_id=None, pid=None,
+                             limit=100):
+        """按 batch/卡/pattern 查变更流水（默认全查，最新的在前）。
+
+        排序用自增 id 而不是 created_at：同一批写入会拿到相同的时间戳
+        （实测 audit 表 608 行只有 585 个不同 created_at），
+        用时间排序在"同批两条谁先谁后"上是不可靠的。
+        """
+        where, args = [], []
+        if batch_id:
+            where.append("batch_id=?"); args.append(batch_id)
+        if card_id:
+            where.append("card_id=?"); args.append(card_id)
+        if pid:
+            where.append("pattern_id=?"); args.append(pid)
+        sql = "SELECT * FROM pattern_change_log"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY id DESC LIMIT ?"
+        args.append(limit)
+        with self._lock, self._conn() as c:
+            return [dict(r) for r in c.execute(sql, args).fetchall()]
+
+    def restore_pattern(self, pid, before):
+        """低层写：把一条 pattern 原样写回 before 快照。
+
+        ⚠️ 已不是回退入口（2026-11-23 审查 P0-1/P1-2）：
+        它不校验版本、不打回退印记、不写回退流水——直接调它等于"盲退"。
+        业务回退统一走 `revert_pattern_change`。保留本方法只为
+        迁移脚本与单测构造状态。
+        """
+        with self._lock, self._conn() as c:
+            c.execute(
+                "UPDATE query_pattern SET sql_text=?, sql_fp=?, verified=?, stale=?,"
+                " version=version+1, updated_at=? WHERE id=?",
+                (before.get("sql_text") or "", before.get("sql_fp") or "",
+                 1 if before.get("verified") else 0,
+                 1 if before.get("stale") else 0, time.time(), pid))
 
     def delete_pattern(self, pid):
         with self._lock, self._conn() as c:

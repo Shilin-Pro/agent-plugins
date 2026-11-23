@@ -226,6 +226,18 @@ def main() -> int:
                              {"card_id": 999999, "decision": "approve"})
         check("/api/learning/approve 坏卡 = 409", status == 409,
               f"{status} {body_json(raw)}")
+        # 回退/流水：新增端点也要有契约覆盖，否则 37 项全绿也证明不了它们通
+        status, raw, _ = req(boss, "POST", "/api/learning/rollback", {})
+        check("/api/learning/rollback 缺参 = 400", status == 400,
+              f"{status} {body_json(raw)}")
+        status, raw, _ = req(boss, "POST", "/api/learning/rollback",
+                             {"batch_id": "___smoke_no_batch___"})
+        check("/api/learning/rollback 不存在 = 409", status == 409,
+              f"{status} {body_json(raw)}")
+        status, raw, _ = req(boss, "GET", "/api/learning/changes?limit=1")
+        check("/api/learning/changes = 200 且带 items", status == 200
+              and isinstance(body_json(raw).get("items"), list),
+              f"{status} {body_json(raw)}")
         status, raw, _ = req(boss, "POST", "/api/kb/promote",
                              {"question": "___smoke_no_sql___", "db": "excel_import"})
         check("/api/kb/promote 无 SQL = 400", status == 400,
