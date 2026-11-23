@@ -41,6 +41,7 @@ SUITES = [
     ("platform_app.tests.selftest_gate_persist", "确认闸门·落库与幂等", "offline"),
     ("platform_app.tests.selftest_stats", "运营看板·口径与成本", "offline"),
     ("platform_app.tests.test_learning_turn", "自学习·纠错主链路", "offline"),
+    ("platform_app.tests.test_cache_admission", "缓存频次准入·归一化计数管线", "offline"),
     ("platform_app.tests.test_family_fix_rollback", "自学习·整族修复与回退", "offline"),
     ("platform_app.tests.selftest_import_paths", "Excel 导入·路径与文件名边界", "offline"),
     ("plugins.dml.tests.test_dml", "DML 写操作", "offline"),

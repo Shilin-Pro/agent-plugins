@@ -1129,6 +1129,22 @@ def _harvest_if_good(plugin, params, question, env, user, sid=None):
     if not ok_cache:
         return done("skip", "semantic_suspect", why_cache)
 
+    # 频次准入（2026-11-23 拍板）：成功复用 ≥N 次才入缓存（默认 3）。
+    # 一次性的问题走慢路径就好——全都进缓存只会让快捷径越来越难管理，
+    # 还会放大纠错 stale 残留。计数与「沉淀候选」共用 usage_log.q_norm
+    # 同一份统计（log_usage 在本次回答前已记账，含当前这次）；
+    # 手动「一键沉淀」走 verified=True 的独立入口，天然绕过本阈值。
+    try:
+        threshold = int(os.environ.get("PLATFORM_CACHE_ASK_THRESHOLD") or 3)
+    except (TypeError, ValueError):
+        threshold = 3
+    if threshold > 1:
+        norm = qcache.normalize_syn(question or "")
+        asked = STORE.question_ask_count(norm)
+        if asked < threshold:
+            return done("skip", "below_threshold",
+                        "成功提问 %d 次 < 阈值 %d，暂不入缓存" % (asked, threshold))
+
     try:
         pid = CACHE.harvest(question, db, checked, plugin="nl2s", verified=False,
                             creator=(user or {}).get("id") or "",
@@ -1169,19 +1185,27 @@ def _kb_candidates(days=30, scope=None):
 
     这是"高频沉淀"真正落地的地方——不是让老板手动点按钮，
     而是系统自己算出"这个话题重复了 N 次，值得沉淀"。
+
+    2026-11-23 与缓存准入合并为同一份计数（usage_log.q_norm）：
+    候选在 2 次时露出（可手动一键沉淀提前入库），3 次时自动入缓存
+    （PLATFORM_CACHE_ASK_THRESHOLD）。此前按原文分组，换个问法
+    频次就断——同一话题问 4 次会显示成两条 n=2 的候选，阈值判定
+    全部失灵，这是冗余背后的真 bug。
     """
     out = []
     try:
-        top = STORE.top_questions(days, limit=40)
+        top = STORE.question_top_norm(days, limit=40)
         for q in top:
-            question = q.get("question") or ""
-            norm = qcache.normalize(question)
-            if not norm:
+            question = q.get("sample_question") or ""
+            norm = q.get("q_norm") or ""
+            if not norm or not question:
                 continue
             # 只在查询类问题上做沉淀建议；写操作不走缓存
             if _looks_like_write(question):
                 continue
-            # 已经能被现有模式（精确或模糊）命中的，不算候选
+            # 已经能被现有模式（精确或模糊）命中的，不算候选。
+            # 组键就是 syn 归一问句，lookup 的 syn 层会命中整组——
+            # 组里任何一种问法已有缓存，整组都不再算候选。
             # scope 要带：否则会把别的角色已沉淀的问题也当"未沉淀"
             pat, _how = CACHE.lookup(question, None, scope=scope)
             if pat:
@@ -1190,6 +1214,7 @@ def _kb_candidates(days=30, scope=None):
                 continue          # 只出现一次的不值得沉淀
             out.append({
                 "question": question,
+                "norm": norm,
                 "count": q.get("n"),
                 "ok": q.get("ok"),
                 "avg_ms": int(q.get("avg_ms") or 0),
@@ -2200,6 +2225,7 @@ class Handler(BaseHTTPRequestHandler):
         batch_id = "batch_" + uuid.uuid4().hex[:12]
         actor_id = (user or {}).get("id") or ""
         replaced = 0
+        main_promote_failed = False
         family_fix = {"attempted": 0, "fixed": 0, "failed": 0, "noop": 0,
                       "details": []}
 
@@ -2221,6 +2247,7 @@ class Handler(BaseHTTPRequestHandler):
                          "主 pattern：审批通过替换")
                 replaced = 1
             except Exception as e:  # noqa: BLE001
+                main_promote_failed = True
                 STORE.add_audit(None, "learning", "pattern_replace_fail",
                                 {"card": card_id, "pattern": ev.get("pattern_id")},
                                 False, str(e)[:160], 0, user=user,
@@ -2257,6 +2284,20 @@ class Handler(BaseHTTPRequestHandler):
                                 False, str(e)[:160], 0, user=user,
                                 error_code="FAMILY_FIX_FAILED")
 
+        # ---- 审批后 stale 清理（2026-11-23 拍板）----
+        # 规则卡已进向量库（慢路径 RAG 兜底），没转正的 stale 族员是死重：
+        # 硬删。chunk_err 时不删——那时规则卡没进库，stale 是唯一防线。
+        retired_ids = []
+        if not chunk_err:
+            retired_ids = learnmod.retire_unpromoted_patterns(
+                STORE, ev, replaced, family_fix,
+                main_promote_failed=main_promote_failed, chunk_err=chunk_err)
+            if retired_ids:
+                STORE.add_audit(None, "learning", "family_retire",
+                                {"card": card_id, "batch_id": batch_id,
+                                 "retired": len(retired_ids), "ids": retired_ids},
+                                True, "", 0, user=user)
+
         STORE.add_audit(None, "learning", "approve",
                         {"card": card_id, "kind": kind, "db": db,
                          "batch_id": batch_id, "family_fixed": family_fix.get("fixed", 0)},
@@ -2267,7 +2308,7 @@ class Handler(BaseHTTPRequestHandler):
                         error_code="" if not chunk_err else "KB_WRITE_FAILED")
         out = {"ok": not chunk_err, "decision": "approve", "chunk_stat": stat,
                "pattern_replaced": replaced, "batch_id": batch_id,
-               "family_fix": family_fix}
+               "family_fix": family_fix, "family_retired": len(retired_ids)}
         if chunk_err:
             out["error"] = ("审批未生效：写入向量库失败（%s）。知识卡已保留在待审批，"
                             "可稍后重试或先「重建知识库」。" % chunk_err)

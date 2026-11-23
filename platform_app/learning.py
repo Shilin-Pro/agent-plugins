@@ -386,6 +386,58 @@ def tables_from_pattern(v):
     return {x.strip() for x in s.split(",") if x.strip()}
 
 
+def retire_unpromoted_patterns(store, ev, replaced, family_fix,
+                               main_promote_failed=False, chunk_err=""):
+    """审批成功后清理没转正的 stale 族员（2026-11-23 拍板的策略）。
+
+    前提：规则卡已进向量库，慢路径 RAG 兜底——没转正的 stale 行
+    （noop / 改写失败 / 超出 limit 没尝试到的族员）是死重，直接硬删，
+    不等 90 天 prune。三类保留：
+      - chunk_err 非空：规则卡没进库，stale 是唯一防线（reject 同理，
+        走不到本函数）；
+      - 主 pattern 转正抛异常：状态不明，保守留待 prune 老化；
+      - 本来就不在 suppressed 里的行：从不归这张卡管。
+    返回删除的 pattern_id 列表（id AUTOINCREMENT 不复用，
+    change_log 历史引用不会错位；流水行自带快照，不依赖原行存在）。
+    """
+    if chunk_err:
+        return []
+    try:
+        promoted = set()
+        if replaced and ev.get("pattern_id"):
+            promoted.add(int(ev["pattern_id"]))
+        for it in (family_fix or {}).get("details", []):
+            if not it.get("ok"):
+                continue
+            try:
+                promoted.add(int(it["id"]))
+            except (TypeError, ValueError):
+                continue
+        main_id = None
+        try:
+            main_id = int(ev.get("pattern_id")) if ev.get("pattern_id") else None
+        except (TypeError, ValueError):
+            main_id = None
+        leftovers = set()
+        for x in (ev.get("suppressed") or []):
+            try:
+                pid = int(x)
+            except (TypeError, ValueError):
+                continue
+            if pid in promoted:
+                continue
+            if main_promote_failed and pid == main_id:
+                continue  # 转正失败状态不明，保守保留
+            leftovers.add(pid)
+        if not leftovers:
+            return []
+        ids = sorted(leftovers)
+        store.delete_patterns(ids)
+        return ids
+    except Exception:  # noqa: BLE001  清理失败不影响审批结果
+        return []
+
+
 def suppress_cache_family(cache, store, sql, db, reason="用户纠正"):
     """纠错时暂停相关缓存：同 SQL 指纹 + **同表族**（问法变体不会共用指纹）。
 

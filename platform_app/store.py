@@ -54,6 +54,11 @@ CREATE TABLE IF NOT EXISTS usage_log (
   plugin TEXT,
   intent TEXT,                     -- 归一化后的意图关键词
   question TEXT,                   -- 用户原话
+  q_norm TEXT DEFAULT '',          -- v7: 同义归一问句（频次统计的唯一计数键）。
+                                   -- 为什么必须有：top_questions 曾按原文 GROUP BY，
+                                   -- 换个问法频次就断了——缓存准入阈值和沉淀候选
+                                   -- 都因此失灵。归一化在 log_usage 写入时算好，
+                                   -- 计数方（准入/候选）只查不算，一份计数两个消费者。
   ok INTEGER,
   error_code TEXT,
   elapsed_ms INTEGER,
@@ -286,6 +291,9 @@ def _migrate(conn):
     for table, add in (("knowledge_card", [("updated_by", "TEXT")]),
                        ("audit", [("user_id", "TEXT"), ("dept", "TEXT"),
                                   ("role", "TEXT"), ("error_code", "TEXT")]),
+                       # v7：频次计数键。老库没有这列的话，准入阈值和沉淀候选
+                       # 的归一化计数全部查空 → 高频问题永远入不了缓存。
+                       ("usage_log", [("q_norm", "TEXT DEFAULT ''")]),
                        ("sessions", [("user_id", "TEXT")]),
                        ("users", [("password_hash", "TEXT")]),
                        # 老库补 token 列：不补的话 add_turn_trace 的 INSERT 会因
@@ -325,6 +333,13 @@ def _migrate(conn):
         # "no such column: reverted"，整段 executescript 中断 → 服务起不来。
         conn.execute("CREATE INDEX IF NOT EXISTS idx_pcl_open"
                      " ON pattern_change_log(reverted, action)")
+    except Exception:
+        pass
+    try:
+        # 依赖 v7 的 q_norm 列，同上：必须在 ALTER 之后。准入阈值每次成功
+        # 查询都要 COUNT 一次，没索引的话 usage_log 越大这步越慢。
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_usage_norm"
+                     " ON usage_log(q_norm)")
     except Exception:
         pass
     _migrate_unique_scope(conn)
@@ -434,6 +449,7 @@ class Store(object):
         self.prune_audit()
         self.prune_turn_traces()
         self.prune_confirm()
+        self.prune_stale_patterns()
 
     # ---------- 连接 ----------
     def _conn(self):
@@ -1318,13 +1334,20 @@ class Store(object):
     def log_usage(self, user, session_id, plugin, intent, question, ok,
                   error_code="", elapsed_ms=0, llm_hops=0, prompt_chars=0):
         user = user or {}
+        # 归一化在这里算好落库：频次统计（缓存准入阈值 / 沉淀候选）只查
+        # q_norm 不再各自归一——一份计数两个消费者，避免口径漂移。
+        try:
+            from platform_app.qcache import normalize_syn
+            q_norm = normalize_syn(question or "") if question else ""
+        except Exception:  # noqa: BLE001  归一化失败不挡记账
+            q_norm = ""
         with self._lock, self._conn() as c:
             c.execute(
                 "INSERT INTO usage_log (user_id,dept,role,session_id,plugin,intent,"
-                " question,ok,error_code,elapsed_ms,llm_hops,prompt_chars,created_at)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " question,q_norm,ok,error_code,elapsed_ms,llm_hops,prompt_chars,"
+                " created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (user.get("id"), user.get("dept"), user.get("role"), session_id,
-                 plugin or "-", intent or "", (question or "")[:500],
+                 plugin or "-", intent or "", (question or "")[:500], q_norm[:300],
                  1 if ok else 0, error_code or "", int(elapsed_ms or 0),
                  int(llm_hops or 0), int(prompt_chars or 0), time.time()))
 
@@ -1363,6 +1386,9 @@ class Store(object):
         """高频问题：同一问题被问了多少次、成功几次、平均多久。
 
         用途不是"看看热闹"，而是找可以沉淀成固化查询的候选项。
+        注意：这里按**原文**分组，只适合人看报表；机器消费（缓存准入
+        阈值 / 沉淀候选）请用 question_top_norm / question_ask_count——
+        按原文分组时换个问法频次就断了，阈值永远到不了。
         """
         since = time.time() - days * 86400
         with self._lock, self._conn() as c:
@@ -1371,6 +1397,43 @@ class Store(object):
                 "       MAX(created_at) last_at, MIN(plugin) plugin "
                 "FROM usage_log WHERE created_at>=? AND question<>'' "
                 "GROUP BY question ORDER BY n DESC, last_at DESC LIMIT ?",
+                (since, limit)).fetchall()
+        return [dict(r) for r in rows]
+
+    def question_ask_count(self, q_norm, days=30):
+        """某个归一化问句在窗口内被**成功**问了几次（缓存准入阈值用）。
+
+        只数 ok=1：失败的提问不是"复用"，不该把一条没验证过的 SQL
+        顶进缓存。调用方（log_usage 已记账，含当前这次）。
+        """
+        if not q_norm:
+            return 0
+        since = time.time() - days * 86400
+        with self._lock, self._conn() as c:
+            row = c.execute(
+                "SELECT COUNT(*) FROM usage_log"
+                " WHERE q_norm=? AND ok=1 AND created_at>=?",
+                (q_norm, since)).fetchone()
+            return int(row[0] or 0) if row else 0
+
+    def question_top_norm(self, days=30, limit=50):
+        """按归一化问句聚合的高频问题（沉淀候选用）。
+
+        与 question_ask_count 共用 usage_log.q_norm——准入阈值（3 次）
+        和候选露出（2 次）是同一条计数管线上的两个门槛，不是两套统计。
+        sample_question 取该组最近一次的原话，纯给人看。
+        """
+        since = time.time() - days * 86400
+        with self._lock, self._conn() as c:
+            rows = c.execute(
+                "SELECT q_norm, COUNT(*) n, SUM(ok) ok, AVG(elapsed_ms) avg_ms, "
+                "       MAX(created_at) last_at, "
+                "       (SELECT question FROM usage_log u2"
+                "         WHERE u2.q_norm=u.q_norm"
+                "         ORDER BY created_at DESC LIMIT 1) sample_question "
+                "FROM usage_log u"
+                " WHERE created_at>=? AND q_norm<>'' "
+                " GROUP BY q_norm ORDER BY n DESC, last_at DESC LIMIT ?",
                 (since, limit)).fetchall()
         return [dict(r) for r in rows]
 
@@ -1622,6 +1685,79 @@ class Store(object):
     def delete_pattern(self, pid):
         with self._lock, self._conn() as c:
             cur = c.execute("DELETE FROM query_pattern WHERE id=?", (pid,))
+            return cur.rowcount or 0
+
+    def delete_patterns(self, pids):
+        """批量硬删除 pattern 行（审批后清理没转正的 stale 族员用）。
+
+        id 是 AUTOINCREMENT，删除后不复用：pattern_change_log 里的
+        pattern_id 引用不会错位到新行；流水行自带 before/after 快照，
+        自足可读，不依赖原行存在。
+        """
+        ids = []
+        for x in (pids or []):
+            try:
+                ids.append(int(x))
+            except (TypeError, ValueError):
+                continue
+        if not ids:
+            return 0
+        ph = ",".join("?" * len(ids))
+        with self._lock, self._conn() as c:
+            cur = c.execute(
+                "DELETE FROM query_pattern WHERE id IN (%s)" % ph, ids)
+            return cur.rowcount or 0
+
+    def prune_stale_patterns(self, keep_days=90):
+        """清理「注定不会再转正」的 stale 残留（2026-11-23 拍板的策略）。
+
+        没转正的 stale 行（审批没修成的族员、被驳回的卡的族员）只剩
+        死重：慢路径已有向量库规则卡兜底，它们不会服务任何缓存命中，
+        却会一直占着表和族扫描。到龄即删。
+
+        保护两类：
+          - 待审批卡（pending/needs_human）evidence.suppressed 引用的行：
+            审批时整族修复还要按 id 取它们，删了主链路就断；
+          - 非 stale 行一律不动。
+        created_at 是"首次采集"时间，可能远早于变 stale 的时间——没关系：
+        只要卡还在待审批，行就被 protect 挡住；卡一旦确认/驳回，
+        没转正的行就是死重，到龄即清。
+        """
+        try:
+            keep = int(os.environ.get("PLATFORM_STALE_KEEP_DAYS") or keep_days)
+        except (TypeError, ValueError):
+            keep = keep_days
+        if keep <= 0:
+            return 0
+        cutoff = time.time() - keep * 86400
+        protect = set()
+        try:
+            for card in self.learning_pending(limit=500):
+                ev = card.get("evidence")
+                if not ev:
+                    continue
+                try:
+                    data = json.loads(ev) if isinstance(ev, str) else ev
+                except ValueError:
+                    continue
+                for x in (data or {}).get("suppressed") or []:
+                    try:
+                        protect.add(int(x))
+                    except (TypeError, ValueError):
+                        continue
+        except Exception:  # noqa: BLE001  保护名单取不到时宁可不删
+            protect = set()
+            return 0
+        with self._lock, self._conn() as c:
+            if protect:
+                ph = ",".join("?" * len(protect))
+                cur = c.execute(
+                    "DELETE FROM query_pattern WHERE stale=1 AND created_at<?"
+                    " AND id NOT IN (%s)" % ph, [cutoff] + sorted(protect))
+            else:
+                cur = c.execute(
+                    "DELETE FROM query_pattern WHERE stale=1 AND created_at<?",
+                    (cutoff,))
             return cur.rowcount or 0
 
     def get_pattern(self, pid):

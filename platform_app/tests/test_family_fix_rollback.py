@@ -6,10 +6,12 @@
   2. 快照/log/restore 能把一条 pattern 原样退回，且变更流水可查
   3. 回退的边界：limit 限流、失败条不转正
 """
+import json
 import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
@@ -255,6 +257,74 @@ class ApplyRevertV2Test(unittest.TestCase):
         self.assertEqual(len(set(ids)), 505)
         got = self.store.get_patterns_by_ids([ids[0], ids[-1]])
         self.assertEqual(sorted(x["id"] for x in got), sorted([ids[0], ids[-1]]))
+
+
+class RetireCleanupTest(unittest.TestCase):
+    """审批后 stale 清理（learning.retire_unpromoted_patterns）+ 启动 prune。
+
+    2026-11-23 拍板：审批成功（规则卡已进向量库）后，没转正的 stale
+    族员是死重——硬删，不等 prune 老化。三类保留见函数 docstring。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="retire_")
+        self.store = storemod.Store(os.path.join(self.tmp, "p.db"))
+        self.cache = qcache.QueryCache(self.store)
+        self.pids = [self.cache.harvest(q, "excel_import",
+                                        "SELECT %d AS v LIMIT 100" % i,
+                                        verified=False, creator="u", scope="boss")
+                     for i, q in enumerate(["问题一", "问题二", "问题三", "问题四"])]
+        for pid in self.pids:
+            self.store.mark_pattern_stale(pid)
+
+    def tearDown(self):
+        self.store.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_retire_deletes_unpromoted_leftovers(self):
+        """主 pattern 转正 + 1 条族员修成 → 其余 stale 族员（含没尝试到的）删掉。"""
+        ev = {"pattern_id": self.pids[0], "suppressed": list(self.pids)}
+        fam = {"details": [{"id": self.pids[1], "ok": True},
+                           {"id": self.pids[2], "ok": False}]}
+        retired = learnmod.retire_unpromoted_patterns(
+            self.store, ev, replaced=1, family_fix=fam)
+        self.assertEqual(retired, sorted([self.pids[2], self.pids[3]]))
+        alive = {p["id"] for p in self.store.get_patterns_by_ids(self.pids)}
+        self.assertEqual(alive, {self.pids[0], self.pids[1]})
+
+    def test_retire_skips_on_chunk_err_and_keeps_failed_main(self):
+        """chunk_err（规则卡没进库）不删；主 pattern 转正失败也保守保留。"""
+        ev = {"pattern_id": self.pids[0], "suppressed": list(self.pids)}
+        self.assertEqual(learnmod.retire_unpromoted_patterns(
+            self.store, ev, 0, {"details": []}, chunk_err="embedding down"), [])
+        self.assertEqual(len(self.store.get_patterns_by_ids(self.pids)), 4)
+        retired = learnmod.retire_unpromoted_patterns(
+            self.store, ev, replaced=0, family_fix={"details": []},
+            main_promote_failed=True)
+        self.assertEqual(retired, sorted(self.pids[1:]))
+        alive = {p["id"] for p in self.store.get_patterns_by_ids(self.pids)}
+        self.assertEqual(alive, {self.pids[0]})
+
+    def test_prune_keeps_pending_refs_and_non_stale(self):
+        """prune：待审批卡引用的 stale 保留；到龄无引用的 stale 删；
+        非 stale 与未到龄的不动。"""
+        old, fresh, alive_pat = self.pids[0], self.pids[1], self.pids[2]
+        with self.store._lock, self.store._conn() as c:
+            c.execute("UPDATE query_pattern SET stale=0 WHERE id=?", (alive_pat,))
+            c.execute("UPDATE query_pattern SET created_at=? WHERE id=?",
+                      (time.time() - 91 * 86400, old))
+            # fresh 保持 stale、created_at=now（未到龄）
+        ev = json.dumps({"suppressed": [old]})
+        cid = self.store.learning_start(None, "excel_import", "问题一",
+                                        "SELECT 0 AS v LIMIT 100", "metric",
+                                        ev, "u_boss")
+        self.store.learning_update(cid, status="pending", text="x")
+        self.store.prune_stale_patterns(keep_days=90)
+        remaining = {p["id"]
+                     for p in self.store.get_patterns_by_ids(self.pids)}
+        self.assertIn(old, remaining, "被待审批卡引用的 stale 必须保留")
+        self.assertIn(fresh, remaining, "未到龄的 stale 不删")
+        self.assertIn(alive_pat, remaining, "非 stale 行不删")
 
 
 if __name__ == "__main__":
