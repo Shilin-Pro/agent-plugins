@@ -415,6 +415,38 @@ def _confirm_row(r):
     return d
 
 
+SESSION_TITLE_MAX = 40
+# 这些是"还没问过问题"的占位标题，首条用户消息到达后可以被替换。
+# 用户自己起的同名标题会被覆盖，这是可接受的：含义本来就等同于没起名。
+SESSION_TITLE_PLACEHOLDERS = ("新会话", "新对话", "新任务", "未命名对话")
+
+_TITLE_GUARD_SQL = (
+    "UPDATE sessions SET title=? WHERE id=? AND "
+    "(title IS NULL OR TRIM(title)='' OR title IN (%s))"
+    % ",".join("?" * len(SESSION_TITLE_PLACEHOLDERS))
+)
+
+
+def _is_placeholder_title(title):
+    return (not title) or str(title).strip() in SESSION_TITLE_PLACEHOLDERS
+
+
+def session_title_from_text(text, limit=SESSION_TITLE_MAX):
+    """把首条用户消息压成会话标题：一行、限长，超长加省略号。"""
+    if not isinstance(text, str):
+        return ""
+    one_line = " ".join(text.split())
+    if not one_line:
+        return ""
+    if len(one_line) > limit:
+        one_line = one_line[:limit].rstrip() + "…"
+    return one_line
+
+
+def _title_guard_args(title, sid):
+    return (title, sid) + SESSION_TITLE_PLACEHOLDERS
+
+
 class PatternConflict(Exception):
     """乐观锁冲突：要写的 pattern 已被别人改过（版本号不一致）。
 
@@ -674,6 +706,69 @@ class Store(object):
         except _RevertSkip as e:
             return {"ok": False, "reason": e.reason, "pattern_id": pid}
 
+    def withdraw_card_patterns(self, card_id, actor="", detail=""):
+        """撤回一张知识卡带来的全部 pattern：置失效 + 消费原变更流水。
+
+        为什么不是"再调一次 revert"（2026-11-23 定）：
+          回退只恢复 SQL 四字段，撤不掉向量库里的规则块，退完慢路径 RAG
+          仍按旧卡生成——两个真源打架。撤回必须由"删块"驱动，本方法负责
+          SQL 侧的对偶动作。
+
+        与 `revert_pattern_change` 的互斥：
+          这里把这张卡的 approve/family_fix 流水全部打上 reverted=1
+          （消费掉），之后批量回退不会再尝试这些行，也不会出现
+          "撤回了卡、回退又把旧 SQL 恢复成 verified=1"的复活。
+
+        幂等：同一张卡第二次调用时流水已是 reverted=1，返回空列表；
+        pattern 已被 prune/retire 删掉的，只消费流水、不报错。
+
+        返回真正被置失效的 pattern_id 列表（不含已不存在的行）。
+        """
+        now = time.time()
+        out = []
+        with self._lock, self._conn() as c:
+            rows = c.execute(
+                "SELECT * FROM pattern_change_log WHERE card_id=? AND ok=1"
+                " AND action IN ('approve','family_fix') AND reverted=0"
+                " ORDER BY id", (int(card_id),)).fetchall()
+            seen = set()
+            for r in rows:
+                pid = r["pattern_id"]
+                # 先消费流水：即使下面 pattern 已不存在，也不该再被回退
+                c.execute("UPDATE pattern_change_log SET reverted=1, reverted_at=?"
+                          " WHERE id=?", (now, r["id"]))
+                if pid in seen:
+                    continue
+                seen.add(pid)
+                pat = c.execute("SELECT * FROM query_pattern WHERE id=?",
+                                (pid,)).fetchone()
+                if not pat:
+                    continue
+                before = dict(pat)
+                c.execute(
+                    "UPDATE query_pattern SET stale=1, verified=0,"
+                    " version=version+1, updated_at=? WHERE id=?", (now, pid))
+                after = dict(c.execute("SELECT * FROM query_pattern WHERE id=?",
+                                       (pid,)).fetchone())
+                c.execute(
+                    "INSERT INTO pattern_change_log (batch_id,card_id,pattern_id,"
+                    "action,actor,before_sql,before_fp,before_verified,before_stale,"
+                    "after_sql,after_fp,after_verified,after_stale,before_version,"
+                    "after_version,ok,detail,created_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    ("", int(card_id), pid, "withdraw", actor or "",
+                     before.get("sql_text") or "", before.get("sql_fp") or "",
+                     1 if before.get("verified") else 0,
+                     1 if before.get("stale") else 0,
+                     after.get("sql_text") or "", after.get("sql_fp") or "",
+                     1 if after.get("verified") else 0,
+                     1 if after.get("stale") else 0,
+                     int(before.get("version") or 1),
+                     int(after.get("version") or 0), 1,
+                     (detail or "撤回知识卡 #%s" % int(card_id))[:500], now))
+                out.append(pid)
+        return out
+
     def get_patterns_by_ids(self, ids, include_stale=True):
         """按 id 集合精确取 pattern。
 
@@ -749,6 +844,20 @@ class Store(object):
                 " ORDER BY updated_at DESC LIMIT ?", (limit,)).fetchall()
             return [dict(r) for r in rows]
 
+    def learning_confirmed(self, limit=20):
+        """已审批（confirmed）的知识卡，最新在前——「撤回知识卡」的数据源。
+
+        与 pending 分开成两个接口而不是一个 status 参数：
+        待审批和已入库是两种决策（批/驳 vs 撤回），前端版式和操作都不同；
+        合在一起会让撤回按钮混进审批列表（2026-11-23 审查 C5 的教训：
+        入口和权限必须一一对应）。
+        """
+        with self._lock, self._conn() as c:
+            rows = c.execute(
+                "SELECT * FROM knowledge_card WHERE status='confirmed'"
+                " ORDER BY updated_at DESC LIMIT ?", (int(limit),)).fetchall()
+            return [dict(r) for r in rows]
+
     def learning_stats(self, days=30):
         since = time.time() - days * 86400
         with self._lock, self._conn() as c:
@@ -816,9 +925,16 @@ class Store(object):
         return sid
 
     def list_sessions(self, limit=50, user_id=None):
-        """user_id 非空时只列该用户的会话（数据隔离）。"""
+        """user_id 非空时只列该用户的会话（数据隔离）。
+
+        历史数据里标题可能是占位符（当时没有自动命名），展示时回退到首条
+        用户消息，这样升级前后看到的标题口径一致，不用写迁移脚本刷库。
+        """
         sql = ("SELECT s.id, s.title, s.created_at, s.updated_at, "
-               "(SELECT COUNT(*) FROM messages m WHERE m.session_id=s.id) AS n "
+               "(SELECT COUNT(*) FROM messages m WHERE m.session_id=s.id) AS n, "
+               "(SELECT substr(m.content,1,200) FROM messages m "
+               " WHERE m.session_id=s.id AND m.role='user' ORDER BY m.id LIMIT 1) "
+               "AS first_q "
                "FROM sessions s")
         args = []
         if user_id:
@@ -828,7 +944,14 @@ class Store(object):
         args.append(limit)
         with self._lock, self._conn() as c:
             rows = c.execute(sql, args).fetchall()
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            d = dict(r)
+            first_q = d.pop("first_q", None)
+            if _is_placeholder_title(d.get("title")) and first_q:
+                d["title"] = session_title_from_text(first_q)
+            out.append(d)
+        return out
 
     def rename_session(self, sid, title):
         with self._lock, self._conn() as c:
@@ -862,6 +985,13 @@ class Store(object):
                 "INSERT INTO messages (session_id,role,content,meta,created_at) VALUES (?,?,?,?,?)",
                 (sid, role, content or "",
                  json.dumps(meta or {}, ensure_ascii=False), now))
+            # 首条用户消息落库时顺手给会话起名：所有聊天入口（旧 Handler、
+            # FastAPI demo/真实后端）都走这里，不需要每个入口各写一遍。
+            # 条件 UPDATE 保证用户/代码显式指定的标题不会被覆盖。
+            if role == "user":
+                title = session_title_from_text(content)
+                if title:
+                    c.execute(_TITLE_GUARD_SQL, _title_guard_args(title, sid))
             c.execute("UPDATE sessions SET updated_at=? WHERE id=?", (now, sid))
             return cur.lastrowid
 

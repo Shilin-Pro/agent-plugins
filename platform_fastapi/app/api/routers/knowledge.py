@@ -16,7 +16,8 @@ from app.core.errors import AppError, Forbidden, NotFound
 from app.core.jsonx import json_response
 from app.core.security import CurrentUser, require_page
 from app.schemas.knowledge import (KnowledgeRebuildIn, LearningApproveIn,
-                                   LearningRollbackIn, PatternListOut, PromoteIn)
+                                   LearningRollbackIn, LearningWithdrawIn,
+                                   PatternListOut, PromoteIn)
 from app.services import legacy_bridge
 from platform_app import rbac as rbacmod
 
@@ -95,6 +96,13 @@ def learning_pending(user: CurrentUser):
     return {"ok": True, "items": deps.store().learning_pending()}
 
 
+@router.get("/learning/confirmed", summary="已审批知识卡（撤回入口的数据源）")
+def learning_confirmed(user: CurrentUser):
+    if user.get("role") not in ("boss", "ops"):
+        raise Forbidden("仅 boss/ops 可查看已审批知识卡")
+    return {"ok": True, "items": deps.store().learning_confirmed()}
+
+
 @router.post("/learning/approve", summary="审批知识卡（写向量库）")
 def learning_approve(body: LearningApproveIn, user: CurrentUser):
     if user.get("role") not in ("boss", "ops"):
@@ -104,7 +112,7 @@ def learning_approve(body: LearningApproveIn, user: CurrentUser):
     return json_response(payload, status)
 
 
-@router.post("/learning/rollback", summary="回退知识沉淀（按批次或单条）")
+@router.post("/learning/rollback", summary="回退知识沉淀（运维/脚本，无前端入口）")
 def learning_rollback(body: LearningRollbackIn, user: CurrentUser):
     if user.get("role") not in ("boss", "ops"):
         raise Forbidden("仅 boss/ops 可回退知识沉淀")
@@ -112,6 +120,20 @@ def learning_rollback(body: LearningRollbackIn, user: CurrentUser):
         raise AppError("必须传 batch_id 或 log_id")
     payload, status, _headers = legacy_bridge.call(
         "_learning_rollback", body.model_dump(exclude_none=True), user)
+    return json_response(payload, status)
+
+
+@router.post("/learning/withdraw", summary="撤回已审批的知识卡（删块 + 失效沉淀）")
+def learning_withdraw(body: LearningWithdrawIn, user: CurrentUser):
+    """撤销一次审批的正确入口：删掉知识块的规则同时让相关沉淀失效。
+
+    与 rollback 的区别：rollback 只恢复 SQL 四字段，撤不掉向量库里的规则块，
+    慢路径仍会按旧卡生成；withdraw 才是"撤回知识"。
+    """
+    if user.get("role") not in ("boss", "ops"):
+        raise Forbidden("仅 boss/ops 可撤回知识卡")
+    payload, status, _headers = legacy_bridge.call(
+        "_learning_withdraw", body.model_dump(), user)
     return json_response(payload, status)
 
 

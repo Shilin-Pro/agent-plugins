@@ -22,7 +22,6 @@ from . import redlines
 from . import sql_review
 from . import db as dbmod
 from . import metrics as metricmod
-from . import schema_rag
 from .compat import guarded, MANIFEST, ERRORS
 
 # 表结构知识 RAG 开关（默认开；NL2S_SCHEMARAG=0 可关，便于 A/B 对比）
@@ -309,19 +308,21 @@ def _run(params, ctx):
                         "ms": faq_info.get("ms"),
                         "terms": [h.get("term") for h in (faq_info.get("hits") or [])]}
 
-    # ---- 阶段 b0b：表结构知识 RAG（六段式红线/口径，v1.3.0）
-    # 知识源 = schema_rag 从真实 catalog+semantics 生成的六段式文档，已切块入向量库。
+    # ---- 阶段 b0b：schema 知识预取（红线/口径，v1.4.0）
+    # 知识源 = e2s 写入 schema_chunk 的表结构/口径/红线块。
+    # 通过 pluginlib.schema_store 的公开接口读取，不再 import kb 插件的
+    # 私有 KBStore（插件之间只共享 pluginlib，不互相读内部模块）。
     # 命中转 glossary_hits 走与 FAQ 相同的注入通道；预算受限，绝不挤压表结构。
     # 任何异常都降级——知识层不能阻塞主链路。
     ts = time.time()
     srag_info = {"layer": "off", "hits": [], "ms": 0}
     if schemarag_enabled():
         try:
-            from plugins.kb.kbcore.kbstore import KBStore
-            store = KBStore()
+            from pluginlib.schema_store import SchemaStore
+            store = SchemaStore()
             try:
-                srag_hits = schema_rag.retrieve(
-                    question, store, top_k=2,
+                srag_hits = store.glossary_hits(
+                    db, question, k=2,
                     budget_chars=srag_budget(),
                     exclude_terms=[str(h.get("term") or "")
                                    for h in glossary_hits])

@@ -72,6 +72,27 @@ class SchemaStoreTest(unittest.TestCase):
         hits = self.st.search_text("d", "订单数口径", k=3)
         self.assertTrue(any(h["kind"] == "metric" for h in hits), hits)
 
+    def test_glossary_hits_contract(self):
+        """nl2s 预取依赖的公开接口：必须返回 term/tables/formula 且不超预算。"""
+        self.st.replace_db("d", [
+            self._chunk("table", "04_fact_order", "04_fact_order",
+                        "订单表：order_status 订单状态，paid_amount 实付金额"),
+            self._chunk("redline", "", "redlines",
+                        "退款不计入销售额；统计状态必须用完整状态组"),
+        ], do_embed=False)
+        hits = self.st.glossary_hits("d", "退款是否计入销售额", k=2,
+                                     budget_chars=500)
+        self.assertTrue(hits, "关键词通道应有召回")
+        for h in hits:
+            self.assertIn("term", h)
+            self.assertIn("tables", h)
+            self.assertIn("formula", h)
+            self.assertEqual(h["source"], "schema_chunk")
+        self.assertTrue(any("退款" in h["formula"] for h in hits), hits)
+        # 预算必须真的生效：给 1 个字符时不能硬塞整段
+        self.assertEqual(self.st.glossary_hits("d", "退款是否计入销售额",
+                                              k=2, budget_chars=1), [])
+
     def test_removed_table_chunks_are_deleted(self):
         self.st.replace_db("d", [
             self._chunk("table", "t1", "t1", "表 t1"),

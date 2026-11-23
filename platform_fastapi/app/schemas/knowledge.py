@@ -53,10 +53,20 @@ class LearningApproveIn(StrictModel):
 
 
 class LearningRollbackIn(StrictModel):
-    """回退知识沉淀：batch_id 整批退，或 log_id 单条退（至少一个）。"""
+    """回退知识沉淀：batch_id 整批退，或 log_id 单条退（至少一个）。
+
+    仅运维/脚本使用；撤销一次审批请用 LearningWithdrawIn。
+    """
 
     batch_id: str | None = Field(default=None, max_length=64)
     log_id: int | None = Field(default=None, ge=1)
+
+
+class LearningWithdrawIn(StrictModel):
+    """撤回已审批的知识卡（删向量块 + 失效相关沉淀）。"""
+
+    card_id: int = Field(ge=1)
+    reason: str = Field(default="", max_length=200)
 
 
 class KnowledgeRebuildIn(StrictModel):

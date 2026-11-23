@@ -2402,11 +2402,16 @@ class Handler(BaseHTTPRequestHandler):
     def _learning_rollback(self, body, user):
         """回退知识沉淀：按 batch_id 整批退，或按 log_id 单条退。
 
+        **仅运维/脚本使用（无前端入口）**。撤销一次审批的正确动作是
+        `/api/learning/withdraw`（删知识卡 + 失效沉淀），不是写回旧 SQL——
+        回退只动 query_pattern，退不掉向量库里的规则块，退完慢路径仍按
+        旧卡生成，两个真源会打架。
+
         幂等与冲突都由 store 层的印记/版本判断（revert_pattern_change）：
           - 回退过的记录 reverted=1，再退走 skipped，不会重复写；
           - 期间被别人改过的记录版本不一致，走 conflicts，不盲覆盖。
-        为什么不再在这里做"查一遍 list_pattern_changes + 字符串前缀"：
-        那是审查里的 P0-1，log#1 会被 log#12 的前缀命中，静默跳过还返回成功。
+        不要再回到"查 list_pattern_changes + detail 字符串前缀"：
+        那是审查里的 P0-1，log#1 会被 log#12 命中，静默跳过还返回成功。
         """
         batch_id = (body.get("batch_id") or "").strip()
         log_id = body.get("log_id")
@@ -2460,16 +2465,42 @@ class Handler(BaseHTTPRequestHandler):
                          "conflicts": [c["log"] for c in conflicts],
                          "missing": missing},
                         not conflicts and not missing, "", 0, user=user)
-        out = {"ok": True, "restored": done, "count": len(done),
-               "skipped": skipped, "conflicts": conflicts}
+        out = {"ok": not missing, "restored": done, "count": len(done),
+               "skipped": skipped, "conflicts": conflicts,
+               "deprecated": True,
+               "deprecated_hint": ("回退仅保留给运维/脚本；撤销一次审批请用 "
+                                   "POST /api/learning/withdraw（删知识卡）")}
         if missing:
             out["missing"] = missing
-        # 单条回退时 log 不存在 / 不是可回退类型：这不是"成功但没做事"，要报 409
+            out["error"] = ("%d 条变更对应的沉淀已被清理（硬删/老化），"
+                            "无法回退；撤销整张知识卡请用「撤回知识卡」"
+                            % len(missing))
+        # 单条回退时 log 不存在 / 不是可回退类型：这不是"成功但没做事"，要报 409。
+        # 部分成功同样报 409：以前 missing 也返回 200+ok=true，前端会显示
+        # "回退成功"，而实际有几条永远退不回来（硬删后只剩流水快照）。
         if not done and not conflicts and missing:
             out["ok"] = False
             out["error"] = "没有可回退的变更（不存在或不可回退）"
             return self._send_json(out, 409)
-        return self._send_json(out)
+        return self._send_json(out, 409 if missing else 200)
+
+    def _learning_withdraw(self, body, user):
+        """POST /api/learning/withdraw {card_id, reason?}
+
+        撤回一张已审批的知识卡。语义见 learning.withdraw_card：
+        删向量块 → 沉淀置失效 → 消费变更流水 → 卡置 withdrawn。
+        """
+        try:
+            card_id = int(body.get("card_id") or 0)
+        except (TypeError, ValueError):
+            return self._send_json({"ok": False, "error": "card_id 非法"}, 400)
+        card = STORE.learning_get(card_id)
+        if not card:
+            return self._send_json({"ok": False, "error": "知识卡不存在"}, 404)
+        out = learnmod.withdraw_card(
+            STORE, card, actor=(user or {}).get("id") or "",
+            reason=(body.get("reason") or "").strip())
+        return self._send_json(out, 200 if out.get("ok") else 409)
 
     # ---------------- 知识库重建（不动数据） ----------------
     def _knowledge_stats(self):
@@ -2789,6 +2820,13 @@ class Handler(BaseHTTPRequestHandler):
                         {"ok": False, "error": "仅 boss/ops 可审批知识卡"}, 403)
                 return self._send_json({"ok": True,
                                         "items": STORE.learning_pending()})
+            if path == "/api/learning/confirmed":
+                # 撤回知识卡的数据源（UI 重设计时接：列表 + 撤回按钮）
+                if user.get("role") not in ("boss", "ops"):
+                    return self._send_json(
+                        {"ok": False, "error": "仅 boss/ops 可查看已审批知识卡"}, 403)
+                return self._send_json({"ok": True,
+                                        "items": STORE.learning_confirmed()})
             if path == "/api/learning/changes":
                 if user.get("role") not in ("boss", "ops"):
                     return self._send_json(
@@ -2941,6 +2979,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_json(
                         {"ok": False, "error": "仅 boss/ops 可回退知识沉淀"}, 403)
                 return self._learning_rollback(body, user)
+            if path == "/api/learning/withdraw":
+                if user.get("role") not in ("boss", "ops"):
+                    return self._send_json(
+                        {"ok": False, "error": "仅 boss/ops 可撤回知识卡"}, 403)
+                return self._learning_withdraw(body, user)
             if path == "/api/import/commit":
                 return self._import_commit(body, user)
 
@@ -3019,7 +3062,8 @@ class Handler(BaseHTTPRequestHandler):
                     if not self._can_access_session(sid, user):
                         return self._send_json({"ok": False, "error": "无权访问该会话"}, 403)
                 else:
-                    sid = STORE.create_session(text[:20], user_id=user["id"])
+                    sid = STORE.create_session(
+                        storemod.session_title_from_text(text), user_id=user["id"])
                 t_req = time.time()
                 trace_id = "tr_" + uuid.uuid4().hex[:12]
                 history_hash = transcript.history_hash(

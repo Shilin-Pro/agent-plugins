@@ -48,6 +48,37 @@ def _tokens(s):
     """英文/数字 token（字段名、表名、枚举值）。"""
     return {t.lower() for t in re.findall(r"[A-Za-z0-9_]{2,}", str(s or ""))}
 
+
+def _condense_knowledge(text, limit=200):
+    """把知识块压成能进 prompt 的短口径。
+
+    只保留带业务约束的整行（必须/禁止/口径/状态/不计入…），
+    不把整段六段式文档塞进 prompt——那是 8843 字符事故的来源。
+    没有任何可执行行时退回首行，仍为空则截断原文。
+    """
+    strong = re.compile(
+        r"必须|禁止|不能|不要|只允许|只能用|只需要|不计入|不纳入|排除|"
+        r"口径|状态|红线|注意|单位")
+    picked, weak = [], []
+    for ln in (text or "").splitlines():
+        s = ln.strip().lstrip("-* ").strip()
+        if len(s) < 8 or s.startswith(("#", "|", "【")):
+            continue
+        if s.endswith(("：", ":")):
+            continue          # 空标题，没有可执行信息
+        (picked if strong.search(s) else weak).append(s)
+    lines = picked or weak[:2]
+    if not lines:
+        return (text or "").strip()[:limit]
+    out, used = [], 0
+    for s in lines:
+        add = len(s) + (1 if out else 0)
+        if used + add > limit:
+            break
+        out.append(s)
+        used += add
+    return "；".join(out)[:limit]
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_chunk (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -197,7 +228,17 @@ class SchemaStore(object):
                 pass
 
     # ------------------------------------------------------------ 写
-    def delete(self, db_name, kinds=None, tables=None):
+    def delete(self, db_name, kinds=None, tables=None, headings=None):
+        """按维度删除知识块。三个过滤条件是 AND 关系。
+
+        headings（2026-11-23 新增）：按块标题精确删，用于"撤回单张知识卡"
+        ——学习卡写入时 heading 固定为 `card:<id>`，而 kind 是 rule/metric、
+        table_name 为空，只靠 kinds/tables 做不到"只删这一张"。
+
+        边界：headings 显式传空列表时**删 0 行**，不退化成删全库。
+        这里和 tables 的语义不同（tables=[] 表示"只要全局块"），
+        因为"没指定要删哪张卡"和"要删掉所有卡"不该是同一个意思。
+        """
         sql = "DELETE FROM schema_chunk WHERE db_name=?"
         args = [db_name]
         if kinds:
@@ -209,6 +250,12 @@ class SchemaStore(object):
                 args += list(tables)
             else:
                 sql += " AND table_name=''"
+        if headings is not None:
+            hs = [str(h).strip() for h in headings if str(h).strip()]
+            if not hs:
+                return 0
+            sql += " AND heading IN (%s)" % ",".join("?" * len(hs))
+            args += hs
         with self._lock:
             cur = self._conn.execute(sql, args)
             self._conn.commit()
@@ -359,7 +406,8 @@ class SchemaStore(object):
             out.append(d)
         return out
 
-    def search_text(self, db_name, query, k=5, kinds=None, min_score=0.01):
+    def search_text(self, db_name, query, k=5, kinds=None, min_score=0.01,
+                    embed=True):
         """按「查询文本」混合召回 schema 知识块（向量 + 关键词）。
 
         为什么加：e2s 已把表结构/口径/红线切成 schema_chunk，但此前只有
@@ -367,13 +415,15 @@ class SchemaStore(object):
         "按问题关键词重新捞相关块"。本方法对调用方隐藏 embedding 细节：
           - 有 embedding 服务：0.65*向量 + 0.35*关键词，语义词命中更好；
           - 没有/失败：纯关键词（中文 2-gram + 英文 token），零外部依赖。
+        embed=False：请求前预取走纯关键词，避免 Ollama 不可达时每条查询
+        都先等 3 秒探测（sql_review 的二次检索仍默认开启向量）。
         返回 [{score, kind, table_name, heading, text, payload, via}]。
         """
         query = str(query or "").strip()
         if not query:
             return []
         vec = []
-        if embed_available():
+        if embed and embed_available():
             try:
                 vs = embed_texts([query])
                 vec = (vs or [[]])[0] or []
@@ -425,3 +475,60 @@ class SchemaStore(object):
         with self._lock:
             rows = self._conn.execute(sql, args).fetchall()
         return [dict(r) for r in rows]
+
+    def glossary_hits(self, db_name, question, k=2, budget_chars=900,
+                      exclude_terms=None):
+        """把 schema 知识块转成 prompt 的 glossary_hits 格式。
+
+        供 nl2s 的「阶段 b0b」预取使用。此前这里直接 import
+        `plugins.kb.kbcore.kbstore.KBStore` 去读 kb 插件的私有表，违反
+        「插件只依赖契约/公共层」的边界；现在统一走 pluginlib 的
+        SchemaStore（e2s 写入的 schema_chunk），nl2s 不再依赖 kb 内部模块。
+
+        返回 [{term, tables, formula, source}]，已按预算裁剪。
+        """
+        try:
+            k = max(1, int(k))
+        except (TypeError, ValueError):
+            k = 2
+        try:
+            budget = max(0, int(budget_chars))
+        except (TypeError, ValueError):
+            budget = 0
+        if budget <= 0:
+            return []
+        rows = self.search_text(
+            db_name, question, k=max(k * 2, k),
+            kinds=("table", "column", "metric", "redline", "rule"),
+            embed=False)
+        skip = {str(x) for x in (exclude_terms or []) if str(x).strip()}
+        out, seen, used = [], set(), 0
+        for r in rows:
+            if len(out) >= k:
+                break
+            text = str(r.get("text") or "")
+            heading = str(r.get("heading") or "").strip()
+            tname = str(r.get("table_name") or "").strip()
+            # 不要把内部 id 直接写进 prompt：card:15 / metric:xxx 对人没意义。
+            if heading.startswith("card:"):
+                term = "经验规则"
+            elif ":" in heading and heading.split(":", 1)[1].strip():
+                term = heading.split(":", 1)[1].strip()
+            else:
+                term = heading or tname or "表结构知识"
+            if term in skip or term in seen:
+                continue
+            tables = [tname] if tname else sorted(set(
+                re.findall(r"\b\d{2}_[a-z_]+\b", text)))[:4]
+            formula = _condense_knowledge(text, limit=220)
+            if not formula:
+                continue
+            # 与 prompt_builder 的 "- term：用 tables，参考口径 formula" 对齐
+            cost = len(term) + len("、".join(tables[:4])) + len(formula) + 12
+            if used + cost > budget:
+                continue
+            seen.add(term)
+            used += cost
+            out.append({"term": term, "tables": tables[:4], "formula": formula,
+                        "source": "schema_chunk"})
+        return out

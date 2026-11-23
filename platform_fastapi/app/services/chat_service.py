@@ -61,6 +61,7 @@ def _picked_db(body: Any) -> str | None:
 def prepare_turn(body: Any, user: dict) -> tuple[str, str, str]:
     """前置校验 + 取/建会话。返回 (sid, trace_id, history_hash)。"""
     from platform_app import transcript
+    from platform_app.store import session_title_from_text
 
     text = _text(body)
     if not text:
@@ -75,7 +76,8 @@ def prepare_turn(body: Any, user: dict) -> tuple[str, str, str]:
             raise NotFound("会话不存在，请先新建会话", session_not_found=True)
         assert_session_access(sid, user)
     else:
-        sid = _store().create_session(text[:20], user_id=user["id"])
+        sid = _store().create_session(session_title_from_text(text),
+                                      user_id=user["id"])
 
     trace_id = "tr_" + uuid.uuid4().hex[:12]
     hist = transcript.history_hash(_store().list_messages(sid, limit=20))

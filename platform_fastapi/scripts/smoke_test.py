@@ -92,11 +92,18 @@ def raw_http(method: str, path: str, headers: dict, body: bytes | None = None):
         conn.close()
 
 
-def wait_ready(proc: subprocess.Popen, timeout: float = 40.0) -> None:
+def wait_ready(proc: subprocess.Popen, timeout: float = 40.0,
+               log_path: str | None = None) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
         if proc.poll() is not None:
-            out = (proc.stdout.read() if proc.stdout else b"").decode("utf-8", "ignore")
+            out = ""
+            if log_path:
+                try:
+                    with open(log_path, encoding="utf-8", errors="replace") as f:
+                        out = f.read()[-4000:]
+                except OSError:
+                    pass
             raise RuntimeError("server exited early:\n" + out)
         try:
             with urllib.request.urlopen(BASE + "/api/health", timeout=1) as r:
@@ -112,6 +119,11 @@ def main() -> int:
     PORT = free_port()
     BASE = f"http://127.0.0.1:{PORT}"
     tmp = tempfile.mkdtemp(prefix="fapi_smoke_")
+    # 服务端日志落文件，不用 PIPE：本脚本全程不读 stdout，uvicorn 的访问日志
+    # 攒满管道缓冲区（Windows 约 4~8KB）后服务端会阻塞在写日志上，下一个请求
+    # 就永远等不到响应。42 项时正好跨过这个阈值，才暴露出来——这不是业务问题。
+    log_path = os.path.join(tmp, "server.log")
+    log_f = open(log_path, "w+", encoding="utf-8", errors="replace")
     env = os.environ.copy()
     env.update({
         "PLATFORM_HOST": "127.0.0.1",
@@ -123,9 +135,9 @@ def main() -> int:
     })
     proc = subprocess.Popen(
         [sys.executable, "run.py"], cwd=str(ROOT), env=env,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        stdout=log_f, stderr=subprocess.STDOUT)
     try:
-        wait_ready(proc)
+        wait_ready(proc, log_path=log_path)
 
         # ---------------- 鉴权矩阵 ----------------
         anon = urllib.request.build_opener()
@@ -234,6 +246,20 @@ def main() -> int:
                              {"batch_id": "___smoke_no_batch___"})
         check("/api/learning/rollback 不存在 = 409", status == 409,
               f"{status} {body_json(raw)}")
+        status, raw, _ = req(boss, "POST", "/api/learning/withdraw",
+                             {"card_id": 999999})
+        check("/api/learning/withdraw 坏卡 = 404", status == 404,
+              f"{status} {body_json(raw)}")
+        status, raw, _ = req(analyst, "POST", "/api/learning/withdraw",
+                             {"card_id": 1})
+        check("/api/learning/withdraw 角色 403", status == 403,
+              f"{status} {body_json(raw)}")
+        status, raw, _ = req(boss, "GET", "/api/learning/confirmed")
+        check("/api/learning/confirmed = 200 且带 items", status == 200
+              and isinstance(body_json(raw).get("items"), list),
+              f"{status} {body_json(raw)}")
+        status, _, _ = req(analyst, "GET", "/api/learning/confirmed")
+        check("/api/learning/confirmed 角色 403", status == 403, str(status))
         status, raw, _ = req(boss, "GET", "/api/learning/changes?limit=1")
         check("/api/learning/changes = 200 且带 items", status == 200
               and isinstance(body_json(raw).get("items"), list),
@@ -280,6 +306,24 @@ def main() -> int:
         traces = body_json(raw).get("traces") or []
         check("demo 落 trace", len(traces) >= 1, str(traces))
 
+        # ---------------- 会话标题 ----------------
+        status, raw, _ = req(boss, "GET", "/api/sessions")
+        titles = {s.get("id"): s.get("title")
+                  for s in body_json(raw).get("sessions") or []}
+        check("显式标题不被首条查询覆盖", titles.get(sid) == "smoke",
+              str(titles.get(sid)))
+        status, raw, _ = req(boss, "POST", "/api/sessions", {})
+        sid2 = body_json(raw).get("session_id")
+        status, raw, _ = req(boss, "POST", "/api/chat",
+                             {"session_id": sid2, "text": "厦门有多少订单"})
+        check("自动命名 /api/chat = 200", status == 200,
+              f"{status} {body_json(raw)}")
+        status, raw, _ = req(boss, "GET", "/api/sessions")
+        titles = {s.get("id"): s.get("title")
+                  for s in body_json(raw).get("sessions") or []}
+        check("会话标题=首条查询", titles.get(sid2) == "厦门有多少订单",
+              str(titles.get(sid2)))
+
         # ---------------- SSE ----------------
         cookies = "; ".join(f"{c.name}={c.value}" for c in boss_jar)
         conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=30)
@@ -312,6 +356,18 @@ def main() -> int:
             proc.wait(timeout=10)
         except Exception:  # noqa: BLE001
             proc.kill()
+        try:
+            log_f.close()
+        except Exception:  # noqa: BLE001
+            pass
+        # 失败时把服务端日志尾部打出来：否则只看到客户端 traceback，无从定位
+        if FAILS or sys.exc_info()[0] is not None:
+            try:
+                with open(log_path, encoding="utf-8", errors="replace") as f:
+                    print("---- server log tail ----")
+                    print(f.read()[-2000:])
+            except OSError:
+                pass
         shutil.rmtree(tmp, ignore_errors=True)
 
     print("-" * 60)

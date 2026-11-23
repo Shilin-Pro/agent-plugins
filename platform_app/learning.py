@@ -438,6 +438,81 @@ def retire_unpromoted_patterns(store, ev, replaced, family_fix,
         return []
 
 
+def withdraw_card(store, card, actor="", reason="", schema_store=None):
+    """撤回一张**已审批**的知识卡：删向量块 + 失效相关沉淀 + 消费变更流水。
+
+    为什么需要它（2026-11-23 定）：
+      审批写了两处——`query_pattern` 的 SQL 和向量库里的规则块（heading
+      `card:<id>`）。`revert_pattern_change` 只动前者，退完慢路径 RAG 仍按
+      这张卡生成 SQL，等于"已回退"的系统继续按新规则答题。撤销一次审批
+      必须是"删知识"，不是"写回旧 SQL"。
+
+    执行顺序（失败不留半截状态）：
+      1. 先删向量块。删不掉就**什么都不改**并返回失败——否则会出现
+         "卡还生效、SQL 已失效"的反向漂移；
+      2. 再置 pattern stale + verified=0，并消费这张卡的 approve/family_fix
+         流水（reverted=1），避免之后回退把它们复活；
+      3. 卡状态置 withdrawn，写审计。
+    幂等：非 confirmed 状态直接拒绝；重复点撤回不会二次改任何东西。
+
+    schema_store: 测试可注入；不传时按 SCHEMA_DB_PATH/KB_DB_PATH 新建。
+    """
+    if not card:
+        return {"ok": False, "error": "知识卡不存在"}
+    cid = int(card["id"])
+    status = (card.get("status") or "").strip()
+    if status != "confirmed":
+        return {"ok": False, "card": cid,
+                "error": "只有已审批（confirmed）的知识卡可以撤回；当前状态 %s" % status,
+                "hint": "待审批的卡请直接驳回；已撤回的卡无需重复操作"}
+    db = card.get("db_name") or ""
+    heading = "card:%d" % cid
+
+    chunk_err, deleted, st, own = "", 0, schema_store, False
+    try:
+        if st is None:
+            from pluginlib.schema_store import SchemaStore
+            st, own = SchemaStore(), True
+        deleted = st.delete(db, headings=[heading])
+    except Exception as e:  # noqa: BLE001  知识库不可用要如实返回，不静默成功
+        chunk_err = "%s: %s" % (type(e).__name__, e)
+    finally:
+        if own and st is not None:
+            try:
+                st.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    if chunk_err:
+        store.add_audit(None, "learning", "withdraw", {"card": cid, "db": db},
+                        False, "删除向量块失败：%s" % chunk_err[:300], 0,
+                        user={"id": actor} if actor else None,
+                        error_code="KB_DELETE_FAILED")
+        return {"ok": False, "card": cid,
+                "error": "撤回失败：知识库不可用（%s）" % chunk_err,
+                "hint": "修好向量库后重试；当前卡与沉淀都未改动"}
+
+    pids = store.withdraw_card_patterns(
+        cid, actor=actor, detail=(reason or "").strip()[:200] or "撤回知识卡")
+    store.learning_update(cid, status="withdrawn", updated_by=actor or "")
+    store.add_audit(None, "learning", "withdraw",
+                    {"card": cid, "db": db, "patterns": pids,
+                     "chunks_deleted": deleted, "reason": (reason or "")[:200]},
+                    True,
+                    "撤回知识卡：删除块 %d，失效沉淀 %d" % (deleted, len(pids)),
+                    0, user={"id": actor} if actor else None)
+    if deleted:
+        note = ("已删除该卡的规则块并失效 %d 条沉淀；后续同样的问题走慢路径"
+                "重新生成（不再命中旧缓存）。" % len(pids))
+    else:
+        # 卡是 confirmed 但库里没有对应块：可能被"重建知识库"清掉了。
+        # 不能说"已删除"——如实告知只处理了沉淀。
+        note = ("知识库里没有找到该卡的规则块（可能已被重建清掉），"
+                "本次只失效了 %d 条沉淀。" % len(pids))
+    return {"ok": True, "card": cid, "db": db, "chunks_deleted": deleted,
+            "patterns": pids, "status": "withdrawn", "note": note}
+
+
 def suppress_cache_family(cache, store, sql, db, reason="用户纠正"):
     """纠错时暂停相关缓存：同 SQL 指纹 + **同表族**（问法变体不会共用指纹）。
 

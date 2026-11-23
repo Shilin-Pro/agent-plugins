@@ -118,6 +118,18 @@ class TestToolsBudget(unittest.TestCase):
 class TestLayering(unittest.TestCase):
     """契约 §4：编排层不读插件源码。"""
 
+    def test_nl2s_request_path_does_not_import_kb_internals(self):
+        """nl2s 的请求路径只能依赖 pluginlib，不能 import kb 的私有模块。
+
+        2026-11-23：阶段 b0b 直接 `from plugins.kb.kbcore.kbstore import KBStore`，
+        kb 目录一改名/重构，nl2s 就先崩。现在统一走 pluginlib.SchemaStore。
+        """
+        p = os.path.join(ROOT, "plugins", "nl2s", "plugin.py")
+        with open(p, encoding="utf-8") as f:
+            src = f.read()
+        self.assertNotIn("from plugins.kb", src)
+        self.assertNotIn("import plugins.kb", src)
+
     def test_known_dbs_works_without_nl2s_import(self):
         with mock.patch.dict(sys.modules, {"plugins.nl2s": None,
                                            "plugins.nl2s.metrics": None}):

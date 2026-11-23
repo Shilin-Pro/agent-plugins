@@ -89,9 +89,17 @@ platform_fastapi/
 | L2532 | GET `/api/saved` | `admin.py` | ✅ |
 | L2858 | DELETE `/api/saved/{qid}` | `admin.py` | ✅ |
 | L2815 | POST `/api/saved` | `admin.py` | ✅ |
+| — | POST `/api/learning/withdraw`（新增，2026-11-23） | `knowledge.py` → `legacy_bridge` | ✅ |
+| — | GET `/api/learning/confirmed`（新增，撤回列表数据源） | `knowledge.py` | ✅ |
 
-统计：**41 条旧端点已迁 + 1 条新增 `/api/chat/stream` = 42 条**，
+统计：**41 条旧端点已迁 + 3 条新增（`/api/chat/stream`、
+`/api/learning/withdraw`、`/api/learning/confirmed`）= 44 条**，
 不再有 501 占位，也不缺 `POST /api/saved`。
+
+`/api/learning/withdraw` 是迁移期之后新增的能力（不是旧端点的映射）：
+撤销一次审批的正确动作。它删向量块（`heading=card:<id>`）+ 让相关沉淀
+失效 + 消费原变更流水；`/api/learning/rollback` 只恢复 SQL 四字段、
+撤不掉向量库里的规则块，已收敛为运维/脚本用途（无前端入口）。
 
 六个"最后迁"的端点
 （`import/preview|commit`、`knowledge/stats|rebuild`、`learning/approve`、

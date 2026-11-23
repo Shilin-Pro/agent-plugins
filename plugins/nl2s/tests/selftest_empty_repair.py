@@ -10,6 +10,7 @@
 跑法：
     python -m plugins.nl2s.tests.selftest_empty_repair
 """
+import json
 import os
 import sys
 import tempfile
@@ -359,6 +360,7 @@ def main():
     t_attempt_llm_and_skip()
     t_suspicious_total()
     t_attempt_coverage()
+    t_plugin_reguards_rewritten_sql()
     bad = [c for c in CASES if not c[1]]
     for name, ok, detail in CASES:
         print(("PASS " if ok else "FAIL ") + name + (("  | " + detail) if detail and not ok else ""))
