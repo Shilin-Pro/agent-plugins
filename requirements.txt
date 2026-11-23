@@ -14,7 +14,15 @@ openpyxl>=3.1,<4
 xlrd>=2.0,<3
 
 # 说明
-# - 不引入 Web 框架：platform_app 用标准库 http.server，装完上面这些就能跑。
+# - platform_app 用标准库 http.server，装完上面这些就能跑。
+# - platform_fastapi 是迁移目标，额外需要下面三个（旧服务不会 import 它们）：
+#     fastapi / uvicorn / python-multipart
+#   不装也能继续跑旧服务；装完 `python platform_fastapi/run.py` 即可。
 # - 不引入向量库 / Agent 框架：选表用内置 BM25，编排是确定性的两跳。
 # - 换机器时先跑 `python -m plugins.nl2s.semantics_lint`，它会告诉你
 #   语义配置和实际表结构有没有漂移。
+
+# FastAPI 迁移层
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+python-multipart>=0.0.9,<1

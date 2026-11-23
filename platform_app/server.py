@@ -44,7 +44,9 @@ from platform_app import store as storemod  # noqa: E402
 from platform_app import transcript  # noqa: E402
 from platform_app import learning as learnmod  # noqa: E402
 
-DATA_DIR = os.path.join(ROOT, "data", "platform")
+# 允许用环境变量把平台库指到别处：迁移期新服务与旧服务共用同一个
+# Store 实例，测试/双跑需要一个隔离目录。不设置时行为与原来完全一致。
+DATA_DIR = os.environ.get("PLATFORM_DATA_DIR") or os.path.join(ROOT, "data", "platform")
 STORE = storemod.Store(os.path.join(DATA_DIR, "platform.db"))
 # 闸门落库：待确认项写 confirm_task 表，服务重启不丢（原先只在进程内存里）
 GATE = gatemod.Gate(STORE)

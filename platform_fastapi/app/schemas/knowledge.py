@@ -1,0 +1,64 @@
+# -*- coding: utf-8 -*-
+"""知识面模型：沉淀 / 知识卡。"""
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.schemas.auth import StrictModel
+
+
+class PatternOut(BaseModel):
+    """只加不减：旧接口会把 scope/created_at 一起返回，迁移期别裁掉。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    id: int | str
+    question: str
+    db: str | None = None
+    sql_text: str
+    tables: str | None = None
+    hit_count: int = 0
+    success_count: int = 0
+    fail_count: int = 0
+    verified: int = 0
+    stale: int = 0
+    last_used: float | None = None
+    sql_fp: str | None = None
+    scope: str | None = None
+    created_at: float | None = None
+
+
+class PatternListOut(BaseModel):
+    """旧线格式：`{"items": [...], "db": ...}`（index.html:1472）。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    items: list[PatternOut] = Field(default_factory=list)
+    db: str | None = None
+
+
+class PromoteIn(StrictModel):
+    question: str = Field(min_length=1, max_length=500)
+    db: str = Field(default="", max_length=64)
+    sql: str = Field(default="", max_length=20000)
+
+
+class LearningApproveIn(StrictModel):
+    """与旧接口对齐：前端发 `{card_id, decision}`（index.html:1049）。"""
+
+    card_id: int = Field(ge=1)
+    decision: Literal["approve", "reject"]
+
+
+class KnowledgeRebuildIn(StrictModel):
+    db: str = Field(min_length=1, max_length=64)
+
+
+class KnowledgeStats(BaseModel):
+    db: str
+    docs: int = 0
+    chunks: int = 0
+    embedded: int = 0
+    updated_at: float | None = None
