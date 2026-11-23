@@ -44,6 +44,26 @@ except (TypeError, ValueError):
     INPROC_MAX = 8
 _INPROC_SEM = threading.BoundedSemaphore(INPROC_MAX)
 
+# 卡死线程的配额上限（2026-11-23 修复）。
+# 以前超时只返回 TIMEOUT，线程仍活着并永久占着上面那个信号量：
+# 连续 8 次慢插件就把进程内模式永久打成 BUSY。现在超时会把槽位让出来，
+# 但把该线程记为 zombie；zombie 数达到上限后拒绝新请求（快速 BUSY），
+# 总线程数仍被 INPROC_MAX + ZOMBIE_MAX 限制住。
+try:
+    _INPROC_ZOMBIE_MAX = max(
+        0, int(os.environ.get("ORCH_INPROC_ZOMBIE_MAX") or INPROC_MAX))
+except (TypeError, ValueError):
+    _INPROC_ZOMBIE_MAX = INPROC_MAX
+_INPROC_ZOMBIES = 0
+_INPROC_STATE_LOCK = threading.Lock()
+
+
+def inproc_stats():
+    """进程内分发状态，给健康检查/测试用。"""
+    with _INPROC_STATE_LOCK:
+        return {"workers": INPROC_MAX, "zombies": _INPROC_ZOMBIES,
+                "zombie_max": _INPROC_ZOMBIE_MAX}
+
 
 def python_exe():
     """子进程用哪个解释器：默认沿用当前解释器（venv），可用 ORCH_PYTHON 覆盖。"""
@@ -128,6 +148,7 @@ def _run_inproc(record, params, timeout_s, dry_run=False, plugins_root=None):
     仍做不到的：强制杀死已经卡住的线程（Python 没有安全的线程中止），
     所以插件里必须自己看 `ctx["deadline"]` 做检查点。
     """
+    global _INPROC_ZOMBIES
     import importlib
     name = getattr(record, "name", None) or getattr(record, "dir_name", "?")
     dir_name = getattr(record, "dir_name", name)
@@ -171,12 +192,28 @@ def _run_inproc(record, params, timeout_s, dry_run=False, plugins_root=None):
             "调大 ORCH_INPROC_WORKERS，或把平台切回子进程模式（PLATFORM_INPROC=0）",
             name, int((time.time() - t0) * 1000)), info
 
+    # 卡死线程上限：让"超时"表现为有限数量的残留线程，而不是永久占满槽位。
+    with _INPROC_STATE_LOCK:
+        zombies_now = _INPROC_ZOMBIES
+        if _INPROC_ZOMBIE_MAX > 0 and zombies_now >= _INPROC_ZOMBIE_MAX:
+            _INPROC_SEM.release()
+            info.update(source="busy", inproc_zombies=zombies_now)
+            return _synthetic(
+                "BUSY",
+                "进程内卡死线程已达上限（%d），拒绝继续创建线程" % _INPROC_ZOMBIE_MAX,
+                "调大 ORCH_INPROC_ZOMBIE_MAX，或把平台切回子进程模式"
+                "（PLATFORM_INPROC=0）", name,
+                int((time.time() - t0) * 1000), zombies=zombies_now), info
+
     ctx = {"data_dir": paths.DATA_DIR, "catalog_dir": paths.CATALOG_DIR,
            "timeout_s": budget, "dry_run": dry_run,
            # 插件自报 deadline：插件内部做长循环时必须检查它
            "deadline": time.time() + budget,
            "trace": lambda msg: sys.stderr.write("[%s] %s\n" % (name, msg))}
     holder = {}
+    # 谁先（超时分支或 worker finally）拿到锁，谁负责归还槽位；
+    # 超时分支额外记一个 zombie，worker 结束时负责减掉。
+    lease = {"slot_released": False}
 
     def _worker():
         try:
@@ -186,7 +223,13 @@ def _run_inproc(record, params, timeout_s, dry_run=False, plugins_root=None):
         except BaseException as e:         # noqa: BLE001  含 KeyboardInterrupt 之外的一切
             holder["err"] = "%s: %s" % (type(e).__name__, e)
         finally:
-            _INPROC_SEM.release()
+            global _INPROC_ZOMBIES
+            with _INPROC_STATE_LOCK:
+                if lease["slot_released"]:
+                    _INPROC_ZOMBIES = max(0, _INPROC_ZOMBIES - 1)
+                else:
+                    lease["slot_released"] = True
+                    _INPROC_SEM.release()
 
     th = threading.Thread(target=_worker, name="inproc-%s" % name, daemon=True)
     th.start()
@@ -194,13 +237,21 @@ def _run_inproc(record, params, timeout_s, dry_run=False, plugins_root=None):
 
     ms = int((time.time() - t0) * 1000)
     if th.is_alive():
-        # 注意：这里的线程仍在跑、仍占着信号量配额，直到它自己结束。
-        info.update(elapsed_ms=ms, source="timeout")
+        # 不再让卡死线程永久占槽：归还信号量，但把它计入 zombie 上限。
+        # Python 无法安全杀线程，所以这是"有界泄漏"，不是真正中断。
+        with _INPROC_STATE_LOCK:
+            if not lease["slot_released"]:
+                lease["slot_released"] = True
+                _INPROC_SEM.release()
+                _INPROC_ZOMBIES += 1
+            zombies_now = _INPROC_ZOMBIES
+        info.update(elapsed_ms=ms, source="timeout",
+                    inproc_zombies=zombies_now)
         return _synthetic(
             "TIMEOUT", "插件 %s 超过 %ss 未返回（进程内模式已放弃等待）" % (name, budget),
             "缩小问题范围后重试；反复超时说明该插件不适合进程内模式，"
             "用 PLATFORM_INPROC=0 切回子进程隔离",
-            name, ms), info
+            name, ms, zombies=zombies_now), info
 
     if "err" in holder:
         info.update(elapsed_ms=ms, source="inproc_error")

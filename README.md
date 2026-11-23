@@ -163,8 +163,10 @@ cd E:\dify实战\agent-plugins
 | `PLATFORM_DEFAULT_PASSWORD` | 平台账号口令（env/.env；缺省首次随机生成并落盘） | 无公开默认值 |
 | `PLATFORM_DEMO_LOGIN` | 本机演示快捷登录（点角色直接进，仅 loopback） | `1`（对外部署设 `0`） |
 | `PLATFORM_PORT` | 平台端口 | `8800` |
+| `PLATFORM_ROLE_DBS` | 角色可查库：`boss=*;analyst=excel_import,demo;cs=none` 或 JSON；不配=不限 | 空（不限） |
 | `PLATFORM_MAX_UPLOAD_MB` / `PLATFORM_IMPORT_TIMEOUT` | 导入单文件上限 / e2s 导入超时 | `20` / `600` |
 | `PLATFORM_MAX_BATCH_FILES` / `PLATFORM_MAX_BATCH_MB` | 批量导入一次的文件数 / 总量上限 | `20` / `200` |
+| `ORCH_INPROC_WORKERS` / `ORCH_INPROC_ZOMBIE_MAX` | 进程内并发上限 / 超时卡死线程的残留上限 | `8` / `8` |
 | `E2S_LLM_RULES` | 导入时是否让 LLM 生成规则（离线回归设 `0`） | `1` |
 | `SCHEMA_DB_PATH` | 知识块存储覆盖（测试用；默认与 kb 同库） | `data/kb/kb.sqlite` |
 | `KB_OLLAMA_BASE` / `KB_EMBED_MODEL` | 向量化端点 / 模型（kb 与知识块共用） | `127.0.0.1:11434` / `bge-m3` |

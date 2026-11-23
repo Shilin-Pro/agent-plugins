@@ -3,6 +3,7 @@
 import json
 import os
 import unittest
+from unittest import mock
 
 from . import helpers
 
@@ -115,6 +116,59 @@ class TestDispatch(unittest.TestCase):
         m, info = dispatch.describe(_open("fakesql"))
         self.assertIsNotNone(m, info)
         self.assertEqual(m["name"], "fakesql")
+
+    def test_inproc_timeout_releases_slot_and_bounds_zombies(self):
+        """超时不能让卡死线程永久占满 inproc 槽位。
+
+        旧行为：8 次慢插件后进程内模式永久 BUSY。
+        新行为：超时归还槽位，但 zombie 达到上限后拒绝继续建线程；
+        卡死线程最终结束时 zombie 归零。
+        """
+        import importlib
+        import tempfile
+        import threading
+        import time
+        import types
+
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def fake_run(params, ctx):
+            release.wait(5)
+            return {"ok": True, "data": {"rows": []}, "meta": {}}
+
+        fake_mod = types.SimpleNamespace(run=fake_run)
+        tmp = tempfile.mkdtemp(prefix="inproc_hang_")
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        pdir = os.path.join(tmp, "plugins", "hang")
+        os.makedirs(pdir)
+        with open(os.path.join(pdir, "plugin.py"), "w", encoding="utf-8") as f:
+            f.write("# fake plugin\n")
+        rec = types.SimpleNamespace(name="hang", dir_name="hang", dir=pdir)
+
+        sem = threading.BoundedSemaphore(1)
+        with mock.patch.object(dispatch, "_INPROC_SEM", sem), \
+                mock.patch.object(dispatch, "_INPROC_ZOMBIES", 0), \
+                mock.patch.object(dispatch, "_INPROC_ZOMBIE_MAX", 1), \
+                mock.patch.object(importlib, "import_module",
+                                  return_value=fake_mod):
+            env, info = dispatch.run(rec, {}, timeout_s=1, inproc=True,
+                                     plugins_root=tmp)
+            self.assertEqual(env["error"]["code"], "TIMEOUT")
+            self.assertEqual(info["source"], "timeout")
+            self.assertEqual(dispatch.inproc_stats()["zombies"], 1)
+
+            # 槽位已归还，但 zombie 到上限：立刻 BUSY，不再新建线程
+            env2, info2 = dispatch.run(rec, {}, timeout_s=1, inproc=True,
+                                       plugins_root=tmp)
+            self.assertEqual(env2["error"]["code"], "BUSY")
+            self.assertEqual(info2["source"], "busy")
+
+            release.set()
+            deadline = time.time() + 5
+            while dispatch.inproc_stats()["zombies"] and time.time() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(dispatch.inproc_stats()["zombies"], 0)
 
 
 if __name__ == "__main__":

@@ -468,6 +468,12 @@ def _known_dbs():
     return known
 
 
+def _known_dbs_for(role):
+    """按角色裁剪后的可用库。决策前就裁剪，LLM 看不到无权库；
+    事后 can_use_db 仍保留作兜底（缓存/直连路径也要过）。"""
+    return {d for d in _known_dbs() if rbacmod.can_use_db(role, d)}
+
+
 def _db_from_text(text, known=None):
     """从句子里提取用户显式写的库名（「excel_import 库里…」）。
 
@@ -524,8 +530,10 @@ def _dbs_payload(role):
               "configured": d in configured,
               "queryable": d in live}
              for d in sorted(names) if rbacmod.can_use_db(role, d)]
+    default_db = DEFAULT_DB if rbacmod.can_use_db(role, DEFAULT_DB) \
+        else (items[0]["name"] if items else "")
     return {"ok": True, "dbs": [x["name"] for x in items],
-            "items": items, "default": DEFAULT_DB,
+            "items": items, "default": default_db,
             # 降级标记：live 为空说明查询账号连不上或没权限，
             # 前端据此提示"库列表可能不全"，而不是默默少几项。
             "degraded": not live}
@@ -748,6 +756,7 @@ def handle_chat(sid, text, user=None, picked_db=None):
     """
     t0 = time.time()
     user = user or {}
+    role = user.get("role") or "cs"
     # 选择器传来的库名必须真实存在于 catalog（防注入任意文本进决策提示）。
     # 注意 catalog 是每库一个 .json 文件（见 metrics.list_dbs），不能用
     # isdir 遍历——以前这么写 valid 永远是空集，用户选的库在入口就被洗掉，
@@ -755,12 +764,12 @@ def handle_chat(sid, text, user=None, picked_db=None):
     if picked_db:
         picked_db = picked_db.strip()
         from plugins.nl2s import metrics as _metricmod
-        if picked_db not in set(_metricmod.list_dbs()):
+        if picked_db not in set(_metricmod.list_dbs()) \
+                or not rbacmod.can_use_db(role, picked_db):
             picked_db = None
     # 句子里显式写的真实库名也当成"选了库"（QA D5：带库名时指标/缓存口径不一致）
     if not picked_db:
-        picked_db = _db_from_text(text) or None
-    role = user.get("role") or "cs"
+        picked_db = _db_from_text(text, known=_known_dbs_for(role)) or None
     STORE.add_message(sid, "user", text)
 
     # 0. 角色权限：先算出这个角色能看哪些插件
@@ -861,7 +870,7 @@ def handle_chat(sid, text, user=None, picked_db=None):
                           history=(ctx_history if is_followup else []),
                           context_hint=ctx_hint,
                           inproc=INPROC, default_db=(picked_db or DEFAULT_DB),
-                          allowed_dbs=tuple(sorted(_known_dbs())),
+                          allowed_dbs=tuple(sorted(_known_dbs_for(role))),
                           degraded=degraded)
     except ollm.LLMError as e:
         # 审计 C7 降级面：云端模型挂掉/熔断时，给用户一句人话，
@@ -906,7 +915,7 @@ def handle_chat(sid, text, user=None, picked_db=None):
     # 显式选择器优先级最高。
     if plugin in ("nl2s", "dml"):
         db_now = str(params.get("db") or "").strip()
-        known = _known_dbs()
+        known = _known_dbs_for(role)
         if not db_now or (known and db_now not in known):
             cand = picked_db or DEFAULT_DB
             if (not known or cand in known) and rbacmod.can_use_db(role, cand):
@@ -925,7 +934,7 @@ def handle_chat(sid, text, user=None, picked_db=None):
                                    only_plugins=allowed, inproc=INPROC,
                                    context_hint=ctx_hint,
                                    default_db=(picked_db or DEFAULT_DB),
-                                   allowed_dbs=tuple(sorted(_known_dbs())))
+                                   allowed_dbs=tuple(sorted(_known_dbs_for(role))))
                 d2 = res2.get("decision") or {}
                 if d2.get("plugin"):
                     res = res2

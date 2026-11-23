@@ -518,13 +518,16 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
 
                 analysis_text, ainfo = analysismod.analyze(
                     query, env.get("data") or {}, _call_analysis)
-                tr.add("数据分析", int((time.time() - t) * 1000), 2,
+                # 规则路由命中时 hop1 是 0 次模型调用，解读才是第 1 次；
+                # 硬编码 2 会让成本/延迟归因虚高（2026-11-23 修复）。
+                analysis_hop = base_hops + 1
+                tr.add("数据分析", int((time.time() - t) * 1000), analysis_hop,
                        "喂 %d 行，%dms" % (ainfo["rows_fed"], ainfo["elapsed_ms"]))
-                result["llm_hops"] = 2
+                result["llm_hops"] = analysis_hop
             except Exception as e:  # noqa: BLE001
                 tr.add("数据分析", int((time.time() - t) * 1000), 0,
                        "失败：%s" % e)
-                result["llm_hops"] = 1
+                result["llm_hops"] = base_hops
             parts = [table, "", "---", "", "**分析**", "", analysis_text] \
                 if analysis_text else [table]
             result["answer"] = "\n".join(parts)
@@ -538,8 +541,8 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
             result["answer"] = render.build_answer(query, d.plugin, env)
             tr.add("直接渲染", int((time.time() - t) * 1000), 0,
                    "跳过 LLM（%s）" % why)
-            # 降级模式下 hop1 也没调模型，跳数如实记 0
-            result["llm_hops"] = 0 if degraded else 1
+            # 规则命中/降级模式下 hop1 都没调模型，按 base_hops 如实记
+            result["llm_hops"] = base_hops
             result["direct_render"] = True
             tr.add("完成", 0, 0, "LLM 跳数 = %d" % result["llm_hops"])
             result["trace"] = tr
@@ -551,14 +554,15 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
                                              context_hint=context_hint)
         except router.LLMError as e:
             return _llm_unavailable(result, tr, e)
-        tr.add("总结 hop2", int((time.time() - t) * 1000), 2,
+        summary_hop = base_hops + 1
+        tr.add("总结 hop2", int((time.time() - t) * 1000), summary_hop,
                "plugin.data → 回答（模型 %dms, prompt %d 字符）"
                % (sinfo["llm_ms"], sinfo["prompt_chars"]))
-        result["llm_hops"] = 2
+        result["llm_hops"] = summary_hop
         result["summary_info"] = sinfo
         _merge_usage(result, sinfo.get("usage"))
         result["answer"] = answer or router.rule_summary(query, d.plugin, env)
-        tr.add("完成", 0, 0, "LLM 跳数 = 2")
+        tr.add("完成", 0, 0, "LLM 跳数 = %d" % summary_hop)
         result["trace"] = tr
         return result
 
@@ -578,9 +582,10 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
         f = router.handle_failure(query, d.plugin, d.params, env)
     except router.LLMError as e:
         return _llm_unavailable(result, tr, e)
-    tr.add("失败处置 hop2", int((time.time() - t) * 1000), 2,
+    failure_hop = base_hops + 1
+    tr.add("失败处置 hop2", int((time.time() - t) * 1000), failure_hop,
            "error 原样回传后模型选择：%s（模型 %dms）" % (f["action"], f["llm_ms"]))
-    result["llm_hops"] = 2
+    result["llm_hops"] = failure_hop
     result["failure_plan"] = {k: v for k, v in f.items() if k != "usage"}
     _merge_usage(result, f.get("usage"))
 
@@ -603,7 +608,8 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
         result["answer"] = (f["answer"] or "").strip() or \
             router.rule_summary(query, d.plugin, env)
 
-    tr.add("完成", 0, 0, "LLM 跳数 = 2（重试路径用本地兜底总结，未加第三次调用）")
+    tr.add("完成", 0, 0, "LLM 跳数 = %d（重试路径用本地兜底总结，未加第三次调用）"
+           % failure_hop)
     result["trace"] = tr
     return result
 

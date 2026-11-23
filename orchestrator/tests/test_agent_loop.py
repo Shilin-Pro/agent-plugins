@@ -127,6 +127,27 @@ class TestAgentLoop(unittest.TestCase):
         self.assertTrue(obs["truncated"])
         self.assertEqual(obs["row_count"], 60)
 
+    def test_observation_masks_pii(self):
+        """循环喂回模型的行必须脱敏——hop2/analysis 都做了，这条路不能漏。"""
+        env = {"ok": True, "data": {
+            "rows": [{"customer_name": "张三", "phone": "13812345678",
+                      "receiver_address": "深圳市南山区xx路1号", "n": 1}],
+            "columns": ["customer_name", "phone", "receiver_address", "n"],
+            "row_count": 1, "sql": "SELECT 1"}}
+        obs = loop.observation(env)
+        self.assertTrue(obs.get("pii_masked"))
+        text = json.dumps(obs, ensure_ascii=False)
+        self.assertNotIn("13812345678", text)
+        self.assertNotIn("张三", text)
+        self.assertNotIn("南山区", text)
+        self.assertEqual(obs["rows"][0]["n"], 1)
+        # 超长降级到 3 行时也不能退回原始数据
+        big = [{"customer_name": "张三%d" % i, "phone": "1381234567%d" % i}
+               for i in range(60)]
+        obs2 = loop.observation({"ok": True, "data": {
+            "rows": big, "columns": ["customer_name", "phone"], "row_count": 60}})
+        self.assertNotIn("1381234567", json.dumps(obs2, ensure_ascii=False))
+
     def test_observation_error_shape(self):
         obs = loop.observation(_err("NO_SCHEMA_FOUND"))
         self.assertFalse(obs["ok"])

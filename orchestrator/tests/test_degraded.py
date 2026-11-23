@@ -86,6 +86,35 @@ class TestDegraded(unittest.TestCase):
         self.assertEqual(len(self.stub.calls), 1, "正常模式应当调一次 hop1")
         self.assertFalse(r.get("degraded"))
 
+    def test_rule_hit_direct_render_counts_zero_hops(self):
+        """规则命中 + 直接渲染：一次模型都没调，不能记成 1。"""
+        with mock.patch.object(main.route, "decide", return_value=_fake_decision()), \
+                mock.patch.object(main.dispatch, "run",
+                                  return_value=(_ok_env(), {"exit_code": 0,
+                                                            "source": "stub"})), \
+                mock.patch.object(main.render, "should_answer_directly",
+                                  return_value=(True, "测试桩")):
+            r = main.handle("每个维度的数量", plugins_root=helpers.FAKES_ROOT)
+        self.assertEqual(self.stub.calls, [], "规则命中不应调用模型")
+        self.assertEqual(r["llm_hops"], 0)
+        self.assertEqual(r["trace"].llm_hops(), 0)
+
+    def test_rule_hit_summary_counts_one_hop(self):
+        """规则命中 + LLM 总结：真实只调 1 次，不能记成 2。"""
+        self.stub.text_replies = ["这是总结"]
+        with mock.patch.object(main.route, "decide", return_value=_fake_decision()), \
+                mock.patch.object(main.dispatch, "run",
+                                  return_value=(_ok_env(), {"exit_code": 0,
+                                                            "source": "stub"})), \
+                mock.patch.object(main.render, "should_answer_directly",
+                                  return_value=(False, "测试桩")), \
+                mock.patch.object(main.render, "wants_analysis",
+                                  return_value=False):
+            r = main.handle("每个维度的数量", plugins_root=helpers.FAKES_ROOT)
+        self.assertEqual(len(self.stub.calls), 1, "只应调用一次总结模型")
+        self.assertEqual(r["llm_hops"], 1)
+        self.assertEqual(r["trace"].llm_hops(), 1)
+
     def test_degraded_still_tries_rules_with_history(self):
         """有上文时正常模式禁用规则；降级模式必须仍然试——否则多轮一定答不了。"""
         with mock.patch.object(main.route, "decide", return_value=None) as m:

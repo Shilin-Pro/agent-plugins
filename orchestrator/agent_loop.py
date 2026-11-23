@@ -42,9 +42,10 @@ import os
 import time
 
 try:
-    from . import router
+    from . import pii, router
     from .llm import LLMError
 except ImportError:  # 允许 python orchestrator/agent_loop.py 直接跑（测试也是这么加载的）
+    import pii  # type: ignore
     import router  # type: ignore
     from llm import LLMError  # type: ignore
 
@@ -93,6 +94,11 @@ def observation(env, max_rows=OBS_MAX_ROWS):
     模型看不到数据就没法做第二步（"哪个城市最高" → 需要看到数字）。
     但也不能全量喂：一次 nl2s 可能回 100 行，几轮下来上下文就爆了。
     所以给列名 + 前 N 行 + 总行数 + 已截断标记。
+
+    PII（2026-11-23 审查 P0）：这里必须过 pii.mask_rows。hop2 的
+    router._shrink 和 analysis 都脱敏了，唯独循环这条路曾经把
+    姓名/手机号/地址原样塞进 tool message 发给云端——循环一开就是
+    合规事故。模型只需要"分布和数量"，不需要真名真号。
     """
     env = env if isinstance(env, dict) else {}
     if not env.get("ok"):
@@ -105,18 +111,20 @@ def observation(env, max_rows=OBS_MAX_ROWS):
     rows = d.get("rows")
     if not isinstance(rows, list):
         rows = []
+    sample = pii.mask_rows(rows[:max_rows])
     out = {"ok": True,
            "columns": d.get("columns") or [],
            "row_count": int(d.get("row_count") or len(rows)),
-           "rows": rows[:max_rows],
+           "rows": sample,
            "truncated": len(rows) > max_rows,
+           "pii_masked": True,
            "sql": (d.get("sql") or "")[:600]}
     for k in ("metric_name", "metric_unit", "path"):
         if d.get(k):
             out[k] = d[k]
     text = json.dumps(out, ensure_ascii=False, default=str)
     if len(text) > OBS_MAX_CHARS:
-        out["rows"] = rows[:3]
+        out["rows"] = sample[:3]        # 必须用已脱敏的 sample，不能再碰原始 rows
         out["truncated"] = True
         out["note"] = "结果过长，只回前 3 行"
         text = json.dumps(out, ensure_ascii=False, default=str)
