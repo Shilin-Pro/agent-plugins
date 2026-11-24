@@ -39,6 +39,7 @@
 所以宁可漏，不可错。
 """
 import hashlib
+import json
 import os
 import re
 import sys
@@ -341,6 +342,42 @@ def data_version(catalog_dir, db):
     return "%s|%s" % (idx, sem)
 
 
+
+
+def _default_catalog_dir():
+    """没显式传 catalog_dir 时，按 orchestrator 的约定找（和 redlines 同一套）。"""
+    try:
+        from orchestrator import paths
+        return getattr(paths, "CATALOG_DIR", "") or ""
+    except Exception:  # noqa: BLE001
+        return os.environ.get("CATALOG_DIR") or ""
+
+
+def tables_fp(catalog_dir, db, tables):
+    """按表指纹：这些表的 .md 文件 (mtime,size) 的哈希。
+
+    用途：只改到**无关表**时，用不到那些表的缓存不必作废。
+    tables 为空返回 ""（表示"不知道用了哪些表"，退回整库版本号判断）。
+    """
+    names = sorted(str(t) for t in (tables or []) if str(t))
+    if not catalog_dir or not db or not names:
+        return ""
+    h = hashlib.sha1()
+    for t in names:
+        fp = _stat_fp(os.path.join(catalog_dir, db, t + ".md"))
+        h.update(("%s=%s;" % (t, fp)).encode("utf-8"))
+    return h.hexdigest()
+
+
+def _row_tables_fp(row, catalog_dir):
+    """按 row 里存的历史表清单，算出"现在"的指纹。"""
+    try:
+        tabs = json.loads(row.get("tables") or "[]")
+    except (ValueError, TypeError):
+        tabs = []
+    return tables_fp(catalog_dir, row.get("db"), tabs)
+
+
 class QueryCache(object):
     """基于 query_pattern 表的查询缓存。三层匹配，零模糊。"""
 
@@ -366,9 +403,18 @@ class QueryCache(object):
         nsyn = normalize_syn(question)
         rows = self.store.list_query_patterns(db, include_stale=False, scope=scope)
         if catalog_dir:
-            rows = [r for r in rows
-                    if (r.get("data_version") or "")
-                    == data_version(catalog_dir, r.get("db"))]
+            # 2026-11-24：版本不符时再看"这条 SQL 用到的表"变没变。
+            # 只改到别的表，不该把它一起作废（小库无所谓，表多了心疼）。
+            cur = data_version(catalog_dir, db)
+            kept = []
+            for r in rows:
+                if (r.get("data_version") or "") == cur:
+                    kept.append(r)
+                    continue
+                fp = _row_tables_fp(r, catalog_dir)
+                if fp and fp == (r.get("tables_fp") or ""):
+                    kept.append(r)
+            rows = kept
         if not rows:
             return None, None
 
@@ -439,7 +485,7 @@ class QueryCache(object):
         return n
 
     def harvest(self, question, db, sql_text, plugin="nl2s", verified=False,
-                creator="", data_version="", scope=""):
+                creator="", data_version="", scope="", catalog_dir=None):
         """把一次成功的查询存进知识库。返回 pattern_id（已存在则返回原 id）。
 
         去重规则（按可靠度）：
@@ -466,7 +512,9 @@ class QueryCache(object):
         if existing and same_ctx(existing):
             return existing.get("id")
 
+        tabs = _tables_of(sql_text)
+        tfp = tables_fp(catalog_dir or _default_catalog_dir(), db, tabs)
         return self.store.add_query_pattern(
-            question, norm, db, sql_text, _tables_of(sql_text),
+            question, norm, db, sql_text, tabs,
             plugin, verified, creator, fp,
-            data_version=data_version, scope=scope)
+            data_version=data_version, scope=scope, tables_fp=tfp)

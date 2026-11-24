@@ -379,7 +379,8 @@ def _run(params, ctx):
     # 匹配不上 → 红线丢失 → 模型用 quantity*unit_price 硬凑。
     # 红线是硬约束，必须每次都带；插在表结构之前，避免被长表格淹没。
     try:
-        prompt, rl_meta = redlines.inject(prompt, db, catalog_dir=catalog_dir)
+        prompt, rl_meta = redlines.inject(prompt, db, catalog_dir=catalog_dir,
+                                          tables=tables)
         trace["redlines"] = rl_meta
         if rl_meta.get("chars"):
             trace["stages"]["redlines"] = "%d 字/状态组%d" % (

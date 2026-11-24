@@ -106,6 +106,9 @@ SUITES = [
     ("plugins.nl2s.tests.test_metric_safety", "指标静默错误回归", "db"),
     ("plugins.nl2s.tests.eval_metrics_200", "200 题评测", "db"),
     ("plugins.nl2s.catalog_fresh", "catalog 与真实库一致性", "db"),
+    # 2026-11-24：同一口径在 semantics / FAQ / 词条表里有多份手写副本，
+    # 这个用例把"值集合不一致"摆出来（只报不修）。
+    ("plugins.nl2s.consistency", "口径一致性·副本对账", "db"),
     ("platform_app.tests.selftest_sql_disclosure", "SQL 透出（对话/审计排错）", "db"),
     ("platform_app.tests.selftest_dbs_endpoint", "库选择器·扫描真实数据库", "db"),
     ("tests.team.test_stock_flow_api", "团队验收·库存事件流", "db"),

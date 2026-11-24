@@ -801,6 +801,47 @@ def _merge_rules(old, new, colmap, limit=RULES_MAX):
     return out[:limit], stale
 
 
+def _read_text(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def _write_rule_files(db_dir, rules):
+    """把规则按「归属表」拆成 rules/<table>.json —— 派生视图，便于按表查阅。
+
+    为什么不从这里读：truth 仍是 _rules.json（唯一写入者 = 本模块）。
+    派生文件只在内容变化时才重写，所以磁盘上是增量的，不会每次导入全库抖动。
+    多表规则归到它声明的第一张表，正文里仍写着全部涉及的表。
+    """
+    rdir = os.path.join(db_dir, "rules")
+    try:
+        os.makedirs(rdir, exist_ok=True)
+    except OSError:
+        return 0
+    per, glob = {}, []
+    for r in (rules or []):
+        tabs = [str(t) for t in (r.get("tables") or []) if str(t)]
+        if not tabs:
+            glob.append(r)
+        else:
+            per.setdefault(tabs[0], []).append(r)
+    written = 0
+    for name, rs in list(per.items()) + [("_global", glob)]:
+        path = os.path.join(rdir, name + ".json")
+        body = json.dumps({"table": name, "rules": rs},
+                          ensure_ascii=False, indent=2) + "\n"
+        if _read_text(path) != body:
+            try:
+                _atomic_write(path, body)
+                written += 1
+            except OSError:
+                pass
+    return written
+
+
 def review_rules(rules, schema, core, trace=None):
     """阶段二：代码核对引用 + 另一个 LLM 复核语义，返回 (kept, dropped)。"""
     kept, dropped = [], []
@@ -1180,6 +1221,8 @@ def generate(core, db, catalog_dir, tables=None, trace=None, use_llm=True,
                 {"db": db, "generated": bool(rules or dropped_rules),
                  "kept": rules, "dropped": dropped_rules},
                 ensure_ascii=False, indent=2) + "\n")
+            # 派生视图：按表拆文件，内容没变就不写（增量）。
+            _write_rule_files(db_dir, rules)
         except Exception as e:  # noqa: BLE001
             if trace:
                 trace("_rules.json 写入失败：%s" % e)

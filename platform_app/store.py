@@ -101,6 +101,8 @@ CREATE TABLE IF NOT EXISTS query_pattern (
   sql_fp TEXT,
   data_version TEXT,              -- catalog 版本：重新导入后旧模式自动失效
   scope TEXT,                     -- 角色范围：避免跨角色复用别人沉淀的 SQL
+  -- 2026-11-24：按表指纹失效。只改到无关表时，用不到这些表的缓存不必作废。
+  tables_fp TEXT,
   -- v6: 乐观锁 + 写入时间。为什么不是只靠 sql_fp 比较：
   -- "改成 A → 改成 B → 又改回 A" 指纹会相同，但中间确实有人动过。
   -- 版本号每次写自增，回退时用 WHERE version=? 才能识别这种中间态。
@@ -304,6 +306,7 @@ def _migrate(conn):
                        ("query_pattern", [("sql_fp", "TEXT"),
                                           ("data_version", "TEXT"),
                                           ("scope", "TEXT"),
+                                          ("tables_fp", "TEXT"),
                                           # v6：老库补乐观锁/时间列。不补的话
                                           # apply_pattern_change 的 WHERE version=?
                                           # 会整条失败 → 审批写不进去（比没有版本更糟）。
@@ -1617,7 +1620,7 @@ class Store(object):
     # ---------- 查询知识库 ----------
     def add_query_pattern(self, question, question_norm, db, sql_text,
                           tables, plugin, verified, creator, sql_fp="",
-                          data_version="", scope=""):
+                          data_version="", scope="", tables_fp=""):
         """写入沉淀。同一 (question_norm, db, scope) 已存在时**更新**而不是丢弃。
 
         为什么必须更新：重新导入数据后 catalog 版本变了，旧模式的 SQL 可能
@@ -1631,12 +1634,12 @@ class Store(object):
                 cur = c.execute(
                     "INSERT INTO query_pattern (question,question_norm,db,sql_text,"
                     " tables,plugin,verified,creator,created_at,last_used,sql_fp,"
-                    " data_version,scope)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " data_version,scope,tables_fp)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (question, question_norm, db, sql_text,
                      json.dumps(tables or [], ensure_ascii=False),
                      plugin, 1 if verified else 0, creator, time.time(),
-                     time.time(), sql_fp, data_version, scope or ""))
+                     time.time(), sql_fp, data_version, scope or "", tables_fp))
                 return cur.lastrowid
             except sqlite3.IntegrityError:
                 row = c.execute(
@@ -1652,10 +1655,10 @@ class Store(object):
                 c.execute(
                     "UPDATE query_pattern SET question=?,sql_text=?,tables=?,plugin=?,"
                     " verified=?,creator=?,last_used=?,sql_fp=?,data_version=?,scope=?,"
-                    " stale=0 WHERE id=?",
+                    " tables_fp=?,stale=0 WHERE id=?",
                     (question, sql_text, json.dumps(tables or [], ensure_ascii=False),
                      plugin, 1 if verified else 0, creator, time.time(), sql_fp,
-                     data_version, scope or "", row["id"]))
+                     data_version, scope or "", tables_fp, row["id"]))
                 return row["id"]
 
     def list_query_patterns(self, db=None, include_stale=False, limit=500,

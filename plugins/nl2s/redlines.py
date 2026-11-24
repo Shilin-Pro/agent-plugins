@@ -68,8 +68,13 @@ def _is_residue_table(name):
     return bool(_RESIDUE_TABLE.search(str(name or "")))
 
 
-def load_db_rules(db, catalog_dir=None):
+def load_db_rules(db, catalog_dir=None, tables=None):
     """读 e2s 生成的**该库专属规则** `data/catalog/<db>/_rules.json`。
+
+    tables 给定时只返回"和这些表有关"的规则（声明的 tables 有交集，或规则本身
+    是全局的、没声明表）。不给定则全量——保持老调用方兼容。
+    为什么按表过滤：规则越来越多之后，把 20 张表的规则全塞进一次 prompt 既浪费
+    预算又会稀释注意力；选表结果已经确定，按表取是确定性的，不依赖检索召回。
 
     e2s 在导入时会跑两道关（LLM 生成 → 另一轮 LLM 复核 + 编造引用核对），
     通过后才落盘到 kept。这些规则是"本库特有"的（通用常识由代码统一处理，
@@ -104,6 +109,9 @@ def load_db_rules(db, catalog_dir=None):
             continue
         # 引用测试残留表的规则一律不进 prompt（读时兜底，防止旧 _rules.json 里带着）
         if any(_is_residue_table(t) for t in tabs):
+            continue
+        # 按表过滤：声明了表且与本次选中的表无交集 → 这条规则这次用不到
+        if tables is not None and tabs and not (set(tabs) & set(tables)):
             continue
         out.append(txt)
     return out[:8]
@@ -174,7 +182,8 @@ def status_lines(sem):
     return out
 
 
-def build(db, semantics_dir=None, include_general=True, catalog_dir=None):
+def build(db, semantics_dir=None, include_general=True, catalog_dir=None,
+          tables=None):
     """生成红线文本。返回 (text, meta)。text 为空串表示无红线。
 
     组装顺序（按"换库后仍然成立"的稳定性递减）：
@@ -188,7 +197,7 @@ def build(db, semantics_dir=None, include_general=True, catalog_dir=None):
     """
     sem = load_semantics(db, semantics_dir)
     n_general = len(GENERAL_REDLINES) if include_general else 0
-    db_rules = load_db_rules(db, catalog_dir)
+    db_rules = load_db_rules(db, catalog_dir, tables=tables)
     groups = status_lines(sem)
     cap = budget()
 
@@ -234,13 +243,15 @@ def build(db, semantics_dir=None, include_general=True, catalog_dir=None):
                   "truncated": True, "budget": cap}
 
 
-def inject(prompt, db, semantics_dir=None, catalog_dir=None):
+def inject(prompt, db, semantics_dir=None, catalog_dir=None, tables=None):
     """把红线插到 prompt 的规则区之后、表结构之前。
 
     插在表结构**前面**的原因：模型按顺序读，红线在前更容易被遵守；
     而且表结构很长，放后面容易被"淹没"。
+
+    tables：本次选中的表。给定后只注入和这些表相关的本库规则（按表取，不靠检索）。
     """
-    text, meta = build(db, semantics_dir, catalog_dir=catalog_dir)
+    text, meta = build(db, semantics_dir, catalog_dir=catalog_dir, tables=tables)
     if not text:
         return prompt, meta
     block = "\n### 业务红线（必须遵守，优先级高于下面的表结构说明）\n%s\n" % text
