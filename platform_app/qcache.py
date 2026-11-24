@@ -315,21 +315,30 @@ def _tables_of(sql):
 
 # ---------------------------------------------------------------- 缓存
 
+def _stat_fp(path):
+    try:
+        st = os.stat(path)
+        return "%d-%d" % (int(st.st_mtime), st.st_size)
+    except OSError:
+        return "-"
+
+
 def data_version(catalog_dir, db):
-    """catalog 版本 = _index.json 的 (mtime, size)。
+    """数据版本 = catalog/_index.json + semantics/<db>.json 的 (mtime, size)。
 
     为什么用它：e2s 重新导入会重写 catalog，mtime 必然变化；平台和插件是两个
     进程，用文件指纹比让 e2s 反过来写平台库简单得多，也不引入耦合。
     版本变了旧模式就不再命中，让问题重新走一次 LLM 并按新结构沉淀。
+
+    2026-11-24 修：以前只看 _index.json。于是改语义层（口径/状态组）时缓存
+    不失效——用户改了「已支付」的口径，缓存里的旧 SQL 照样跑，数字不变。
+    现在把语义层文件也并进版本号（缺失按 "-" 处理，不影响老库）。
     """
     if not catalog_dir or not db:
         return ""
-    p = os.path.join(catalog_dir, db, "_index.json")
-    try:
-        st = os.stat(p)
-        return "%d-%d" % (int(st.st_mtime), st.st_size)
-    except OSError:
-        return ""
+    idx = _stat_fp(os.path.join(catalog_dir, db, "_index.json"))
+    sem = _stat_fp(os.path.join(os.path.dirname(catalog_dir), "semantics", db + ".json"))
+    return "%s|%s" % (idx, sem)
 
 
 class QueryCache(object):

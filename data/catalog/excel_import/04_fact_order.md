@@ -8,7 +8,7 @@
 | order_no | VARCHAR(64) | 订单编号 | SO202601050001 / SO202601070002 |
 | customer_id | INT | 客户 ID |  |
 | order_time | DATETIME | 下单时间 | 2026-01-05 / 2026-01-07 |
-| order_status | VARCHAR(32) | 状态 | completed / cancelled |
+| order_status | VARCHAR(32) | 状态 | completed / cancelled / closed / paid / pending_payment / refunded / shipped |
 | channel | VARCHAR(32) | 渠道 | app、h5、jd、miniprogram、pc、tmall |
 | total_amount | DECIMAL(18, 2) | 订单总金额（优惠前） |  |
 | discount_amount | DECIMAL(18, 2) | 优惠金额 | 0.00、20.00、100.00、200.00、300.00、500.00 |

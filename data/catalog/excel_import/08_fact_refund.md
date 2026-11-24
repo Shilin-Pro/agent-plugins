@@ -13,4 +13,4 @@
 | refund_amount | DECIMAL(18, 2) | 退款金额 | 0.00、89.90、219.00、397.90、500.00、799.00 |
 | apply_time | DATETIME | 申请时间 | 2026-02-25 / 2026-04-06 |
 | finish_time | DATETIME | 完成时间 | 2026-02-27 / 2026-04-09 |
-| refund_status | VARCHAR(32) | 退款状态 | completed / rejected |
+| refund_status | VARCHAR(32) | 退款状态 | completed / rejected / applied |

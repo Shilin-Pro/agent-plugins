@@ -135,10 +135,14 @@ def _real_tables(db):
     try:
         from plugins.nl2s import db as dbmod
         trunc = {}
+        # 只取 BASE TABLE：视图（v_xxx）e2s 不会写进 catalog，算成"缺表"就是噪音。
         rows, _c, err = dbmod.execute(
-            "SELECT TABLE_NAME AS t, COLUMN_NAME AS c"
-            " FROM information_schema.COLUMNS"
-            " WHERE TABLE_SCHEMA = '%s' ORDER BY TABLE_NAME, ORDINAL_POSITION"
+            "SELECT c.TABLE_NAME AS t, c.COLUMN_NAME AS c"
+            " FROM information_schema.COLUMNS c"
+            " JOIN information_schema.TABLES tb"
+            "   ON tb.TABLE_SCHEMA = c.TABLE_SCHEMA AND tb.TABLE_NAME = c.TABLE_NAME"
+            " WHERE c.TABLE_SCHEMA = '%s' AND tb.TABLE_TYPE = 'BASE TABLE'"
+            " ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION"
             % db.replace("'", "''"), db, _SCAN_LIMIT, truncation=trunc)
         if err:
             return None, None
@@ -147,7 +151,11 @@ def _real_tables(db):
             return None, None
         tables = {}
         for r in (rows or []):
-            tables.setdefault(r["t"], set()).add(r["c"])
+            name = str(r["t"])
+            # 内部表不进 catalog：下划线开头（_dml_audit）与自增序列表（*_seq）。
+            if name.startswith("_") or name.endswith("_seq"):
+                continue
+            tables.setdefault(name, set()).add(r["c"])
         return set(tables), tables
     except Exception:  # noqa: BLE001
         return None, None

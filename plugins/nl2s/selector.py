@@ -183,11 +183,12 @@ def _doc_of(t):
 
 
 def select_tables_detail(question, index, glossary=None, relations=None,
-                         k=3, max_tables=4, min_score=0.8):
+                         k=3, max_tables=4, min_score=0.8, supplement=None):
     """选表主逻辑。
 
     返回 dict:
       tables     选中表名（BM25 Top-k + 外键补全 + 连通性裁剪，最多 max_tables 张）
+      supplement_added  RAG 补进来的表（只补候选，不参与排序）
       scores     每张表的分数（含 glossary 加权）
       glossary   命中的业务术语条目
       fk_added   因外键补全追加的表
@@ -201,7 +202,7 @@ def select_tables_detail(question, index, glossary=None, relations=None,
     """
     tables = list((index or {}).get("tables") or [])
     empty = {"tables": [], "scores": {}, "glossary": [], "fk_added": [],
-             "join_hints": [], "top_score": 0.0}
+             "join_hints": [], "top_score": 0.0, "supplement_added": []}
     if not tables:
         return empty
 
@@ -262,11 +263,22 @@ def select_tables_detail(question, index, glossary=None, relations=None,
             picked.append(t)
             recalled.append(t)
 
+
     # 先裁剪到 max_tables（此时还不知道外键），再补外键，再裁一次
     picked = picked[:max_tables]
     picked = _with_fk(picked, relations, max_tables, scores)
     picked = _keep_connected(picked, relations, primary, scores)
     picked = picked[:max_tables]
+    # RAG 补表（2026-11-24 调整位置）：必须放在**最后一次裁剪之后**。
+    # 之前放在裁剪前，补进来的表会占名额，把本来该用的表挤掉（实测全覆盖从
+    # 95.3% 掉到 94.1%）。现在只填空位，绝不动已有排序——漏了是"少给"，
+    # 挤掉是"给错"。
+    supp_added = []
+    for t in (supplement or []):
+        t = str(t or "")
+        if t and t in scores and t not in picked and len(picked) < max_tables:
+            picked.append(t)
+            supp_added.append(t)
     # 主表必须排第一。实测：补外键后顺序被打乱，模型会把「各城市订单数」
     # 理解成对 05_fact_order_item（明细表，没有 city 列）分组，生成错 SQL。
     # 顺序本身就是给模型的强信号——第一个就是"问题主体"。
@@ -286,7 +298,8 @@ def select_tables_detail(question, index, glossary=None, relations=None,
     return {"tables": picked, "scores": scores, "glossary": hits,
             "fk_added": [n for n in picked if n in fk_set and n not in ranked[:k]],
             "join_hints": join_hints, "top_score": top_score,
-            "primary": primary, "fact_recalled": recalled}
+            "primary": primary, "fact_recalled": recalled,
+            "supplement_added": supp_added}
 
 
 def _is_fact(t):
@@ -519,8 +532,14 @@ def _keep_connected(picked, relations, primary, scores):
             if nb in picked and nb not in seen:
                 seen.add(nb)
                 stack.append(nb)
-    # 断开的分支直接剪掉（主表永远保留）
-    return [n for n in picked if n in seen]
+    kept = [n for n in picked if n in seen]
+    # 2026-11-24：主表判错时这里会把整组候选剪成一张。实测「最近一个月一共有多少订单」
+    # 主表被判成 01_dim_category（6.38 分 vs 订单表 3.27），到 04_fact_order 的链要经
+    # 明细表/商品表，而它们没入选 → 链断 → 其余 5 张全被剪掉，模型手里只剩一张无关维表。
+    # 只在"主表是维表且剪后不足 2 张"时回退：宁可多给两张，也别只剩一张。
+    if len(kept) < 2 and len(picked) >= 2 and _is_dim(primary):
+        return picked
+    return kept
 
 
 def fk_col_for(table):

@@ -10,6 +10,6 @@
 | pay_channel | VARCHAR(32) | 渠道 | alipay、balance、credit_card、unionpay、wechat |
 | pay_amount | DECIMAL(18, 2) | 支付金额 |  |
 | pay_time | DATETIME | 支付时间 | 2026-01-05 / 2026-01-07 |
-| pay_status | VARCHAR(32) | 支付状态 | success / failed |
+| pay_status | VARCHAR(32) | 支付状态 | success / failed / pending |
 | trade_no | VARCHAR(64) | 支付平台交易号 |  |
 | installments | INT | 分期期数 | 1、3 |

@@ -111,8 +111,11 @@ SEL_K = _env_int("NL2S_SELECT_K", 5, 1, 10)
 SEL_MAX_TABLES = _env_int("NL2S_SELECT_MAX_TABLES", 6, 1, 12)
 
 
-def run_select(question, catalog_dir, db):
-    """读 catalog + BM25 选表。返回 (detail, index)。"""
+def run_select(question, catalog_dir, db, supplement=None):
+    """读 catalog + BM25 选表。返回 (detail, index)。
+
+    supplement：RAG 检索到的表名，只补候选、不参与排序（见 selector 注释）。
+    """
     index = selector.load_index(catalog_dir, db)
     if not index:
         return None, None
@@ -120,7 +123,8 @@ def run_select(question, catalog_dir, db):
     relations = selector.load_relations(catalog_dir, db)
     detail = selector.select_tables_detail(question, index, glossary=glossary,
                                            relations=relations,
-                                           k=SEL_K, max_tables=SEL_MAX_TABLES)
+                                           k=SEL_K, max_tables=SEL_MAX_TABLES,
+                                           supplement=supplement)
     return detail, index
 
 
@@ -261,9 +265,33 @@ def _run(params, ctx):
     elif mres and mres.get("skip"):
         trace["stages"]["metric_skip"] = mres["skip"]
 
+    # ---- 阶段 a0：RAG 补表（2026-11-23）
+    # 只把向量库认识的表"补进候选"，不参与排序：BM25 决定主表，RAG 只补漏。
+    # 为什么不用向量：实测（85 条真实问法）关键词与向量结果完全相同，
+    # 但向量版 187ms/问、关键词 1.6ms/问——table 块本身含表名列名，关键词够用。
+    # 关掉：NL2S_SELECT_SUPPLEMENT=0。
+    supp_tables = []
+    if os.environ.get("NL2S_SELECT_SUPPLEMENT", "1") not in ("0", "false", "False"):
+        t0s = time.time()
+        try:
+            from pluginlib.schema_store import SchemaStore
+            st0 = SchemaStore()
+            try:
+                for r in st0.search_text(db, question, k=5,
+                                         kinds=("table",), embed=False):
+                    if r.get("table_name"):
+                        supp_tables.append(str(r["table_name"]))
+            finally:
+                st0.close()
+        except Exception as e:  # noqa: BLE001  补表失败绝不影响主链路
+            _trace(ctx, "RAG 补表失败：%s" % str(e)[:120])
+        trace["stages"]["supplement_ms"] = int((time.time() - t0s) * 1000)
+        if supp_tables:
+            trace["supplement"] = supp_tables[:6]
+
     # ---- 阶段 a：选表（纯 Python，不调 LLM）
     ta = time.time()
-    detail, index = run_select(question, catalog_dir, db)
+    detail, index = run_select(question, catalog_dir, db, supplement=supp_tables)
     select_ms = int((time.time() - ta) * 1000)
     trace["stages"]["select_ms"] = select_ms
 

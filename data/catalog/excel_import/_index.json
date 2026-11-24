@@ -284,6 +284,45 @@
         "状态日志",
         "订单状态"
       ]
+    },
+    {
+      "name": "product_event_log",
+      "rows": 301,
+      "cols": 10,
+      "zh_desc": "商品日志",
+      "keywords": [
+        "product",
+        "商品",
+        "event",
+        "product_event_log",
+        "主键",
+        "外键",
+        "时间"
+      ]
+    },
+    {
+      "name": "product_status_log",
+      "rows": 255,
+      "cols": 13,
+      "zh_desc": "商品/状态日志",
+      "keywords": [
+        "product",
+        "商品",
+        "status",
+        "状态",
+        "product_status_log",
+        "日志",
+        "编码",
+        "原状态",
+        "新状态",
+        "主键",
+        "外键",
+        "订单编号",
+        "仓库",
+        "时间",
+        "创建时间"
+      ]
     }
-  ]
+  ],
+  "synced_at": "2026-11-24T13:46:21"
 }

@@ -14,6 +14,8 @@
 - **08_fact_refund**（退款/退货） — 6 行 / 10 列
 - **09_fact_review**（评价/评论/评分） — 16 行 / 9 列
 - **10_fact_order_status_log**（订单状态流转日志） — 43 行 / 6 列
+- **product_event_log**（商品日志） — 301 行 / 10 列
+- **product_status_log**（商品/状态日志） — 255 行 / 13 列
 
 ## 口径
 

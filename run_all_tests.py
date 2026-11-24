@@ -72,11 +72,15 @@ SUITES = [
     ("tests.unit.test_schema_store", "schema 知识块存储", "offline"),
     ("tests.unit.test_redlines", "业务红线固定注入", "offline"),
     ("tests.unit.test_selector_recall", "选表·事实表召回/主表判定", "offline"),
+    # 2026-11-23：拿平台缓存里的真实问法量选表召回（Top1/Top3/全覆盖）。
+    # 手写题集只有十几条且偏简单（92.9%），真实问法只有 83.5%——用这个盯回归。
+    ("plugins.nl2s.tests.eval_selection_recall", "选表召回·真实问法", "offline"),
     ("tests.unit.test_metric_fanout", "指标·粒度 fanout 守卫", "offline"),
     ("tests.unit.test_rbac_role_dbs", "RBAC·库级权限配置", "offline"),
     ("tests.unit.test_sql_review", "问题↔SQL 对齐审查", "offline"),
     ("tests.unit.test_llm_payload_core", "LLM 稳定性·思考/温度/seed", "offline"),
     ("tests.unit.test_catalog_fresh", "catalog 新鲜度校验器", "offline"),
+    ("tests.unit.test_stock_set", "库存绝对赋值·按名称+唯一性守卫", "offline"),
     ("tests.unit.test_eval_golden", "pass^k 评测器自测", "offline"),
     ("plugins.e2s.tests.test_protected_tables", "E2S 保护表·禁止静默 DROP", "offline"),
     ("plugins.e2s.tests.test_e2s_safety", "E2S dry_run·只读不写库", "offline"),
@@ -92,6 +96,8 @@ SUITES = [
     ("tests.team.test_kb_confirm", "团队验收·写确认卡片", "offline"),
     # 写操作的终态不能被"排版/记账失败"篡改：写成功了就必须显示成功。
     ("tests.team.test_confirm_terminal", "团队验收·写确认终态不可篡改", "offline"),
+    # 模板不存在时必须直接拒绝，不能先弹「确认执行」再报错。
+    ("tests.team.test_template_gate", "团队验收·写操作模板前置校验", "offline"),
     ("tests.team.test_gateway_contract", "团队验收·网关契约", "offline"),
 
     ("plugins.nl2s.tests.selftest_selector", "选表", "db"),

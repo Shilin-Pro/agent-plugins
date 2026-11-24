@@ -40,6 +40,16 @@ DESC_LLM_TIMEOUT = 120
 # 这些列名的「全部值」对写 SQL 没帮助，不列枚举
 SKIP_ENUM_HINTS = ("no", "code", "sn", "uuid", "url", "link", "time", "date",
                    "at", "id", "email", "content", "remark")
+# 2026-11-24 修：以前用 `hint in 列名` 的子串判断，短词会大面积误伤——
+# "status" 含 "at"、"paid" 含 "id"，于是**所有状态列都没被当成枚举**，
+# catalog 的「取值」只剩 2 个样例，看起来就像"枚举漂移"。
+# 现在按**词元**匹配：order_no / sku_code / changed_at 仍然跳过，status 不再误伤。
+_SKIP_ENUM_TOKENS = frozenset(SKIP_ENUM_HINTS)
+
+
+def _skip_enum_col(name):
+    toks = [t for t in re.split(r"[^a-z0-9]+", str(name).lower()) if t]
+    return any(t in _SKIP_ENUM_TOKENS for t in toks)
 
 # core.detect_relations 认为 fact/dim/log 这类词不表示业务实体
 _STOP_TOKENS = {"fact", "dim", "tbl", "table", "data", "info", "log", "sys",
@@ -191,7 +201,7 @@ def collect(engine, db, enum_cap=ENUM_CAP, sample_n=3):
                 if is_idish and not ndist:
                     ndist = _count_distinct(conn, db, tname, c["name"])
                 enum = []
-                if 2 <= ndist <= enum_cap and not any(k in low for k in SKIP_ENUM_HINTS):
+                if 2 <= ndist <= enum_cap and not _skip_enum_col(low):
                     enum = vals
                 cols.append({
                     "name": c["name"],
@@ -714,6 +724,83 @@ def _drop_residue_rules(rules):
     return kept, dropped
 
 
+_MD_COL = re.compile(r"^\|\s*([A-Za-z_][A-Za-z0-9_]*)\s*\|")
+
+
+def _md_columns(path):
+    """从单表 .md 抠列名。
+
+    只用于校验"旧规则的引用还在不在"，所以宁可少给也不误报：
+    读不到文件返回空集合，调用方会把该表当成"结构未知"而跳过校验。
+    不 import nl2s 的 catalog_fresh——e2s 不该反向依赖上层检索插件。
+    """
+    cols = set()
+    try:
+        with open(path, encoding="utf-8") as f:
+            for ln in f:
+                m = _MD_COL.match(ln.strip())
+                if m and m.group(1) != "字段":
+                    cols.add(m.group(1))
+    except OSError:
+        pass
+    return cols
+
+
+def _load_rule_file(path):
+    """读已有 _rules.json 的 kept。坏了/没有都返回 []，绝不抛。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    kept = data.get("kept") if isinstance(data, dict) else None
+    return [r for r in (kept or [])
+            if isinstance(r, dict) and str(r.get("text") or "").strip()]
+
+
+def _rule_refs_ok(rule, colmap):
+    """规则声明的表/列是否仍存在。只核声明清单，不核正文语义。"""
+    for t in (rule.get("tables") or []):
+        if str(t) not in colmap:
+            return False
+    for c in (rule.get("columns") or []):
+        c = str(c)
+        if "." in c:
+            t, col = c.split(".", 1)
+            t, col = t.strip(chr(96) + " "), col.strip(chr(96) + " ")
+            if t not in colmap or col not in colmap[t]:
+                return False
+        elif not any(c in cols for cols in colmap.values()):
+            return False
+    return True
+
+
+def _merge_rules(old, new, colmap, limit=RULES_MAX):
+    """旧规则优先，新规则补位；按正文去重；引用已失效的丢弃。
+
+    为什么旧优先：旧规则是**已经进过 prompt、被业务验证过**的知识（JOIN 键、
+    业务时间字段、is_deleted、销售额口径）。重新生成时 LLM 未必再造得出来，
+    而新规则通常只覆盖本次导入的表。所以"保旧、补新、去重、校验"。
+
+    去重用正文归一后的 hash，不用 id：id 是 r1..r8 的顺序号，每次生成都会重排。
+    """
+    out, seen, stale = [], set(), []
+    for r in list(old) + list(new):
+        txt = str(r.get("text") or "").strip()
+        if not txt:
+            continue
+        key = re.sub(r"\s+", "", txt)
+        if key in seen:
+            continue
+        if not _rule_refs_ok(r, colmap):
+            stale.append({"id": r.get("id"), "text": txt,
+                          "why": "引用在当前结构里已不存在"})
+            continue
+        seen.add(key)
+        out.append(r)
+    return out[:limit], stale
+
+
 def review_rules(rules, schema, core, trace=None):
     """阶段二：代码核对引用 + 另一个 LLM 复核语义，返回 (kept, dropped)。"""
     kept, dropped = [], []
@@ -1062,11 +1149,32 @@ def generate(core, db, catalog_dir, tables=None, trace=None, use_llm=True,
             if trace:
                 trace("剔除 %d 条引用测试残留表的规则" % len(dropped_residue))
 
+        # 2026-11-24 修：旧实现直接覆盖 _rules.json —— 局部导入时只按新表生成规则，
+        # 会把本库既有的业务规则（JOIN 键、业务时间字段、is_deleted、销售额口径）
+        # 整份冲掉；LLM 不可用时甚至写成空。改成"读旧 → 校验引用 → 去重合并 → 落盘"。
+        rules_path = os.path.join(db_dir, "_rules.json")
+        old_rules = _load_rule_file(rules_path)
+        # 校验用列清单：本次 schema（有列）+ 其余表的 md（抠列名）
+        colmap = {t: {c["name"] for c in (info.get("cols") or [])}
+                  for t, info in schema.items()}
+        need = [str(t.get("name") or "") for t in (index["tables"] or [])]
+        need += [str(t) for r in old_rules for t in (r.get("tables") or [])]
+        for name in need:
+            if not name or name in colmap:
+                continue
+            cols = _md_columns(os.path.join(db_dir, name + ".md"))
+            if cols:
+                colmap[name] = cols
+        rules, stale_rules = _merge_rules(old_rules, rules, colmap)
+        dropped_rules = list(dropped_rules or []) + stale_rules
+        if stale_rules and trace:
+            trace("规则合并：保留旧 %d 条，丢弃引用失效 %d 条"
+                  % (len(old_rules), len(stale_rules)))
+
         # 知识块在这里产出（schema/descs/index 都在手上，不用回读 md）
         chunks = build_chunks(db, schema, descs, semantics=semantics,
                               index_tables=index["tables"], rules=rules)
         # 规则落盘：可审计、可复用，也方便人工改写后再导入
-        rules_path = os.path.join(db_dir, "_rules.json")
         try:
             _atomic_write(rules_path, json.dumps(
                 {"db": db, "generated": bool(rules or dropped_rules),

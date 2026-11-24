@@ -302,7 +302,8 @@ def t_plugin_reguards_rewritten_sql():
         executed.clear()
         pl.dbmod.llm_available = lambda: True
         pl.generate_sql = lambda prompt, timeout_s=90: (base_sql, 1)
-        pl.run_select = lambda q, cd, db: (
+        # 2026-11-24：plugin._run 现在会传 supplement（RAG 补表），桩函数要跟上。
+        pl.run_select = lambda q, cd, db, supplement=None: (
             {"tables": ["03_dim_product"], "glossary": [], "join_hints": [],
              "fk_added": [], "top_score": 9.9}, {"tables": []})
         pl.sql_review.review_loop = lambda *a, **k: (a[1], {})

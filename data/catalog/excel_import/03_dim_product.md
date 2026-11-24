@@ -13,5 +13,5 @@
 | sale_price | DECIMAL(18, 2) | 售价（实际成交价） |  |
 | cost_price | DECIMAL(18, 2) | 成本价 |  |
 | stock_qty | INT | 库存数量 |  |
-| status | VARCHAR(32) | 状态 | on_sale / off_shelf |
+| status | VARCHAR(32) | 状态 | on_sale / off_shelf / out_of_stock |
 | created_at | DATETIME | 创建时间 | 2025-09-15 / 2025-09-20 |
