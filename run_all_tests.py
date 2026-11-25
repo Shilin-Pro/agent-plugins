@@ -142,6 +142,10 @@ SUITES = [
     ("tests.unit.test_t0t1_metrics", "T0/T1基线·schema", "offline"),
     # 2026-11-25：token 四类估算（决策/生成/总结/窗口）。
     ("tests.unit.test_token_calibration", "token·四类估算", "offline"),
+    # 2026-11-25：发布门禁——语义版本/权限范围/行级过滤/数据水位。
+    ("tests.unit.test_release_gate", "发布门禁·四项", "offline"),
+    # 2026-11-25：8 道错题口径修复（FAQ 条目已落地；LLM 生成效果待测）。
+    ("tests.unit.test_caliber_fixes", "错题口径修复·落库校验", "offline"),
     ("plugins.nl2s.tests.eval_metrics_200", "200 题评测", "db"),
     ("plugins.nl2s.catalog_fresh", "catalog 与真实库一致性", "db"),
     # 2026-11-24：同一口径在 semantics / FAQ / 词条表里有多份手写副本，

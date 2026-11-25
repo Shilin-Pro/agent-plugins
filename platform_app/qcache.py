@@ -339,7 +339,18 @@ def data_version(catalog_dir, db):
         return ""
     idx = _stat_fp(os.path.join(catalog_dir, db, "_index.json"))
     sem = _stat_fp(os.path.join(os.path.dirname(catalog_dir), "semantics", db + ".json"))
-    return "%s|%s" % (idx, sem)
+    # 2026-11-25：语义版本第三段接口径 Registry 的**内容指纹**。
+    # 只靠 mtime/size 有漏洞：`touch` 不改内容也会让缓存全废；反过来
+    # 复制/回滚之后 mtime 可能相同而内容已经不同。Registry 指纹按内容算，
+    # 四类口径（semantics/术语/红线/FAQ）任一变化都会让版本变。
+    # 平台本来就是直接 import 插件模块的（见 server.py 的 metrics/api 用法），
+    # 这里不新增耦合层；导入失败（裁剪部署）退回 "-"，不影响老库。
+    try:
+        from plugins.nl2s import semantics_registry as _reg
+        reg_fp = _reg.fingerprint(db)
+    except Exception:  # noqa: BLE001
+        reg_fp = "-"
+    return "%s|%s|%s" % (idx, sem, reg_fp)
 
 
 
