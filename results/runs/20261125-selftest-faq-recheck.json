@@ -1,0 +1,28 @@
+{
+ "run_id": "20261125-125430",
+ "generated_at": "2026-11-25T12:54:30+0800",
+ "commit": "0911996",
+ "dirty": false,
+ "argv": [
+  "--only",
+  "selftest_faq",
+  "--json",
+  "results/runs/20261125-selftest-faq-recheck.json"
+ ],
+ "groups": [
+  "offline"
+ ],
+ "suites": [
+  {
+   "module": "plugins.nl2s.tests.selftest_faq",
+   "label": "FAQ+RAG 口径知识层",
+   "ok": true,
+   "rc": 0,
+   "seconds": 1.5,
+   "fail_count": 0,
+   "fails": [],
+   "count_line": "",
+   "note": ""
+  }
+ ]
+}

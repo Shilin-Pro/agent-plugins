@@ -176,19 +176,25 @@ class DataWatermarkTest(unittest.TestCase):
         self.assertNotEqual(parts1[0], parts2[0],
                             "导入后 _index.json 变了，数据水位没变——缓存会拿旧行数回答")
 
-    def test_upsert_has_no_batch_watermark(self):
-        """钉住已知缺口：upsert 没有 _batch_id/_synced_at，做不了 mirror 删除。
+    def test_upsert_has_batch_watermark(self):
+        """水位线缺口已补（2026-11-25 切片 A）：_batch_id/_synced_at 已落地。
 
-        这条**故意断言"没有"**：缺口被补上时它会红，提醒同步更新
-        docs/增量更新-问题审查与API局限-20261124.md 与本文档。
+        原断言"故意断言没有"在 2026-11-25 被水位线实现翻转：
+        e2s 一次 run 一个 batch_id，写入行打 `_batch_id`/`_synced_at` 戳，
+        写后逐表对账（batch.verified）。mirror 软删（mode=mirror）仍未实现，
+        属后续切片；本条改为钉住"水位线存在且被使用"。
+        依据：plugins/e2s/plugin.py `_new_batch_id`/`_verify_batch_stamp`、
+        excel2mysql.py `ensure_watermark`、tests/e2s/tests/test_watermark.py。
         """
         src = os.path.join(_ROOT, "plugins", "e2s", "plugin.py")
         with open(src, "r", encoding="utf-8") as f:
             text = f.read()
-        self.assertNotIn("_batch_id", text,
-                         "e2s 已引入 _batch_id 水位线——请更新文档与这条断言")
-        self.assertNotIn("_synced_at", text,
-                         "e2s 已引入 _synced_at 水位线——请更新文档与这条断言")
+        self.assertIn("_batch_id", text,
+                      "e2s 水位线被移除——请恢复或更新 docs/增量更新 文档与这条断言")
+        self.assertIn("_synced_at", text,
+                      "e2s 水位线被移除——请恢复或更新 docs/增量更新 文档与这条断言")
+        self.assertIn("_verify_batch_stamp", text,
+                      "批次一致性对账被移除——批次提交与水位线必须可对账")
 
 
 if __name__ == "__main__":

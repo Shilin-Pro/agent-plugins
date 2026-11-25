@@ -374,7 +374,9 @@ def _check_upsert_shape(engine, db, tname, profiles):
     """增量前预检：表存在 + 列集合/大类一致。不一致拒绝，要求 mode=import。
 
     用户拍板的结构变更策略（2026-11-24）：不自动 ALTER TABLE、不隐式丢列。
-    增量语义必须窄且可预测。忽略物理列 _id/_imported_at。
+    增量语义必须窄且可预测。忽略物理列 _id/_imported_at 与水位线两列
+    _batch_id/_synced_at（2026-11-25：这两列由 ensure_watermark 幂等补齐，
+    不属于业务结构变更；文件里出现同名列反而要拦——见下）。
 
     返回 error 字符串；None 表示可以增量。
     """
@@ -388,10 +390,17 @@ def _check_upsert_shape(engine, db, tname, profiles):
     except Exception as e:  # noqa: BLE001
         return "读取现有表结构失败：%s" % e
 
-    physical = {"_id", "_imported_at"}
+    physical = {"_id", "_imported_at", "_batch_id", "_synced_at"}
     old_biz = {k: v for k, v in old.items() if k not in physical}
     new_biz = {p.name: str(p.dtype) for p in profiles
                if p.name not in physical}
+    # 文件里自带 _ 开头的系统列是另一种错：业务数据冒充系统列，
+    # 写进去会被 catalog 过滤（查不到），静默丢一列，所以这里要拦。
+    sys_clash = sorted(p.name for p in profiles
+                       if str(p.name).startswith("_"))
+    if sys_clash:
+        return ("文件列名 %s 与 e2s 系统列（下划线开头）冲突；"
+                "请重命名后再导入" % sys_clash)
 
     missing = sorted(set(new_biz) - set(old_biz))    # 新文件多出来
     gone = sorted(set(old_biz) - set(new_biz))       # 新文件缺了
@@ -445,6 +454,54 @@ def _dedup_by_key(df, key):
     dup_rows = int(s.duplicated(keep="last").sum())
     clean = df.drop_duplicates(subset=[key], keep="last").reset_index(drop=True)
     return clean, {"dropped": dup_rows, "null_rows": null_rows}
+
+
+def _new_batch_id():
+    """批次号：b + 本地时间戳 + 6 位随机，一次 e2s run 一个批次。
+
+    同一 run 写多张表共用同一个 batch_id——跨表撕裂（§2.1-4：订单进了、
+    明细没进）将来靠"同批次跨表"识别；现在先把号发出来。
+    """
+    import uuid
+    return "b%s-%s" % (time.strftime("%Y%m%d%H%M%S"), uuid.uuid4().hex[:6])
+
+
+def _verify_batch_stamp(engine, db, table, batch_id, expected):
+    """批次提交与数据水位线的一致性核对（2026-11-25 切片 A 的验收点）。
+
+    对账两条：
+      1. 库里 `_batch_id = 本批` 的行数 == 调用方报告的落库行数
+         （import: inserted 总数；upsert: inserted+updated——更新行也重新
+         打戳，所以两条路都等于"本批写到的行"）；
+      2. 这些行的 `_synced_at` 不得为 NULL。
+
+    不一致说明写入实际落点和报告不符（典型：P0-3 chunk 半写入——前几块
+    已 commit、后面 die）。判定结果如实进信封，不让"报成功但数据缺角"
+    继续静默。查询/断连等异常不算"不一致"，单独记 error 供排查。
+
+    已知盲区（如实记录）：计数对账发现不了"第二个 UNIQUE 索引把更新
+    打到别的行"（增量审查 P0-1）——那种情况行数恰好对得上，戳也打上了。
+    要堵它需要建索引前自检，属 §3 第一批-1，不在本切片。
+    """
+    from sqlalchemy import text
+    try:
+        with engine.connect() as c:
+            c.execute(text("USE `%s`" % db))
+            stamped = c.execute(text(
+                "SELECT COUNT(*) FROM `%s` WHERE `_batch_id` = :bid"
+                % table), {"bid": batch_id}).scalar()
+            null_ts = c.execute(text(
+                "SELECT COUNT(*) FROM `%s` WHERE `_batch_id` = :bid "
+                "AND `_synced_at` IS NULL" % table),
+                {"bid": batch_id}).scalar()
+        return {"table": table, "expected": int(expected),
+                "stamped": int(stamped or 0), "synced_null": int(null_ts or 0),
+                "consistent": int(stamped or 0) == int(expected)
+                              and int(null_ts or 0) == 0}
+    except Exception as e:                          # noqa: BLE001
+        return {"table": table, "expected": int(expected), "stamped": None,
+                "synced_null": None, "consistent": False,
+                "error": "%s: %s" % (type(e).__name__, e)}
 
 
 def table_name_for(stem, idx, par, table_param, n_files, n_usable,
@@ -623,6 +680,16 @@ def _run_impl(params, ctx, t0):
                    "、".join(hit)),
                 "确认要写入就传 overwrite=true；或从 E2S_PROTECTED_TABLES 里移除该表")
     created, db_failed = [], []
+    # ---- 7.0 数据水位线（2026-11-25）：一次 run 一个批次，跨表共用 ----
+    # 只在真写库时发号；inspect/dry_run 不产生批次。
+    batch_id = _new_batch_id()
+    synced_at = None
+    try:
+        import datetime as _dt
+        synced_at = _dt.datetime.now()
+    except Exception:                               # noqa: BLE001
+        synced_at = None
+    batch_tables = []
     try:
         for job in jobs:
             tname = job["table"]
@@ -654,32 +721,48 @@ def _run_impl(params, ctx, t0):
                             % (tname, key, dedup["null_rows"]),
                             "补齐主键值后重传，或用 mode=import 全量覆盖")
                     core.ensure_unique_key(engine, db, tname, key)
-                    stat = core.upsert_data(engine, db, tname, coerced, key=key)
+                    # 水位线：老表可能没有 _batch_id/_synced_at，幂等补列
+                    core.ensure_watermark(engine, db, tname)
+                    stat = core.upsert_data(engine, db, tname, coerced, key=key,
+                                            batch_id=batch_id,
+                                            synced_at=synced_at)
                     stat["dedup_dropped"] = dedup["dropped"]
+                    # 一致性对账：落库行数以库为准，不认内存计数
+                    verify = _verify_batch_stamp(
+                        engine, db, tname, batch_id,
+                        stat.get("stamped",
+                                 stat["inserted"] + stat["updated"]))
+                    batch_tables.append(dict(verify))
                     created.append({
                         "name": tname, "rows": stat["rows"],
                         "inserted": stat["inserted"], "updated": stat["updated"],
                         "dedup_dropped": dedup["dropped"],
                         "key": key,
+                        "batch_id": batch_id,
                         "cols": int(job["df"].shape[1]),
                         "file": job["file"], "sheet": job["sheet_name"],
                         "ddl": "(upsert: 未重建表结构)"})
-                    trace("增量 %s：新增 %d / 更新 %d / 去重丢弃 %d（键=%s）"
+                    trace("增量 %s：新增 %d / 更新 %d / 去重丢弃 %d（键=%s，批次=%s）"
                           % (tname, stat["inserted"], stat["updated"],
-                             dedup["dropped"], key))
+                             dedup["dropped"], key, batch_id))
                 else:
                     job["ddl"] = core.drop_and_create(
-                        engine, db, tname, job["profiles"])
+                        engine, db, tname, job["profiles"], add_batch=True)
                     coerced = core.coerce_for_mysql(job["df"], job["profiles"])
-                    n = core.insert_data(engine, db, tname, coerced)
+                    n = core.insert_data(engine, db, tname, coerced,
+                                         batch_id=batch_id, synced_at=synced_at)
+                    verify = _verify_batch_stamp(engine, db, tname,
+                                                 batch_id, int(n))
+                    batch_tables.append(dict(verify))
                     created.append({"name": tname, "rows": int(n),
                                     "cols": int(job["df"].shape[1]),
+                                    "batch_id": batch_id,
                                     "file": job["file"], "sheet": job["sheet_name"],
                                     # DDL 带回去：页面上要能看见"到底建成了什么 SQL"，
                                     # 也便于贴给 DBA 复核。截断在服务端做。
                                     "ddl": job.get("ddl") or ""})
-                    trace("导入 %s：%d 行 x %d 列"
-                          % (tname, n, job["df"].shape[1]))
+                    trace("导入 %s：%d 行 x %d 列（批次=%s）"
+                          % (tname, n, job["df"].shape[1], batch_id))
             except SystemExit:
                 db_failed.append({"table": tname, "file": job["file"],
                                   "error": "写入失败（core.die）"})
@@ -750,6 +833,21 @@ def _run_impl(params, ctx, t0):
         # 用户看到"导入成功"就以为全进来了（审计 P2 #24）。
         "partial": bool(all_failed or rejected),
     }
+    # ---- 9.1 批次与水位线（2026-11-25，additive 契约扩展）----
+    # verified=false ≠ ok:false：数据可能已部分落库，硬失败会掩盖
+    # failed_files 里已有的真相；对账结果如实带出，由调用方决策。
+    data["batch"] = {
+        "batch_id": batch_id,
+        "synced_at": synced_at.isoformat(sep=" ") if synced_at else None,
+        "verified": all(t.get("consistent") for t in batch_tables)
+        if batch_tables else None,
+        "tables": batch_tables,
+    }
+    bad = [t for t in batch_tables if not t.get("consistent")]
+    if bad:
+        data.setdefault("warnings", []).append(
+            "批次 %s 有 %d 张表水位线对账不一致（stamped≠expected 或 _synced_at 为空），"
+            "明细见 batch.tables——典型原因是分块写入中途失败" % (batch_id, len(bad)))
     if all_failed:
         data["warnings"] = ["%d 个文件/表导入失败，明细见 failed_files"
                             % len(all_failed)]

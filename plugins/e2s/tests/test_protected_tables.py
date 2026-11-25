@@ -53,14 +53,16 @@ class FakeCore(object):
     def ensure_database(self, *a, **k):
         self.calls.append("ensure_database")
 
-    def drop_and_create(self, engine, db, table, profiles):
+    def drop_and_create(self, engine, db, table, profiles, **k):
+        # 2026-11-25 起会带 add_batch=True（水位线），fake 只管记录调用
         self.calls.append("drop_and_create:%s" % table)
         return "CREATE TABLE `%s` (...)" % table
 
     def coerce_for_mysql(self, df, profiles):
         return df
 
-    def insert_data(self, engine, db, table, df):
+    def insert_data(self, engine, db, table, df, **k):
+        # 2026-11-25 起会带 batch_id/synced_at（水位线打戳）
         self.calls.append("insert_data:%s" % table)
         return len(df)
 

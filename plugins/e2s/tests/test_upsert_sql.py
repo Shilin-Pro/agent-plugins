@@ -107,7 +107,8 @@ class UpsertDataTest(unittest.TestCase):
         stat = self.core.upsert_data(
             _engine(conn), "db", "04_fact_order", df, key="order_id")
         self.assertEqual(stat, {"inserted": 1, "updated": 1,
-                                "rows": 2, "key": "order_id"})
+                                "rows": 2, "key": "order_id",
+                                "batch_id": None, "stamped": 2})
         writes = [s for s, _ in conn.sqls if s.startswith("INSERT INTO")]
         self.assertEqual(len(writes), 1)
         self.assertIn("ON DUPLICATE KEY UPDATE", writes[0])

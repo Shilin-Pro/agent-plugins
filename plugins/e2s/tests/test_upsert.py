@@ -217,6 +217,7 @@ class UpsertFlowTest(unittest.TestCase):
              mock.patch.object(core, "insert_data",
                                side_effect=lambda *a, **k: calls.__setitem__("insert", 1)), \
              mock.patch.object(core, "ensure_unique_key"), \
+             mock.patch.object(core, "ensure_watermark", return_value=True), \
              mock.patch.object(core, "upsert_data",
                                side_effect=lambda *a, **k: (
                                    calls.__setitem__("upsert", 1), fake_stat)[1]), \
@@ -254,13 +255,17 @@ class UpsertFlowTest(unittest.TestCase):
             self.skipTest("缺 excel2mysql core: %s" % e)
 
         seen = {}
-        def _capture(engine, db, table, df, key=None):
+        def _capture(engine, db, table, df, key=None, batch_id=None,
+                     synced_at=None):
             seen["df"] = df.copy()
-            return {"inserted": 2, "updated": 0, "rows": len(df), "key": key}
+            seen["batch_id"] = batch_id
+            return {"inserted": 2, "updated": 0, "rows": len(df), "key": key,
+                    "batch_id": batch_id, "stamped": 2}
 
         with mock.patch.object(core, "make_engine", return_value=mock.Mock()), \
              mock.patch.object(core, "ensure_database"), \
              mock.patch.object(core, "ensure_unique_key"), \
+             mock.patch.object(core, "ensure_watermark", return_value=True), \
              mock.patch.object(core, "upsert_data", side_effect=_capture), \
              mock.patch.object(e2s, "_check_upsert_shape", return_value=None), \
              mock.patch.object(cat, "generate", return_value={
@@ -299,6 +304,7 @@ class UpsertFlowTest(unittest.TestCase):
              mock.patch.object(core, "ensure_database"), \
              mock.patch.object(core, "ensure_unique_key",
                                side_effect=lambda *a, **k: wrote.append("uniq")), \
+             mock.patch.object(core, "ensure_watermark", return_value=True), \
              mock.patch.object(core, "upsert_data",
                                side_effect=lambda *a, **k: wrote.append("upsert")), \
              mock.patch.object(e2s, "_check_upsert_shape",
