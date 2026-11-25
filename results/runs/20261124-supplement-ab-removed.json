@@ -1,0 +1,6432 @@
+{
+  "argv": [
+    "--json",
+    "results/runs/20261124-supplement-ab-removed.json"
+  ],
+  "sets": [
+    {
+      "label": "85 题真实问法",
+      "k": 5,
+      "max_tables": 6,
+      "off": {
+        "n": 85,
+        "hit": 85,
+        "noise_total": 337,
+        "noise_avg": 3.96,
+        "broken_q": 2
+      },
+      "on": {
+        "n": 85,
+        "hit": 85,
+        "noise_total": 339,
+        "noise_avg": 3.99,
+        "broken_q": 2
+      },
+      "rows": [
+        {
+          "q": "excel_import 库里各渠道的订单数",
+          "gt": [
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [
+            "04_fact_order",
+            "07_fact_shipment",
+            "product_status_log",
+            "02_dim_customer",
+            "05_fact_order_item"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "06_fact_payment",
+          "primary_on": "06_fact_payment",
+          "tables_off": [
+            "06_fact_payment",
+            "04_fact_order",
+            "05_fact_order_item",
+            "07_fact_shipment",
+            "02_dim_customer",
+            "03_dim_product"
+          ],
+          "tables_on": [
+            "06_fact_payment",
+            "04_fact_order",
+            "05_fact_order_item",
+            "07_fact_shipment",
+            "02_dim_customer",
+            "03_dim_product"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "06_fact_payment",
+              "07_fact_shipment"
+            ],
+            "avg_hop": 1.67,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "06_fact_payment",
+              "07_fact_shipment"
+            ],
+            "avg_hop": 1.67,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "04_fact_order",
+            "05_fact_order_item"
+          ]
+        },
+        {
+          "q": "excel_import 库里各城市订单数",
+          "gt": [
+            "02_dim_customer",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [
+            "04_fact_order",
+            "07_fact_shipment",
+            "product_status_log",
+            "02_dim_customer",
+            "05_fact_order_item"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "02_dim_customer",
+            "05_fact_order_item",
+            "07_fact_shipment",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "02_dim_customer",
+            "05_fact_order_item",
+            "07_fact_shipment",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "01_dim_category",
+              "03_dim_product",
+              "07_fact_shipment"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "01_dim_category",
+              "03_dim_product",
+              "07_fact_shipment"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "04_fact_order",
+            "02_dim_customer",
+            "05_fact_order_item"
+          ]
+        },
+        {
+          "q": "客户都在哪些城市",
+          "gt": [
+            "02_dim_customer"
+          ],
+          "supp": [
+            "02_dim_customer"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "02_dim_customer",
+          "primary_on": "02_dim_customer",
+          "tables_off": [
+            "02_dim_customer",
+            "04_fact_order",
+            "09_fact_review",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "tables_on": [
+            "02_dim_customer",
+            "04_fact_order",
+            "09_fact_review",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "01_dim_category",
+              "03_dim_product",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.4,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "01_dim_category",
+              "03_dim_product",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.4,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "02_dim_customer"
+          ]
+        },
+        {
+          "q": "工单量是多少",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "05_fact_order_item",
+          "primary_on": "05_fact_order_item",
+          "tables_off": [
+            "05_fact_order_item",
+            "04_fact_order",
+            "09_fact_review",
+            "03_dim_product",
+            "01_dim_category",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "05_fact_order_item",
+            "04_fact_order",
+            "09_fact_review",
+            "03_dim_product",
+            "01_dim_category",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": []
+        },
+        {
+          "q": "excel_import 库里一共有多少个订单",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [
+            "04_fact_order",
+            "07_fact_shipment",
+            "product_status_log",
+            "02_dim_customer",
+            "05_fact_order_item"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "09_fact_review",
+            "07_fact_shipment",
+            "02_dim_customer",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "09_fact_review",
+            "07_fact_shipment",
+            "02_dim_customer",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "07_fact_shipment",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "07_fact_shipment",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "04_fact_order"
+          ]
+        },
+        {
+          "q": "最近什么产品卖的最多",
+          "gt": [
+            "03_dim_product",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [
+            "03_dim_product"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "05_fact_order_item",
+          "primary_on": "05_fact_order_item",
+          "tables_off": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "2026年1月下的订单有多少",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [
+            "02_dim_customer",
+            "04_fact_order",
+            "01_dim_category",
+            "05_fact_order_item",
+            "10_fact_order_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "09_fact_review",
+            "08_fact_refund",
+            "05_fact_order_item",
+            "02_dim_customer",
+            "03_dim_product"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "09_fact_review",
+            "08_fact_refund",
+            "05_fact_order_item",
+            "02_dim_customer",
+            "03_dim_product"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "04_fact_order"
+          ]
+        },
+        {
+          "q": "最近一个月什么产品卖的最多",
+          "gt": [
+            "03_dim_product",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [
+            "03_dim_product"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "05_fact_order_item",
+          "primary_on": "05_fact_order_item",
+          "tables_off": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "最近一个月什么产品卖的最多",
+          "gt": [
+            "03_dim_product",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [
+            "03_dim_product"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "05_fact_order_item",
+          "primary_on": "05_fact_order_item",
+          "tables_off": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "最近一个月一共有多少订单",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "10_fact_order_status_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "01_dim_category",
+          "primary_on": "01_dim_category",
+          "tables_off": [
+            "01_dim_category",
+            "04_fact_order",
+            "09_fact_review",
+            "product_event_log",
+            "05_fact_order_item",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "01_dim_category",
+            "04_fact_order",
+            "09_fact_review",
+            "product_event_log",
+            "05_fact_order_item",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "05_fact_order_item",
+              "09_fact_review",
+              "product_event_log"
+            ],
+            "avg_hop": 18.17,
+            "broken": 1
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "05_fact_order_item",
+              "09_fact_review",
+              "product_event_log"
+            ],
+            "avg_hop": 18.17,
+            "broken": 1
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "04_fact_order"
+          ]
+        },
+        {
+          "q": "excel_import库里面各产品库存",
+          "gt": [
+            "03_dim_product"
+          ],
+          "supp": [
+            "04_fact_order",
+            "07_fact_shipment",
+            "02_dim_customer",
+            "03_dim_product",
+            "product_event_log"
+          ],
+          "effective": [
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "added": [
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "dropped": [],
+          "primary_off": "03_dim_product",
+          "primary_on": "03_dim_product",
+          "tables_off": [
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "tables_on": [
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 1,
+            "noise_tables": [
+              "01_dim_category"
+            ],
+            "avg_hop": 0.5,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order"
+            ],
+            "avg_hop": 1.25,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "一级分类下各有多少商品",
+          "gt": [
+            "01_dim_category",
+            "03_dim_product"
+          ],
+          "supp": [
+            "01_dim_category",
+            "03_dim_product",
+            "product_event_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "01_dim_category",
+          "primary_on": "01_dim_category",
+          "tables_off": [
+            "01_dim_category",
+            "03_dim_product",
+            "09_fact_review",
+            "04_fact_order",
+            "08_fact_refund",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "01_dim_category",
+            "03_dim_product",
+            "09_fact_review",
+            "04_fact_order",
+            "08_fact_refund",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 2.0,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 2.0,
+            "broken": 0
+          },
+          "supp_ms": 6.0,
+          "supp_in_gt": [
+            "01_dim_category",
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "2026年5月下的订单有多少",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [
+            "02_dim_customer",
+            "04_fact_order",
+            "01_dim_category",
+            "05_fact_order_item",
+            "10_fact_order_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "09_fact_review",
+            "08_fact_refund",
+            "10_fact_order_status_log",
+            "02_dim_customer",
+            "03_dim_product"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "09_fact_review",
+            "08_fact_refund",
+            "10_fact_order_status_log",
+            "02_dim_customer",
+            "03_dim_product"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "08_fact_refund",
+              "09_fact_review",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "08_fact_refund",
+              "09_fact_review",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "04_fact_order"
+          ]
+        },
+        {
+          "q": "2026年4月下的订单有多少",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [
+            "02_dim_customer",
+            "04_fact_order",
+            "01_dim_category",
+            "05_fact_order_item",
+            "10_fact_order_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "09_fact_review",
+            "08_fact_refund",
+            "10_fact_order_status_log",
+            "02_dim_customer",
+            "03_dim_product"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "09_fact_review",
+            "08_fact_refund",
+            "10_fact_order_status_log",
+            "02_dim_customer",
+            "03_dim_product"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "08_fact_refund",
+              "09_fact_review",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "08_fact_refund",
+              "09_fact_review",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "04_fact_order"
+          ]
+        },
+        {
+          "q": "查一下有没有订单号为1234的订单",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [
+            "product_status_log",
+            "02_dim_customer",
+            "04_fact_order",
+            "05_fact_order_item",
+            "10_fact_order_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "09_fact_review",
+            "06_fact_payment",
+            "08_fact_refund",
+            "07_fact_shipment",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "09_fact_review",
+            "06_fact_payment",
+            "08_fact_refund",
+            "07_fact_shipment",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "06_fact_payment",
+              "07_fact_shipment",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 0.83,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "06_fact_payment",
+              "07_fact_shipment",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 0.83,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "04_fact_order"
+          ]
+        },
+        {
+          "q": "上个月卖的最多的产品",
+          "gt": [
+            "03_dim_product",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [
+            "03_dim_product"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "05_fact_order_item",
+          "primary_on": "05_fact_order_item",
+          "tables_off": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "这个月什么产品利润最高",
+          "gt": [
+            "03_dim_product",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [
+            "03_dim_product"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "05_fact_order_item",
+          "primary_on": "05_fact_order_item",
+          "tables_off": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "上月销售额呢",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "03_dim_product",
+            "08_fact_refund",
+            "01_dim_category",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "03_dim_product",
+            "08_fact_refund",
+            "01_dim_category",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": []
+        },
+        {
+          "q": "excel_import 库里订单 SO202601050001 什么状态",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [
+            "04_fact_order",
+            "product_event_log",
+            "product_status_log",
+            "02_dim_customer",
+            "01_dim_category"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "product_status_log",
+          "primary_on": "product_status_log",
+          "tables_off": [
+            "product_status_log",
+            "04_fact_order",
+            "07_fact_shipment",
+            "10_fact_order_status_log",
+            "08_fact_refund",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "product_status_log",
+            "04_fact_order",
+            "07_fact_shipment",
+            "10_fact_order_status_log",
+            "08_fact_refund",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "07_fact_shipment",
+              "08_fact_refund",
+              "10_fact_order_status_log",
+              "product_status_log"
+            ],
+            "avg_hop": 82.5,
+            "broken": 5
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "07_fact_shipment",
+              "08_fact_refund",
+              "10_fact_order_status_log",
+              "product_status_log"
+            ],
+            "avg_hop": 82.5,
+            "broken": 5
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "04_fact_order"
+          ]
+        },
+        {
+          "q": "看看\"一级分类 = 母婴玩具\"有哪些记录",
+          "gt": [
+            "01_dim_category"
+          ],
+          "supp": [
+            "01_dim_category"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "01_dim_category",
+          "primary_on": "01_dim_category",
+          "tables_off": [
+            "01_dim_category",
+            "03_dim_product",
+            "09_fact_review",
+            "02_dim_customer",
+            "04_fact_order"
+          ],
+          "tables_on": [
+            "01_dim_category",
+            "03_dim_product",
+            "09_fact_review",
+            "02_dim_customer",
+            "04_fact_order"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.8,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.8,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "01_dim_category"
+          ]
+        },
+        {
+          "q": "有哪些产品",
+          "gt": [
+            "03_dim_product"
+          ],
+          "supp": [
+            "03_dim_product"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "03_dim_product",
+          "primary_on": "03_dim_product",
+          "tables_off": [
+            "03_dim_product",
+            "09_fact_review",
+            "04_fact_order",
+            "01_dim_category",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "03_dim_product",
+            "09_fact_review",
+            "04_fact_order",
+            "01_dim_category",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "母婴玩具有哪些产品",
+          "gt": [
+            "01_dim_category",
+            "03_dim_product"
+          ],
+          "supp": [
+            "03_dim_product"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "03_dim_product",
+          "primary_on": "03_dim_product",
+          "tables_off": [
+            "03_dim_product",
+            "09_fact_review",
+            "04_fact_order",
+            "01_dim_category",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "03_dim_product",
+            "09_fact_review",
+            "04_fact_order",
+            "01_dim_category",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "本月联想小新电脑买了多少台",
+          "gt": [
+            "03_dim_product",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "03_dim_product",
+          "primary_on": "03_dim_product",
+          "tables_off": [
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "05_fact_order_item",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "05_fact_order_item",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": []
+        },
+        {
+          "q": "转了多少钱",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "10_fact_order_status_log",
+          "primary_on": "10_fact_order_status_log",
+          "tables_off": [
+            "10_fact_order_status_log",
+            "04_fact_order",
+            "08_fact_refund",
+            "05_fact_order_item",
+            "02_dim_customer",
+            "03_dim_product"
+          ],
+          "tables_on": [
+            "10_fact_order_status_log",
+            "04_fact_order",
+            "08_fact_refund",
+            "05_fact_order_item",
+            "02_dim_customer",
+            "03_dim_product"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "08_fact_refund",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 1.67,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "08_fact_refund",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 1.67,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": []
+        },
+        {
+          "q": "联想小新电脑上个月赚到了多少钱",
+          "gt": [
+            "03_dim_product",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "03_dim_product",
+          "primary_on": "03_dim_product",
+          "tables_off": [
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "08_fact_refund",
+            "05_fact_order_item",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "08_fact_refund",
+            "05_fact_order_item",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": []
+        },
+        {
+          "q": "联想小新电脑上个月利润",
+          "gt": [
+            "03_dim_product",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "03_dim_product",
+          "primary_on": "03_dim_product",
+          "tables_off": [
+            "03_dim_product",
+            "01_dim_category",
+            "05_fact_order_item",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "03_dim_product",
+            "01_dim_category",
+            "05_fact_order_item",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": []
+        },
+        {
+          "q": "联想小新电脑成本是多少",
+          "gt": [
+            "03_dim_product"
+          ],
+          "supp": [],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "03_dim_product",
+          "primary_on": "03_dim_product",
+          "tables_off": [
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "05_fact_order_item",
+            "09_fact_review",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "05_fact_order_item",
+            "09_fact_review",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": []
+        },
+        {
+          "q": "联想小新电脑售出价格是多少",
+          "gt": [
+            "03_dim_product"
+          ],
+          "supp": [],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "03_dim_product",
+          "primary_on": "03_dim_product",
+          "tables_off": [
+            "03_dim_product",
+            "01_dim_category",
+            "09_fact_review",
+            "05_fact_order_item",
+            "08_fact_refund",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "03_dim_product",
+            "01_dim_category",
+            "09_fact_review",
+            "05_fact_order_item",
+            "08_fact_refund",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "05_fact_order_item",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "05_fact_order_item",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": []
+        },
+        {
+          "q": "小新电脑利润是多少",
+          "gt": [
+            "01_dim_category",
+            "03_dim_product"
+          ],
+          "supp": [],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "05_fact_order_item",
+          "primary_on": "05_fact_order_item",
+          "tables_off": [
+            "05_fact_order_item",
+            "04_fact_order",
+            "03_dim_product",
+            "02_dim_customer",
+            "01_dim_category"
+          ],
+          "tables_on": [
+            "05_fact_order_item",
+            "04_fact_order",
+            "03_dim_product",
+            "02_dim_customer",
+            "01_dim_category"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": []
+        },
+        {
+          "q": "上月利润最高的产品",
+          "gt": [
+            "03_dim_product",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [
+            "03_dim_product"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "05_fact_order_item",
+          "primary_on": "05_fact_order_item",
+          "tables_off": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "excel_import 库里一共有多少个订单",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [
+            "04_fact_order",
+            "07_fact_shipment",
+            "product_status_log",
+            "02_dim_customer",
+            "05_fact_order_item"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "09_fact_review",
+            "07_fact_shipment",
+            "02_dim_customer",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "09_fact_review",
+            "07_fact_shipment",
+            "02_dim_customer",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "07_fact_shipment",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "07_fact_shipment",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "04_fact_order"
+          ]
+        },
+        {
+          "q": "上个月卖的最多的产品",
+          "gt": [
+            "03_dim_product",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [
+            "03_dim_product"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "05_fact_order_item",
+          "primary_on": "05_fact_order_item",
+          "tables_off": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "上个月卖出了什么产品",
+          "gt": [
+            "03_dim_product",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [
+            "03_dim_product"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "05_fact_order_item",
+          "primary_on": "05_fact_order_item",
+          "tables_off": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "09_fact_review",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "09_fact_review",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "上个月利润最大的产品",
+          "gt": [
+            "03_dim_product",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [
+            "03_dim_product"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "05_fact_order_item",
+          "primary_on": "05_fact_order_item",
+          "tables_off": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "supp_ms": 11.1,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "那他的成本和售价分别是多少",
+          "gt": [
+            "03_dim_product"
+          ],
+          "supp": [],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "03_dim_product",
+          "primary_on": "03_dim_product",
+          "tables_off": [
+            "03_dim_product",
+            "09_fact_review",
+            "01_dim_category",
+            "02_dim_customer",
+            "04_fact_order"
+          ],
+          "tables_on": [
+            "03_dim_product",
+            "09_fact_review",
+            "01_dim_category",
+            "02_dim_customer",
+            "04_fact_order"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": []
+        },
+        {
+          "q": "本月库存较为紧张的产品",
+          "gt": [
+            "03_dim_product"
+          ],
+          "supp": [
+            "03_dim_product"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "03_dim_product",
+          "primary_on": "03_dim_product",
+          "tables_off": [
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "tables_on": [
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 1,
+            "noise_tables": [
+              "01_dim_category"
+            ],
+            "avg_hop": 0.5,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 1,
+            "noise_tables": [
+              "01_dim_category"
+            ],
+            "avg_hop": 0.5,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "商城现在在卖哪些商品？分别多少钱？",
+          "gt": [
+            "03_dim_product"
+          ],
+          "supp": [
+            "01_dim_category",
+            "03_dim_product",
+            "product_event_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "05_fact_order_item",
+          "primary_on": "05_fact_order_item",
+          "tables_off": [
+            "05_fact_order_item",
+            "02_dim_customer",
+            "03_dim_product",
+            "01_dim_category",
+            "09_fact_review",
+            "04_fact_order"
+          ],
+          "tables_on": [
+            "05_fact_order_item",
+            "02_dim_customer",
+            "03_dim_product",
+            "01_dim_category",
+            "09_fact_review",
+            "04_fact_order"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "金卡会员都是谁，在哪个城市？",
+          "gt": [
+            "02_dim_customer"
+          ],
+          "supp": [
+            "02_dim_customer"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "02_dim_customer",
+          "primary_on": "02_dim_customer",
+          "tables_off": [
+            "02_dim_customer",
+            "04_fact_order",
+            "09_fact_review",
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "tables_on": [
+            "02_dim_customer",
+            "04_fact_order",
+            "09_fact_review",
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "03_dim_product",
+              "04_fact_order",
+              "05_fact_order_item",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "03_dim_product",
+              "04_fact_order",
+              "05_fact_order_item",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "02_dim_customer"
+          ]
+        },
+        {
+          "q": "帮我查一下订单 SO202601050001 应付和实付各是多少钱",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [
+            "product_event_log",
+            "01_dim_category",
+            "02_dim_customer",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "06_fact_payment",
+            "02_dim_customer",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "06_fact_payment",
+            "02_dim_customer",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "06_fact_payment"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "06_fact_payment"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "04_fact_order"
+          ]
+        },
+        {
+          "q": "最近有哪些订单退款了？",
+          "gt": [
+            "04_fact_order",
+            "08_fact_refund"
+          ],
+          "supp": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "08_fact_refund",
+            "10_fact_order_status_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "08_fact_refund",
+          "primary_on": "08_fact_refund",
+          "tables_off": [
+            "08_fact_refund",
+            "05_fact_order_item",
+            "04_fact_order",
+            "09_fact_review",
+            "06_fact_payment",
+            "03_dim_product"
+          ],
+          "tables_on": [
+            "08_fact_refund",
+            "05_fact_order_item",
+            "04_fact_order",
+            "09_fact_review",
+            "06_fact_payment",
+            "03_dim_product"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "03_dim_product",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "03_dim_product",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "04_fact_order",
+            "08_fact_refund"
+          ]
+        },
+        {
+          "q": "订单都有些什么状态，各有多少单？",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [
+            "10_fact_order_status_log",
+            "product_status_log",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "10_fact_order_status_log",
+            "09_fact_review",
+            "08_fact_refund",
+            "02_dim_customer",
+            "03_dim_product"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "10_fact_order_status_log",
+            "09_fact_review",
+            "08_fact_refund",
+            "02_dim_customer",
+            "03_dim_product"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "08_fact_refund",
+              "09_fact_review",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "08_fact_refund",
+              "09_fact_review",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "04_fact_order"
+          ]
+        },
+        {
+          "q": "各个下单渠道的订单量怎么样？",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "10_fact_order_status_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "06_fact_payment",
+            "05_fact_order_item",
+            "08_fact_refund",
+            "10_fact_order_status_log",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "06_fact_payment",
+            "05_fact_order_item",
+            "08_fact_refund",
+            "10_fact_order_status_log",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "08_fact_refund",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 0.83,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "08_fact_refund",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 0.83,
+            "broken": 0
+          },
+          "supp_ms": 10.6,
+          "supp_in_gt": [
+            "04_fact_order"
+          ]
+        },
+        {
+          "q": "有没有 100 块以下的便宜商品？",
+          "gt": [
+            "03_dim_product"
+          ],
+          "supp": [
+            "product_event_log",
+            "01_dim_category",
+            "03_dim_product",
+            "08_fact_refund",
+            "10_fact_order_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "09_fact_review",
+            "08_fact_refund",
+            "03_dim_product",
+            "02_dim_customer",
+            "05_fact_order_item"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "09_fact_review",
+            "08_fact_refund",
+            "03_dim_product",
+            "02_dim_customer",
+            "05_fact_order_item"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "有没有差评？低分评价都说了什么？",
+          "gt": [
+            "09_fact_review"
+          ],
+          "supp": [
+            "09_fact_review"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "09_fact_review",
+          "primary_on": "09_fact_review",
+          "tables_off": [
+            "09_fact_review",
+            "04_fact_order",
+            "03_dim_product",
+            "01_dim_category",
+            "05_fact_order_item",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "09_fact_review",
+            "04_fact_order",
+            "03_dim_product",
+            "01_dim_category",
+            "05_fact_order_item",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order",
+              "05_fact_order_item"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order",
+              "05_fact_order_item"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "09_fact_review"
+          ]
+        },
+        {
+          "q": "支付宝支付成功的订单有哪些？",
+          "gt": [
+            "06_fact_payment"
+          ],
+          "supp": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "06_fact_payment",
+            "10_fact_order_status_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "06_fact_payment",
+          "primary_on": "06_fact_payment",
+          "tables_off": [
+            "06_fact_payment",
+            "04_fact_order",
+            "09_fact_review",
+            "08_fact_refund",
+            "05_fact_order_item",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "06_fact_payment",
+            "04_fact_order",
+            "09_fact_review",
+            "08_fact_refund",
+            "05_fact_order_item",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "06_fact_payment"
+          ]
+        },
+        {
+          "q": "退款金额最大的是哪一笔，什么原因？",
+          "gt": [
+            "08_fact_refund"
+          ],
+          "supp": [
+            "08_fact_refund"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "08_fact_refund",
+          "primary_on": "08_fact_refund",
+          "tables_off": [
+            "08_fact_refund",
+            "05_fact_order_item",
+            "04_fact_order",
+            "03_dim_product",
+            "02_dim_customer",
+            "01_dim_category"
+          ],
+          "tables_on": [
+            "08_fact_refund",
+            "05_fact_order_item",
+            "04_fact_order",
+            "03_dim_product",
+            "02_dim_customer",
+            "01_dim_category"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order",
+              "05_fact_order_item"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order",
+              "05_fact_order_item"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "08_fact_refund"
+          ]
+        },
+        {
+          "q": "深圳仓发出去的是哪些订单？",
+          "gt": [
+            "07_fact_shipment"
+          ],
+          "supp": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "10_fact_order_status_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "07_fact_shipment",
+          "primary_on": "07_fact_shipment",
+          "tables_off": [
+            "07_fact_shipment",
+            "04_fact_order",
+            "09_fact_review",
+            "02_dim_customer",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "tables_on": [
+            "07_fact_shipment",
+            "04_fact_order",
+            "09_fact_review",
+            "02_dim_customer",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 2.0,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 2.0,
+            "broken": 0
+          },
+          "supp_ms": 1.0,
+          "supp_in_gt": []
+        },
+        {
+          "q": "女性客户里哪些是金卡或钻石会员？",
+          "gt": [
+            "02_dim_customer"
+          ],
+          "supp": [
+            "02_dim_customer"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "02_dim_customer",
+          "primary_on": "02_dim_customer",
+          "tables_off": [
+            "02_dim_customer",
+            "09_fact_review",
+            "04_fact_order",
+            "05_fact_order_item",
+            "06_fact_payment",
+            "03_dim_product"
+          ],
+          "tables_on": [
+            "02_dim_customer",
+            "09_fact_review",
+            "04_fact_order",
+            "05_fact_order_item",
+            "06_fact_payment",
+            "03_dim_product"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "03_dim_product",
+              "04_fact_order",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "03_dim_product",
+              "04_fact_order",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "supp_ms": 1.0,
+          "supp_in_gt": [
+            "02_dim_customer"
+          ]
+        },
+        {
+          "q": "带图片的评价一共有多少条？",
+          "gt": [
+            "09_fact_review"
+          ],
+          "supp": [
+            "09_fact_review"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "09_fact_review",
+          "primary_on": "09_fact_review",
+          "tables_off": [
+            "09_fact_review",
+            "01_dim_category",
+            "03_dim_product",
+            "05_fact_order_item",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "09_fact_review",
+            "01_dim_category",
+            "03_dim_product",
+            "05_fact_order_item",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order",
+              "05_fact_order_item"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order",
+              "05_fact_order_item"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "supp_ms": 1.9,
+          "supp_in_gt": [
+            "09_fact_review"
+          ]
+        },
+        {
+          "q": "还有哪些订单在路上、没签收？",
+          "gt": [
+            "07_fact_shipment"
+          ],
+          "supp": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "10_fact_order_status_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "07_fact_shipment",
+          "primary_on": "07_fact_shipment",
+          "tables_off": [
+            "07_fact_shipment",
+            "04_fact_order",
+            "09_fact_review",
+            "05_fact_order_item",
+            "10_fact_order_status_log",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "07_fact_shipment",
+            "04_fact_order",
+            "09_fact_review",
+            "05_fact_order_item",
+            "10_fact_order_status_log",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "09_fact_review",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "09_fact_review",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": []
+        },
+        {
+          "q": "2 月之后新注册的客户有哪些？",
+          "gt": [
+            "02_dim_customer"
+          ],
+          "supp": [
+            "02_dim_customer"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "02_dim_customer",
+          "primary_on": "02_dim_customer",
+          "tables_off": [
+            "02_dim_customer",
+            "09_fact_review",
+            "04_fact_order",
+            "08_fact_refund",
+            "03_dim_product",
+            "05_fact_order_item"
+          ],
+          "tables_on": [
+            "02_dim_customer",
+            "09_fact_review",
+            "04_fact_order",
+            "08_fact_refund",
+            "03_dim_product",
+            "05_fact_order_item"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "03_dim_product",
+              "04_fact_order",
+              "05_fact_order_item",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "03_dim_product",
+              "04_fact_order",
+              "05_fact_order_item",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "supp_ms": 0.6,
+          "supp_in_gt": [
+            "02_dim_customer"
+          ]
+        },
+        {
+          "q": "各种支付方式的笔数和金额分别是多少？",
+          "gt": [
+            "06_fact_payment"
+          ],
+          "supp": [
+            "06_fact_payment"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "06_fact_payment",
+          "primary_on": "06_fact_payment",
+          "tables_off": [
+            "06_fact_payment",
+            "04_fact_order",
+            "05_fact_order_item",
+            "02_dim_customer",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "tables_on": [
+            "06_fact_payment",
+            "04_fact_order",
+            "05_fact_order_item",
+            "02_dim_customer",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order",
+              "05_fact_order_item"
+            ],
+            "avg_hop": 2.0,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order",
+              "05_fact_order_item"
+            ],
+            "avg_hop": 2.0,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "06_fact_payment"
+          ]
+        },
+        {
+          "q": "每个客户下了几单、一共消费了多少钱？",
+          "gt": [
+            "02_dim_customer",
+            "04_fact_order"
+          ],
+          "supp": [
+            "01_dim_category",
+            "02_dim_customer"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "02_dim_customer",
+            "08_fact_refund",
+            "09_fact_review",
+            "05_fact_order_item",
+            "03_dim_product"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "02_dim_customer",
+            "08_fact_refund",
+            "09_fact_review",
+            "05_fact_order_item",
+            "03_dim_product"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "03_dim_product",
+              "05_fact_order_item",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "03_dim_product",
+              "05_fact_order_item",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "02_dim_customer"
+          ]
+        },
+        {
+          "q": "订单 3002 里都买了些什么？",
+          "gt": [
+            "03_dim_product",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [
+            "02_dim_customer",
+            "04_fact_order",
+            "05_fact_order_item",
+            "10_fact_order_status_log",
+            "product_event_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "10_fact_order_status_log",
+            "08_fact_refund",
+            "05_fact_order_item",
+            "02_dim_customer",
+            "03_dim_product"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "10_fact_order_status_log",
+            "08_fact_refund",
+            "05_fact_order_item",
+            "02_dim_customer",
+            "03_dim_product"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "02_dim_customer",
+              "08_fact_refund",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "02_dim_customer",
+              "08_fact_refund",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "supp_ms": 1.2,
+          "supp_in_gt": [
+            "04_fact_order",
+            "05_fact_order_item"
+          ]
+        },
+        {
+          "q": "每个商品分类下各有多少商品？",
+          "gt": [
+            "01_dim_category",
+            "03_dim_product"
+          ],
+          "supp": [
+            "01_dim_category",
+            "03_dim_product",
+            "product_event_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "01_dim_category",
+          "primary_on": "01_dim_category",
+          "tables_off": [
+            "01_dim_category",
+            "03_dim_product",
+            "09_fact_review",
+            "02_dim_customer",
+            "04_fact_order"
+          ],
+          "tables_on": [
+            "01_dim_category",
+            "03_dim_product",
+            "09_fact_review",
+            "02_dim_customer",
+            "04_fact_order"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.8,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.8,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "01_dim_category",
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "各品牌的商品数和平均售价是多少？",
+          "gt": [
+            "03_dim_product"
+          ],
+          "supp": [
+            "01_dim_category",
+            "03_dim_product",
+            "product_event_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "03_dim_product",
+          "primary_on": "03_dim_product",
+          "tables_off": [
+            "03_dim_product",
+            "05_fact_order_item",
+            "09_fact_review",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "03_dim_product",
+            "05_fact_order_item",
+            "09_fact_review",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "已经签收的订单，各快递公司分别送了多少单？",
+          "gt": [
+            "07_fact_shipment"
+          ],
+          "supp": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "07_fact_shipment",
+            "10_fact_order_status_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "07_fact_shipment",
+          "primary_on": "07_fact_shipment",
+          "tables_off": [
+            "07_fact_shipment",
+            "04_fact_order",
+            "09_fact_review",
+            "08_fact_refund",
+            "06_fact_payment",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "07_fact_shipment",
+            "04_fact_order",
+            "09_fact_review",
+            "08_fact_refund",
+            "06_fact_payment",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "06_fact_payment",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "06_fact_payment",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "07_fact_shipment"
+          ]
+        },
+        {
+          "q": "买过苹果产品的客户都有谁？",
+          "gt": [
+            "02_dim_customer",
+            "03_dim_product",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [
+            "02_dim_customer",
+            "03_dim_product"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "03_dim_product",
+          "primary_on": "03_dim_product",
+          "tables_off": [
+            "03_dim_product",
+            "02_dim_customer",
+            "09_fact_review",
+            "04_fact_order",
+            "10_fact_order_status_log",
+            "05_fact_order_item"
+          ],
+          "tables_on": [
+            "03_dim_product",
+            "02_dim_customer",
+            "09_fact_review",
+            "04_fact_order",
+            "10_fact_order_status_log",
+            "05_fact_order_item"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "09_fact_review",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "09_fact_review",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "02_dim_customer",
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "每个客户平均给商品打几分？",
+          "gt": [
+            "09_fact_review"
+          ],
+          "supp": [
+            "01_dim_category",
+            "02_dim_customer",
+            "03_dim_product",
+            "product_event_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "02_dim_customer",
+          "primary_on": "02_dim_customer",
+          "tables_off": [
+            "02_dim_customer",
+            "09_fact_review",
+            "04_fact_order",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "tables_on": [
+            "02_dim_customer",
+            "09_fact_review",
+            "04_fact_order",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order"
+            ],
+            "avg_hop": 1.4,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order"
+            ],
+            "avg_hop": 1.4,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": []
+        },
+        {
+          "q": "消费金额忘记算了，应该统计和订单状态一样的订单",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [
+            "10_fact_order_status_log",
+            "product_status_log",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "10_fact_order_status_log",
+            "08_fact_refund",
+            "06_fact_payment",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "10_fact_order_status_log",
+            "08_fact_refund",
+            "06_fact_payment",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "08_fact_refund",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 0.83,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "08_fact_refund",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 0.83,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "04_fact_order"
+          ]
+        },
+        {
+          "q": "哪些订单支付失败了，对应客户是谁？",
+          "gt": [
+            "04_fact_order",
+            "06_fact_payment"
+          ],
+          "supp": [
+            "02_dim_customer",
+            "04_fact_order",
+            "05_fact_order_item",
+            "06_fact_payment",
+            "10_fact_order_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "06_fact_payment",
+          "primary_on": "06_fact_payment",
+          "tables_off": [
+            "06_fact_payment",
+            "04_fact_order",
+            "02_dim_customer",
+            "09_fact_review",
+            "08_fact_refund",
+            "03_dim_product"
+          ],
+          "tables_on": [
+            "06_fact_payment",
+            "04_fact_order",
+            "02_dim_customer",
+            "09_fact_review",
+            "08_fact_refund",
+            "03_dim_product"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.67,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.67,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "04_fact_order",
+            "06_fact_payment"
+          ]
+        },
+        {
+          "q": "退款的订单都是谁、什么原因、退了多少钱？",
+          "gt": [
+            "04_fact_order",
+            "08_fact_refund"
+          ],
+          "supp": [
+            "08_fact_refund",
+            "04_fact_order",
+            "05_fact_order_item",
+            "10_fact_order_status_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "08_fact_refund",
+          "primary_on": "08_fact_refund",
+          "tables_off": [
+            "08_fact_refund",
+            "05_fact_order_item",
+            "04_fact_order",
+            "10_fact_order_status_log",
+            "06_fact_payment",
+            "03_dim_product"
+          ],
+          "tables_on": [
+            "08_fact_refund",
+            "05_fact_order_item",
+            "04_fact_order",
+            "10_fact_order_status_log",
+            "06_fact_payment",
+            "03_dim_product"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "03_dim_product",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "03_dim_product",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "supp_ms": 4.5,
+          "supp_in_gt": [
+            "08_fact_refund",
+            "04_fact_order"
+          ]
+        },
+        {
+          "q": "哪些商品卖得最好，卖了多少件？",
+          "gt": [
+            "03_dim_product",
+            "05_fact_order_item"
+          ],
+          "supp": [
+            "01_dim_category",
+            "03_dim_product",
+            "product_event_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "09_fact_review",
+          "primary_on": "09_fact_review",
+          "tables_off": [
+            "09_fact_review",
+            "08_fact_refund",
+            "03_dim_product",
+            "05_fact_order_item",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "09_fact_review",
+            "08_fact_refund",
+            "03_dim_product",
+            "05_fact_order_item",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "最贵的商品是哪个，什么品牌、属于哪个分类？",
+          "gt": [
+            "01_dim_category",
+            "03_dim_product"
+          ],
+          "supp": [
+            "01_dim_category",
+            "03_dim_product",
+            "product_event_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "03_dim_product",
+          "primary_on": "03_dim_product",
+          "tables_off": [
+            "03_dim_product",
+            "01_dim_category",
+            "09_fact_review",
+            "02_dim_customer",
+            "04_fact_order"
+          ],
+          "tables_on": [
+            "03_dim_product",
+            "01_dim_category",
+            "09_fact_review",
+            "02_dim_customer",
+            "04_fact_order"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "01_dim_category",
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "各仓库发了多少单，金额分别是多少？",
+          "gt": [
+            "04_fact_order",
+            "07_fact_shipment"
+          ],
+          "supp": [
+            "07_fact_shipment",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "07_fact_shipment",
+          "primary_on": "07_fact_shipment",
+          "tables_off": [
+            "07_fact_shipment",
+            "04_fact_order",
+            "06_fact_payment",
+            "08_fact_refund",
+            "05_fact_order_item",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "07_fact_shipment",
+            "04_fact_order",
+            "06_fact_payment",
+            "08_fact_refund",
+            "05_fact_order_item",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "02_dim_customer",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "02_dim_customer",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "07_fact_shipment"
+          ]
+        },
+        {
+          "q": "今年一季度每个月下了多少单？",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "08_fact_refund",
+            "05_fact_order_item",
+            "02_dim_customer",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "08_fact_refund",
+            "05_fact_order_item",
+            "02_dim_customer",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": []
+        },
+        {
+          "q": "评价最多的商品是哪些，评分怎么样？",
+          "gt": [
+            "03_dim_product",
+            "09_fact_review"
+          ],
+          "supp": [
+            "09_fact_review",
+            "01_dim_category",
+            "03_dim_product",
+            "product_event_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "09_fact_review",
+          "primary_on": "09_fact_review",
+          "tables_off": [
+            "09_fact_review",
+            "03_dim_product",
+            "01_dim_category",
+            "05_fact_order_item",
+            "02_dim_customer",
+            "04_fact_order"
+          ],
+          "tables_on": [
+            "09_fact_review",
+            "03_dim_product",
+            "01_dim_category",
+            "05_fact_order_item",
+            "02_dim_customer",
+            "04_fact_order"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "09_fact_review",
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "退货退款的分别是哪些商品？",
+          "gt": [
+            "03_dim_product",
+            "05_fact_order_item",
+            "08_fact_refund"
+          ],
+          "supp": [
+            "08_fact_refund",
+            "01_dim_category",
+            "03_dim_product",
+            "product_event_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "08_fact_refund",
+          "primary_on": "08_fact_refund",
+          "tables_off": [
+            "08_fact_refund",
+            "05_fact_order_item",
+            "01_dim_category",
+            "09_fact_review",
+            "03_dim_product",
+            "04_fact_order"
+          ],
+          "tables_on": [
+            "08_fact_refund",
+            "05_fact_order_item",
+            "01_dim_category",
+            "09_fact_review",
+            "03_dim_product",
+            "04_fact_order"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "01_dim_category",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "01_dim_category",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "supp_ms": 2.0,
+          "supp_in_gt": [
+            "08_fact_refund",
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "已完成的订单里有多少没用优惠券？",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "10_fact_order_status_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "08_fact_refund",
+            "09_fact_review",
+            "02_dim_customer",
+            "03_dim_product"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "08_fact_refund",
+            "09_fact_review",
+            "02_dim_customer",
+            "03_dim_product"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "04_fact_order"
+          ]
+        },
+        {
+          "q": "哪些订单的金额高于它所在渠道的平均水平？",
+          "gt": [
+            "06_fact_payment"
+          ],
+          "supp": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "10_fact_order_status_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "06_fact_payment",
+          "primary_on": "06_fact_payment",
+          "tables_off": [
+            "06_fact_payment",
+            "04_fact_order",
+            "05_fact_order_item",
+            "08_fact_refund",
+            "10_fact_order_status_log",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "06_fact_payment",
+            "04_fact_order",
+            "05_fact_order_item",
+            "08_fact_refund",
+            "10_fact_order_status_log",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "08_fact_refund",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "08_fact_refund",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": []
+        },
+        {
+          "q": "累计消费超过 3000 元的客户有哪些？",
+          "gt": [
+            "02_dim_customer",
+            "04_fact_order"
+          ],
+          "supp": [
+            "02_dim_customer",
+            "product_event_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "09_fact_review",
+          "primary_on": "09_fact_review",
+          "tables_off": [
+            "09_fact_review",
+            "02_dim_customer",
+            "04_fact_order",
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "tables_on": [
+            "09_fact_review",
+            "02_dim_customer",
+            "04_fact_order",
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "01_dim_category",
+              "03_dim_product",
+              "05_fact_order_item",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "01_dim_category",
+              "03_dim_product",
+              "05_fact_order_item",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "02_dim_customer"
+          ]
+        },
+        {
+          "q": "每个分类里最贵的商品是哪个？",
+          "gt": [
+            "01_dim_category",
+            "03_dim_product"
+          ],
+          "supp": [
+            "01_dim_category",
+            "03_dim_product",
+            "product_event_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "01_dim_category",
+          "primary_on": "01_dim_category",
+          "tables_off": [
+            "01_dim_category",
+            "03_dim_product",
+            "09_fact_review",
+            "02_dim_customer",
+            "04_fact_order"
+          ],
+          "tables_on": [
+            "01_dim_category",
+            "03_dim_product",
+            "09_fact_review",
+            "02_dim_customer",
+            "04_fact_order"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.8,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.8,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "01_dim_category",
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "有哪些在卖的商品还没有人评价过？",
+          "gt": [
+            "03_dim_product",
+            "09_fact_review"
+          ],
+          "supp": [
+            "01_dim_category",
+            "03_dim_product",
+            "09_fact_review",
+            "product_event_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "09_fact_review",
+          "primary_on": "09_fact_review",
+          "tables_off": [
+            "09_fact_review",
+            "03_dim_product",
+            "05_fact_order_item",
+            "04_fact_order",
+            "02_dim_customer",
+            "01_dim_category"
+          ],
+          "tables_on": [
+            "09_fact_review",
+            "03_dim_product",
+            "05_fact_order_item",
+            "04_fact_order",
+            "02_dim_customer",
+            "01_dim_category"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product",
+            "09_fact_review"
+          ]
+        },
+        {
+          "q": "哪些订单付款时失败过、但最后还是成交了？",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "06_fact_payment",
+            "10_fact_order_status_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "06_fact_payment",
+            "08_fact_refund",
+            "03_dim_product",
+            "05_fact_order_item",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "06_fact_payment",
+            "08_fact_refund",
+            "03_dim_product",
+            "05_fact_order_item",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "04_fact_order"
+          ]
+        },
+        {
+          "q": "哪些订单的状态变动超过了 3 次？",
+          "gt": [
+            "10_fact_order_status_log"
+          ],
+          "supp": [
+            "10_fact_order_status_log",
+            "product_status_log",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "10_fact_order_status_log",
+          "primary_on": "10_fact_order_status_log",
+          "tables_off": [
+            "10_fact_order_status_log",
+            "04_fact_order",
+            "08_fact_refund",
+            "06_fact_payment",
+            "02_dim_customer",
+            "05_fact_order_item"
+          ],
+          "tables_on": [
+            "10_fact_order_status_log",
+            "04_fact_order",
+            "08_fact_refund",
+            "06_fact_payment",
+            "02_dim_customer",
+            "05_fact_order_item"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "10_fact_order_status_log"
+          ]
+        },
+        {
+          "q": "各个渠道的支付成功率怎么样？",
+          "gt": [
+            "06_fact_payment"
+          ],
+          "supp": [
+            "06_fact_payment"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "06_fact_payment",
+          "primary_on": "06_fact_payment",
+          "tables_off": [
+            "06_fact_payment",
+            "04_fact_order",
+            "08_fact_refund",
+            "02_dim_customer",
+            "05_fact_order_item",
+            "03_dim_product"
+          ],
+          "tables_on": [
+            "06_fact_payment",
+            "04_fact_order",
+            "08_fact_refund",
+            "02_dim_customer",
+            "05_fact_order_item",
+            "03_dim_product"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order",
+              "05_fact_order_item",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.67,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order",
+              "05_fact_order_item",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.67,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "06_fact_payment"
+          ]
+        },
+        {
+          "q": "整单退款里，退款金额占实付比例最高的是哪几单？",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [
+            "08_fact_refund"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "05_fact_order_item",
+          "primary_on": "05_fact_order_item",
+          "tables_off": [
+            "05_fact_order_item",
+            "04_fact_order",
+            "08_fact_refund",
+            "06_fact_payment",
+            "03_dim_product",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "05_fact_order_item",
+            "04_fact_order",
+            "08_fact_refund",
+            "06_fact_payment",
+            "03_dim_product",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": []
+        },
+        {
+          "q": "消费金额最高的前三位客户是谁？",
+          "gt": [
+            "02_dim_customer",
+            "04_fact_order"
+          ],
+          "supp": [
+            "02_dim_customer"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "02_dim_customer",
+            "09_fact_review",
+            "05_fact_order_item",
+            "06_fact_payment",
+            "03_dim_product"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "02_dim_customer",
+            "09_fact_review",
+            "05_fact_order_item",
+            "06_fact_payment",
+            "03_dim_product"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "03_dim_product",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "03_dim_product",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "02_dim_customer"
+          ]
+        },
+        {
+          "q": "每个月的销售额和环比增长情况怎么样？",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "08_fact_refund",
+            "03_dim_product",
+            "02_dim_customer",
+            "01_dim_category"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "08_fact_refund",
+            "03_dim_product",
+            "02_dim_customer",
+            "01_dim_category"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": []
+        },
+        {
+          "q": "每个客户最近一次下单是什么时候？",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [
+            "02_dim_customer"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "02_dim_customer",
+            "09_fact_review",
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "02_dim_customer",
+            "09_fact_review",
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": []
+        },
+        {
+          "q": "手机数码这个大类下面都有哪些商品？",
+          "gt": [
+            "01_dim_category",
+            "03_dim_product"
+          ],
+          "supp": [
+            "01_dim_category",
+            "03_dim_product",
+            "product_event_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "01_dim_category",
+          "primary_on": "01_dim_category",
+          "tables_off": [
+            "01_dim_category",
+            "09_fact_review",
+            "05_fact_order_item",
+            "03_dim_product",
+            "02_dim_customer",
+            "04_fact_order"
+          ],
+          "tables_on": [
+            "01_dim_category",
+            "09_fact_review",
+            "05_fact_order_item",
+            "03_dim_product",
+            "02_dim_customer",
+            "04_fact_order"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.83,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.83,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "01_dim_category",
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "已完成的订单，从下单到完成平均要多久？",
+          "gt": [
+            "04_fact_order",
+            "08_fact_refund"
+          ],
+          "supp": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "10_fact_order_status_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "08_fact_refund",
+          "primary_on": "08_fact_refund",
+          "tables_off": [
+            "08_fact_refund",
+            "04_fact_order",
+            "03_dim_product",
+            "06_fact_payment",
+            "05_fact_order_item",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "08_fact_refund",
+            "04_fact_order",
+            "03_dim_product",
+            "06_fact_payment",
+            "05_fact_order_item",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "06_fact_payment"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "06_fact_payment"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "04_fact_order"
+          ]
+        },
+        {
+          "q": "最近什么产品卖的最多",
+          "gt": [
+            "03_dim_product",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [
+            "03_dim_product"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "05_fact_order_item",
+          "primary_on": "05_fact_order_item",
+          "tables_off": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "上个月卖的最多的产品",
+          "gt": [
+            "03_dim_product",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [
+            "03_dim_product"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "05_fact_order_item",
+          "primary_on": "05_fact_order_item",
+          "tables_off": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "上月卖出产品的所有信息",
+          "gt": [
+            "03_dim_product",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [
+            "03_dim_product"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "05_fact_order_item",
+          "primary_on": "05_fact_order_item",
+          "tables_off": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "09_fact_review",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "05_fact_order_item",
+            "03_dim_product",
+            "09_fact_review",
+            "01_dim_category",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        }
+      ],
+      "effective": 2,
+      "supp_total": 223,
+      "supp_ms_avg": 0.5
+    },
+    {
+      "label": "fresh-20261124",
+      "k": 5,
+      "max_tables": 6,
+      "off": {
+        "n": 10,
+        "hit": 10,
+        "noise_total": 38,
+        "noise_avg": 3.8,
+        "broken_q": 0
+      },
+      "on": {
+        "n": 10,
+        "hit": 10,
+        "noise_total": 38,
+        "noise_avg": 3.8,
+        "broken_q": 0
+      },
+      "rows": [
+        {
+          "q": "买过 Apple 产品的客户有几个",
+          "gt": [
+            "03_dim_product",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [
+            "08_fact_refund",
+            "02_dim_customer",
+            "03_dim_product",
+            "01_dim_category",
+            "04_fact_order"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "03_dim_product",
+          "primary_on": "03_dim_product",
+          "tables_off": [
+            "03_dim_product",
+            "02_dim_customer",
+            "09_fact_review",
+            "04_fact_order",
+            "05_fact_order_item",
+            "01_dim_category"
+          ],
+          "tables_on": [
+            "03_dim_product",
+            "02_dim_customer",
+            "09_fact_review",
+            "04_fact_order",
+            "05_fact_order_item",
+            "01_dim_category"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product",
+            "04_fact_order"
+          ]
+        },
+        {
+          "q": "哪些客户买过三只松鼠的东西（给出客户姓名）",
+          "gt": [
+            "02_dim_customer",
+            "03_dim_product",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [
+            "02_dim_customer"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "03_dim_product",
+          "primary_on": "03_dim_product",
+          "tables_off": [
+            "03_dim_product",
+            "02_dim_customer",
+            "09_fact_review",
+            "04_fact_order",
+            "10_fact_order_status_log",
+            "05_fact_order_item"
+          ],
+          "tables_on": [
+            "03_dim_product",
+            "02_dim_customer",
+            "09_fact_review",
+            "04_fact_order",
+            "10_fact_order_status_log",
+            "05_fact_order_item"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "09_fact_review",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "09_fact_review",
+              "10_fact_order_status_log"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "02_dim_customer"
+          ]
+        },
+        {
+          "q": "从来没有被卖出过的商品有几个",
+          "gt": [
+            "03_dim_product",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [
+            "01_dim_category",
+            "03_dim_product",
+            "product_event_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "09_fact_review",
+          "primary_on": "09_fact_review",
+          "tables_off": [
+            "09_fact_review",
+            "04_fact_order",
+            "03_dim_product",
+            "05_fact_order_item",
+            "02_dim_customer",
+            "01_dim_category"
+          ],
+          "tables_on": [
+            "09_fact_review",
+            "04_fact_order",
+            "03_dim_product",
+            "05_fact_order_item",
+            "02_dim_customer",
+            "01_dim_category"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "小米品牌的商品一共卖出去了多少钱（按明细行金额合计）",
+          "gt": [
+            "03_dim_product",
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "supp": [
+            "01_dim_category",
+            "03_dim_product",
+            "05_fact_order_item",
+            "product_event_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "03_dim_product",
+          "primary_on": "03_dim_product",
+          "tables_off": [
+            "03_dim_product",
+            "05_fact_order_item",
+            "08_fact_refund",
+            "04_fact_order",
+            "01_dim_category",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "03_dim_product",
+            "05_fact_order_item",
+            "08_fact_refund",
+            "04_fact_order",
+            "01_dim_category",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product",
+            "05_fact_order_item"
+          ]
+        },
+        {
+          "q": "iPhone 15 128G 蓝色的标价是多少",
+          "gt": [
+            "03_dim_product"
+          ],
+          "supp": [
+            "07_fact_shipment",
+            "product_status_log",
+            "02_dim_customer",
+            "04_fact_order",
+            "product_event_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "03_dim_product",
+          "primary_on": "03_dim_product",
+          "tables_off": [
+            "03_dim_product",
+            "09_fact_review",
+            "05_fact_order_item",
+            "04_fact_order",
+            "01_dim_category",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "03_dim_product",
+            "09_fact_review",
+            "05_fact_order_item",
+            "04_fact_order",
+            "01_dim_category",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": []
+        },
+        {
+          "q": "库存不到 20 件的商品有哪些（列出商品名和库存）",
+          "gt": [
+            "03_dim_product"
+          ],
+          "supp": [
+            "01_dim_category",
+            "02_dim_customer",
+            "04_fact_order",
+            "03_dim_product",
+            "product_event_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "03_dim_product",
+          "primary_on": "03_dim_product",
+          "tables_off": [
+            "03_dim_product",
+            "01_dim_category",
+            "09_fact_review",
+            "02_dim_customer",
+            "04_fact_order"
+          ],
+          "tables_on": [
+            "03_dim_product",
+            "01_dim_category",
+            "09_fact_review",
+            "02_dim_customer",
+            "04_fact_order"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.2,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "用顺丰发货的订单里，已经签收的有几单",
+          "gt": [
+            "07_fact_shipment"
+          ],
+          "supp": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "07_fact_shipment",
+            "10_fact_order_status_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "07_fact_shipment",
+          "primary_on": "07_fact_shipment",
+          "tables_off": [
+            "07_fact_shipment",
+            "04_fact_order",
+            "08_fact_refund",
+            "09_fact_review",
+            "05_fact_order_item",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "07_fact_shipment",
+            "04_fact_order",
+            "08_fact_refund",
+            "09_fact_review",
+            "05_fact_order_item",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "07_fact_shipment"
+          ]
+        },
+        {
+          "q": "退款成功的退款单，一共退了多少钱",
+          "gt": [
+            "08_fact_refund"
+          ],
+          "supp": [
+            "08_fact_refund"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "08_fact_refund",
+          "primary_on": "08_fact_refund",
+          "tables_off": [
+            "08_fact_refund",
+            "05_fact_order_item",
+            "04_fact_order",
+            "06_fact_payment",
+            "03_dim_product",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "08_fact_refund",
+            "05_fact_order_item",
+            "04_fact_order",
+            "06_fact_payment",
+            "03_dim_product",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order",
+              "05_fact_order_item",
+              "06_fact_payment"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order",
+              "05_fact_order_item",
+              "06_fact_payment"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "08_fact_refund"
+          ]
+        },
+        {
+          "q": "有图片的评价平均打几分",
+          "gt": [
+            "09_fact_review"
+          ],
+          "supp": [
+            "09_fact_review"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "09_fact_review",
+          "primary_on": "09_fact_review",
+          "tables_off": [
+            "09_fact_review",
+            "03_dim_product",
+            "06_fact_payment",
+            "04_fact_order",
+            "01_dim_category",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "09_fact_review",
+            "03_dim_product",
+            "06_fact_payment",
+            "04_fact_order",
+            "01_dim_category",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order",
+              "06_fact_payment"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order",
+              "06_fact_payment"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "09_fact_review"
+          ]
+        },
+        {
+          "q": "三只松鼠品牌的商品一共被退款了多少钱（只算退款成功的退款单）",
+          "gt": [
+            "03_dim_product",
+            "05_fact_order_item",
+            "08_fact_refund"
+          ],
+          "supp": [
+            "01_dim_category",
+            "03_dim_product",
+            "08_fact_refund",
+            "product_event_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "08_fact_refund",
+          "primary_on": "08_fact_refund",
+          "tables_off": [
+            "08_fact_refund",
+            "03_dim_product",
+            "05_fact_order_item",
+            "04_fact_order",
+            "01_dim_category",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "08_fact_refund",
+            "03_dim_product",
+            "05_fact_order_item",
+            "04_fact_order",
+            "01_dim_category",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product",
+            "08_fact_refund"
+          ]
+        }
+      ],
+      "effective": 0,
+      "supp_total": 37,
+      "supp_ms_avg": 0.0
+    },
+    {
+      "label": "fresh-20261122",
+      "k": 5,
+      "max_tables": 6,
+      "off": {
+        "n": 8,
+        "hit": 8,
+        "noise_total": 32,
+        "noise_avg": 4.0,
+        "broken_q": 0
+      },
+      "on": {
+        "n": 8,
+        "hit": 8,
+        "noise_total": 32,
+        "noise_avg": 4.0,
+        "broken_q": 0
+      },
+      "rows": [
+        {
+          "q": "各一级分类的退款金额（把商品所属分类沿 parent_id 上卷到一级分类；只算退款成功的退款单金额）",
+          "gt": [
+            "01_dim_category",
+            "03_dim_product",
+            "05_fact_order_item",
+            "08_fact_refund"
+          ],
+          "supp": [
+            "01_dim_category",
+            "product_event_log",
+            "07_fact_shipment",
+            "product_status_log",
+            "03_dim_product"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "08_fact_refund",
+          "primary_on": "08_fact_refund",
+          "tables_off": [
+            "08_fact_refund",
+            "01_dim_category",
+            "03_dim_product",
+            "05_fact_order_item",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "08_fact_refund",
+            "01_dim_category",
+            "03_dim_product",
+            "05_fact_order_item",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 2,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "01_dim_category",
+            "03_dim_product"
+          ]
+        },
+        {
+          "q": "各支付渠道的支付金额合计（只算支付成功的记录）",
+          "gt": [
+            "06_fact_payment"
+          ],
+          "supp": [
+            "06_fact_payment"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "06_fact_payment",
+          "primary_on": "06_fact_payment",
+          "tables_off": [
+            "06_fact_payment",
+            "04_fact_order",
+            "08_fact_refund",
+            "05_fact_order_item",
+            "07_fact_shipment",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "06_fact_payment",
+            "04_fact_order",
+            "08_fact_refund",
+            "05_fact_order_item",
+            "07_fact_shipment",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "07_fact_shipment",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item",
+              "07_fact_shipment",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.5,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "06_fact_payment"
+          ]
+        },
+        {
+          "q": "已送达且订单未删除的平均配送时长是多少天（从发货到收货，按自然日差）",
+          "gt": [
+            "04_fact_order",
+            "07_fact_shipment"
+          ],
+          "supp": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "07_fact_shipment",
+            "10_fact_order_status_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "07_fact_shipment",
+          "primary_on": "07_fact_shipment",
+          "tables_off": [
+            "07_fact_shipment",
+            "04_fact_order",
+            "02_dim_customer",
+            "08_fact_refund",
+            "05_fact_order_item",
+            "03_dim_product"
+          ],
+          "tables_on": [
+            "07_fact_shipment",
+            "04_fact_order",
+            "02_dim_customer",
+            "08_fact_refund",
+            "05_fact_order_item",
+            "03_dim_product"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.67,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "02_dim_customer",
+              "03_dim_product",
+              "05_fact_order_item",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.67,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "04_fact_order",
+            "07_fact_shipment"
+          ]
+        },
+        {
+          "q": "消费金额最高的客户是谁（按实付金额合计）",
+          "gt": [
+            "02_dim_customer",
+            "04_fact_order"
+          ],
+          "supp": [
+            "02_dim_customer"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "06_fact_payment",
+            "02_dim_customer",
+            "08_fact_refund",
+            "03_dim_product"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "06_fact_payment",
+            "02_dim_customer",
+            "08_fact_refund",
+            "03_dim_product"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "03_dim_product",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "03_dim_product",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "08_fact_refund"
+            ],
+            "avg_hop": 1.0,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "02_dim_customer"
+          ]
+        },
+        {
+          "q": "各评分（1到5分）的评价数量分别是多少",
+          "gt": [
+            "09_fact_review"
+          ],
+          "supp": [
+            "09_fact_review"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "09_fact_review",
+          "primary_on": "09_fact_review",
+          "tables_off": [
+            "09_fact_review",
+            "01_dim_category",
+            "03_dim_product",
+            "05_fact_order_item",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "09_fact_review",
+            "01_dim_category",
+            "03_dim_product",
+            "05_fact_order_item",
+            "04_fact_order",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order",
+              "05_fact_order_item"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "03_dim_product",
+              "04_fact_order",
+              "05_fact_order_item"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "09_fact_review"
+          ]
+        },
+        {
+          "q": "退款金额最高的商品是哪个（按退款单金额合计）",
+          "gt": [
+            "03_dim_product",
+            "05_fact_order_item",
+            "08_fact_refund"
+          ],
+          "supp": [
+            "01_dim_category",
+            "03_dim_product",
+            "08_fact_refund",
+            "product_event_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "08_fact_refund",
+          "primary_on": "08_fact_refund",
+          "tables_off": [
+            "08_fact_refund",
+            "05_fact_order_item",
+            "04_fact_order",
+            "06_fact_payment",
+            "03_dim_product",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "08_fact_refund",
+            "05_fact_order_item",
+            "04_fact_order",
+            "06_fact_payment",
+            "03_dim_product",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "06_fact_payment"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 3,
+            "noise_tables": [
+              "02_dim_customer",
+              "04_fact_order",
+              "06_fact_payment"
+            ],
+            "avg_hop": 1.33,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "03_dim_product",
+            "08_fact_refund"
+          ]
+        },
+        {
+          "q": "各渠道的客单价（实付金额除以订单数）",
+          "gt": [
+            "04_fact_order"
+          ],
+          "supp": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "10_fact_order_status_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "04_fact_order",
+          "primary_on": "04_fact_order",
+          "tables_off": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "06_fact_payment",
+            "08_fact_refund",
+            "09_fact_review",
+            "02_dim_customer"
+          ],
+          "tables_on": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "06_fact_payment",
+            "08_fact_refund",
+            "09_fact_review",
+            "02_dim_customer"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 0.83,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 5,
+            "noise_tables": [
+              "02_dim_customer",
+              "05_fact_order_item",
+              "06_fact_payment",
+              "08_fact_refund",
+              "09_fact_review"
+            ],
+            "avg_hop": 0.83,
+            "broken": 0
+          },
+          "supp_ms": 0.0,
+          "supp_in_gt": [
+            "04_fact_order"
+          ]
+        },
+        {
+          "q": "没有任何评价的商品有多少个",
+          "gt": [
+            "03_dim_product",
+            "09_fact_review"
+          ],
+          "supp": [
+            "01_dim_category",
+            "03_dim_product",
+            "09_fact_review",
+            "product_event_log",
+            "product_status_log"
+          ],
+          "effective": [],
+          "added": [],
+          "dropped": [],
+          "primary_off": "09_fact_review",
+          "primary_on": "09_fact_review",
+          "tables_off": [
+            "09_fact_review",
+            "03_dim_product",
+            "05_fact_order_item",
+            "04_fact_order",
+            "02_dim_customer",
+            "01_dim_category"
+          ],
+          "tables_on": [
+            "09_fact_review",
+            "03_dim_product",
+            "05_fact_order_item",
+            "04_fact_order",
+            "02_dim_customer",
+            "01_dim_category"
+          ],
+          "off": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "on": {
+            "hit": true,
+            "gt_miss": [],
+            "noise": 4,
+            "noise_tables": [
+              "01_dim_category",
+              "02_dim_customer",
+              "04_fact_order",
+              "05_fact_order_item"
+            ],
+            "avg_hop": 1.17,
+            "broken": 0
+          },
+          "supp_ms": 2.1,
+          "supp_in_gt": [
+            "03_dim_product",
+            "09_fact_review"
+          ]
+        }
+      ],
+      "effective": 0,
+      "supp_total": 27,
+      "supp_ms_avg": 0.3
+    }
+  ]
+}

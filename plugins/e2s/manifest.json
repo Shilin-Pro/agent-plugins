@@ -25,7 +25,7 @@
     "mode": {
       "type": "string",
       "required": false,
-      "desc": "inspect 只探测不写库 / import 建表灌数（默认）",
+      "desc": "inspect 只探测不写库 / import 全量覆盖建表灌数（默认） / upsert 按业务主键增量增改（只增改不删；结构变更会被拒绝）",
       "default": "import"
     },
     "overwrite": {

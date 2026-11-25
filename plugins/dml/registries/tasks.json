@@ -119,6 +119,20 @@
       },
       "guard": {"require_where": true, "require_state_check": true, "expect_affected": [1]},
       "audit": {"table": "_dml_audit", "op": "product_restock"}
+    },
+    "product_stock_set": {
+      "zh": "按名称把库存改为指定值",
+      "summary": "用商品名定位，把库存直接改成指定数值（绝对赋值，不是增量）。名称必须精确匹配到唯一一行，否则拒绝执行。",
+      "when_to_use": "用户说「把 X 的库存改成 N」「库存设为 N」这种绝对赋值，且只给了商品名时。",
+      "when_not_to_use": "用户只说「补货 N 件」用 product_restock（增量）；知道商品 ID 时优先用按 ID 的模板。",
+      "sql": "UPDATE `{db}`.`03_dim_product` SET stock_qty = :stock_qty WHERE product_name = :product_name AND status = :expect_status",
+      "params": {
+        "product_name": {"type": "string", "required": true, "min_len": 2, "max_len": 32, "where": true, "desc": "商品名称，必须与库里完全一致（含空格/规格后缀），用于定位"},
+        "stock_qty": {"type": "integer", "required": true, "min": 0, "max": 100000000, "set": true, "desc": "目标库存数量（绝对赋值，0 表示清零）"},
+        "expect_status": {"type": "string", "required": true, "enum": ["on_sale", "producing", "sold", "out_of_stock"], "where": true, "desc": "预期当前状态（乐观锁）；不知道就先调 nl2s 查 status"}
+      },
+      "guard": {"require_where": true, "require_state_check": true, "expect_affected": [1]},
+      "audit": {"table": "_dml_audit", "op": "product_stock_set"}
     }
   }
 }

@@ -18,8 +18,11 @@ from . import columns as colmod
 from . import empty_repair
 from . import faq as faqmod
 from . import guard, prompt_builder, selector
+from . import primary_arbiter as arbiter
 from . import redlines
+from . import reflect as reflectmod
 from . import sql_review
+from . import verify as verifymod
 from . import db as dbmod
 from . import metrics as metricmod
 from .compat import guarded, MANIFEST, ERRORS
@@ -41,7 +44,7 @@ def srag_budget():
         return 900
 
 PLUGIN = "nl2s"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 DEFAULT_MAX_ROWS = 100
 SELECT_BUDGET_MS = 200       # 选表预算
@@ -111,10 +114,12 @@ SEL_K = _env_int("NL2S_SELECT_K", 5, 1, 10)
 SEL_MAX_TABLES = _env_int("NL2S_SELECT_MAX_TABLES", 6, 1, 12)
 
 
-def run_select(question, catalog_dir, db, supplement=None):
+def run_select(question, catalog_dir, db, supplement=None, primary_override=None):
     """读 catalog + BM25 选表。返回 (detail, index)。
 
-    supplement：RAG 检索到的表名，只补候选、不参与排序（见 selector 注释）。
+    supplement：RAG 表名，只补候选、不参与排序。生产链路不传（2026-11-24 已下线），
+                仅 tests/eval_supplement_ab.py 等实验路径使用。
+    primary_override：主表仲裁（primary_arbiter）判出的表名，只采纳候选里的名字。
     """
     index = selector.load_index(catalog_dir, db)
     if not index:
@@ -124,7 +129,8 @@ def run_select(question, catalog_dir, db, supplement=None):
     detail = selector.select_tables_detail(question, index, glossary=glossary,
                                            relations=relations,
                                            k=SEL_K, max_tables=SEL_MAX_TABLES,
-                                           supplement=supplement)
+                                           supplement=supplement,
+                                           primary_override=primary_override)
     return detail, index
 
 
@@ -170,6 +176,36 @@ def repair_sql(prompt, bad_sql, error_msg, timeout_s=LLM_TIMEOUT_S):
              "content": ("上面这条 SQL 在 MySQL 8.0 执行时报错：\n%s\n\n"
                          "请只输出修正后的一条 SELECT 语句。"
                          "只能使用上面列出的表和字段，必须带 LIMIT。" % (error_msg or "")[:600])}]
+    reply = dbmod.call_llm(msgs, timeout=int(max(5, timeout_s)))
+    return _clean_sql_reply(reply), int((time.time() - t0) * 1000)
+
+
+def replan_sql(prompt, bad_sql, verdict, timeout_s=LLM_TIMEOUT_S):
+    """结果校验不通过时，带着判定结论**重新规划一次**（verify → re-plan）。
+
+    与 `repair_sql` 的分工：
+      repair_sql   SQL **跑不起来**（报错/列不存在）→ 改语法/改列名
+      replan_sql   SQL **跑通了但结果不对**（0 行、维度没分组、结构错）→ 重新理解问题
+
+    后者是原来缺的一条边：只有执行报错才重试，"跑通了但答错"直接交给用户。
+    实测 130 条成功查询里 13 条返回 0 行（10%），全部报 ok。
+
+    prompt 复用生成阶段的同一份表结构，不新增隐私面（同 `repair_sql` 的取舍）。
+    """
+    t0 = time.time()
+    msgs = [{"role": "system", "content": SQL_SYSTEM},
+            {"role": "user", "content": prompt},
+            {"role": "assistant", "content": bad_sql},
+            {"role": "user",
+             "content": ("上面这条 SQL 能正常执行，但结果被判定为**不可信**：\n%s\n\n"
+                         "请重新理解用户问题，只输出一条新的 SELECT 语句。注意：\n"
+                         "1. 如果过滤值在库里确实存在、结果却为空，多半是**关联层级没展开**"
+                         "（例如分类表有 category_level/parent_id，父分类的商品挂在子分类下，"
+                         "需要多 JOIN 一层 parent_id）；也可能是 JOIN 条件写错了。\n"
+                         "2. **不要为了让结果非空而删掉过滤条件**——那会把\"查不到\"变成\"全表总数\"，"
+                         "比空结果更糟。\n"
+                         "3. 只能使用上面列出的表和字段，必须带 LIMIT。"
+                         % (verdict or "")[:600])}]
     reply = dbmod.call_llm(msgs, timeout=int(max(5, timeout_s)))
     return _clean_sql_reply(reply), int((time.time() - t0) * 1000)
 
@@ -265,35 +301,41 @@ def _run(params, ctx):
     elif mres and mres.get("skip"):
         trace["stages"]["metric_skip"] = mres["skip"]
 
-    # ---- 阶段 a0：RAG 补表（2026-11-23）
-    # 只把向量库认识的表"补进候选"，不参与排序：BM25 决定主表，RAG 只补漏。
-    # 为什么不用向量：实测（85 条真实问法）关键词与向量结果完全相同，
-    # 但向量版 187ms/问、关键词 1.6ms/问——table 块本身含表名列名，关键词够用。
-    # 关掉：NL2S_SELECT_SUPPLEMENT=0。
-    supp_tables = []
-    if os.environ.get("NL2S_SELECT_SUPPLEMENT", "1") not in ("0", "false", "False"):
-        t0s = time.time()
-        try:
-            from pluginlib.schema_store import SchemaStore
-            st0 = SchemaStore()
-            try:
-                for r in st0.search_text(db, question, k=5,
-                                         kinds=("table",), embed=False):
-                    if r.get("table_name"):
-                        supp_tables.append(str(r["table_name"]))
-            finally:
-                st0.close()
-        except Exception as e:  # noqa: BLE001  补表失败绝不影响主链路
-            _trace(ctx, "RAG 补表失败：%s" % str(e)[:120])
-        trace["stages"]["supplement_ms"] = int((time.time() - t0s) * 1000)
-        if supp_tables:
-            trace["supplement"] = supp_tables[:6]
+    # ---- 阶段 a0：RAG 补表 —— 已于 2026-11-24 移除
+    # 真正的缺口是交易动词不在 _ORDER_FACT_WORDS 里，04/05 在召回阶段就没进池；
+    # 补上动词后开/关补表指标完全等价（85题 85/85 对 85/85、fresh 两批同），
+    # 开着只多 2 张噪声、每题白花一次 SchemaStore 检索（≈3ms）。
+    # 依据 docs/RAG补表-取舍评估-20261124.md；能力仍留在 selector(supplement=)。
 
-    # ---- 阶段 a：选表（纯 Python，不调 LLM）
+    # ---- 阶段 a：选表（纯 Python）+ 主表仲裁（2026-11-24）
+    # 两段式：先跑基线选表（2~3ms）；门控触发（主表是维表 + 计数问法/分差胶着）
+    # 才花一次单跳 LLM 判主体，判出就带着 primary_override 重选一次。
+    # 选表本身仍是纯 Python——LLM 只决定"谁是主表"，不参与打分/裁剪。
+    # params.primary_override：上层已仲裁过时直接应用，跳过仲裁（省一次调用）。
     ta = time.time()
-    detail, index = run_select(question, catalog_dir, db, supplement=supp_tables)
+    forced_primary = str(params.get("primary_override") or "").strip()
+    detail, index = run_select(question, catalog_dir, db)
+    arb_info = None
+    if index is not None and detail.get("tables"):
+        if forced_primary:
+            arb_info = {"fired": True, "gate": "forced", "primary": forced_primary}
+            d2, i2 = run_select(question, catalog_dir, db,
+                                primary_override=forced_primary)
+        else:
+            arb_info = arbiter.arbitrate(question, db, catalog_dir, index, detail)
+            if arb_info.get("primary"):
+                d2, i2 = run_select(question, catalog_dir, db,
+                                    primary_override=arb_info["primary"])
+            else:
+                d2 = None
+        if d2 and d2.get("tables"):
+            detail, index = d2, i2
     select_ms = int((time.time() - ta) * 1000)
     trace["stages"]["select_ms"] = select_ms
+    if arb_info:
+        trace["arbiter"] = {k: arb_info[k] for k in
+                            ("fired", "gate", "primary", "pool", "ms", "cached",
+                             "cache_saved", "reply", "error") if k in arb_info}
 
     if index is None:
         return fail("NO_SCHEMA_FOUND",
@@ -609,6 +651,71 @@ def _run(params, ctx):
     # 保底：执行层没回报时，退回旧的保守判断（宁可多提示，不可漏提示）。
     llm_truncated = bool(rows_truncated or
                          (len(rows) >= int(max_rows) and len(rows) > int(max_rows)))
+    # ---- 结果校验（reflect/verify 的确定性部分，0 LLM）
+    # 放在 empty_repair 之后：修完还是空、或者形状/维度不对，都在这里定性。
+    # 直接回答"结果可不可信、不可信属于哪一类"，不再让 empty_repair 猜。
+    try:
+        _sem = metricmod.load(db)
+    except Exception:                      # noqa: BLE001  语义层缺失不影响校验
+        _sem = None
+    vres = verifymod.check(question, gsql, rows, cols, db=db, sem=_sem,
+                           max_rows=max_rows)
+
+    # ---- 反射控制器：收齐信号，统一决定下一步（原来这里是硬编码的 if）
+    #
+    # 信号可信度排序：verify（实查过取值）> exec（真跑了）> sql_review（正则猜）
+    # > empty_repair（推理得出的断言）。后者只能当参考——它的推理
+    #「取值存在 + 结果为空 = 没数据」跳过了一种可能（结构/JOIN 错），
+    # 实测把「家用电器有哪些」的层级问题判成了"真没数据"。
+    rp = {"action": reflectmod.ACCEPT, "reason": ""}
+    try:
+        rp = reflectmod.plan({
+            "verify": vres,
+            "empty": {"action": empty_action or ""},
+            "exec": {"error": exec_error or "", "rows": len(rows or [])},
+            "static": {"problems": (locals().get("rv") or {}).get("problems") or []},
+            "attempts": {"regenerated": repairs},
+        })
+    except Exception as e:                 # noqa: BLE001  仲裁异常不能拖垮主链路
+        trace["stages"]["reflect_error"] = "%s: %s" % (type(e).__name__, e)
+    trace["reflect"] = {k: v for k, v in rp.items() if v}
+    if rp.get("conflict"):
+        trace["stages"]["reflect_conflict"] = rp["conflict"]
+
+    if (rp.get("action") == reflectmod.REGENERATE and not dry_run
+            and not _deadline_reached(t0, timeout_s)):
+        remain = max(5, int(timeout_s - (time.time() - t0)))
+        sql3 = ""
+        try:
+            # 提示用 reflect 挑出来的那条（block 级、最可信），不再整段 summary 塞进去
+            sql3, rp_ms = replan_sql(prompt, gsql, rp.get("hint") or vres.get("summary"),
+                                     min(LLM_TIMEOUT_S, remain))
+            trace["stages"]["replan_ms"] = rp_ms
+        except Exception as e:             # noqa: BLE001  重规划失败不影响已有结果
+            trace["stages"]["replan_error"] = "%s: %s" % (type(e).__name__, e)
+        if sql3 and not _is_no_sql(sql3) and sql3.strip() != (gsql or "").strip():
+            sql3 = guard.tighten_superlative(question, sql3)
+            gsql3, gerr3 = guard.guard_sql(sql3, probe_rows,
+                                           allowed_dbs=_allowed_dbs(db))
+            if gerr3:
+                trace["stages"]["replan_rejected"] = "guard: %s" % gerr3
+            else:
+                r3, c3, e3, t3 = _execute_ex(gsql3, db, max_rows)
+                if e3:
+                    trace["stages"]["replan_exec_error"] = str(e3)[:160]
+                else:
+                    gsql, rows, cols = gsql3, r3, c3
+                    rows_truncated = t3
+                    repairs = 1
+                    trace["stages"]["replan"] = 1
+                    # 重规划救回了数据：empty_repair 那个结论已经过时，
+                    # 留着 genuine_empty 会让下游（前端/审计/评测）以为"真没数据"。
+                    if rows and (empty_action or "") == "genuine_empty":
+                        empty_action = "replan_fixed"
+                    # 二次判定：这一步才是"看结果再判断"的闭环
+                    vres = verifymod.check(question, gsql, rows, cols, db=db,
+                                           sem=_sem, max_rows=max_rows)
+                    llm_truncated = bool(rows_truncated)
     data = {
         "rows": rows,
         "sql": gsql,
@@ -620,6 +727,10 @@ def _run(params, ctx):
         "row_limit": int(max_rows),
         "repairs": repairs,
         "empty_repair": empty_action or "",
+        # verify：issues 是给前端/调试的明细；verify_summary 是给总结模型
+        # 和用户的一句话结论（人话，不含 code）。
+        "verify": vres,
+        "verify_summary": vres.get("summary") or "",
         "prompt_chars": pmeta["prompt_chars"],
         "select_ms": select_ms,
         "gen_ms": trace["stages"].get("gen_ms", 0),

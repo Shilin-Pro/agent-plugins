@@ -253,8 +253,11 @@ def test_truncation():
     check("截断：notice 明确写已截断",
           "已截断" in (d.get("notice") or ""), "notice=%s" % (d.get("notice"),))
     answer = rendermod.build_answer("各渠道的销售额", "nl2s", r)
-    check("截断：回答末尾提示已截断",
-          "已截断" in answer and "前 2 行" in answer, "answer=%s" % answer[-140:])
+    # 2026-11-25 对齐渲染层新契约（tests/unit/test_render_export.py）：
+    # 截断尾注单一来源 = "最多只取 N 行…看不到全部"，旧句式"已截断，仅展示前 N 行"已废止。
+    check("截断：回答末尾提示查询侧上限",
+          "最多只取 2 行" in answer and "看不到全部" in answer,
+          "answer=%s" % answer[-140:])
     check("截断：真实分组数 > 返回行数（确实被截断）",
           isinstance(total_channels, int) and total_channels > 2,
           "channel_count=%s" % (total_channels,))

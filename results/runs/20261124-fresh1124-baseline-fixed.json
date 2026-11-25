@@ -1,0 +1,407 @@
+{
+  "db": "excel_import",
+  "k": 1,
+  "elapsed_s": 18.5,
+  "cases": 10,
+  "attempts": 10,
+  "passed": 10,
+  "rate": 100.0,
+  "batches": [
+    "fresh-20261124"
+  ],
+  "by_batch": {
+    "fresh-20261124": {
+      "cases": 10,
+      "attempts": 10,
+      "passed": 10,
+      "rate": 100.0
+    }
+  },
+  "by_kind": {
+    "buy-chain": {
+      "ok": 4,
+      "total": 4,
+      "pct": 100.0
+    },
+    "attr": {
+      "ok": 2,
+      "total": 2,
+      "pct": 100.0
+    },
+    "shipment": {
+      "ok": 1,
+      "total": 1,
+      "pct": 100.0
+    },
+    "refund": {
+      "ok": 2,
+      "total": 2,
+      "pct": 100.0
+    },
+    "review": {
+      "ok": 1,
+      "total": 1,
+      "pct": 100.0
+    }
+  },
+  "flaky_cases": [],
+  "details": [
+    {
+      "id": "fx-01",
+      "question": "买过 Apple 产品的客户有几个",
+      "kind": "buy-chain",
+      "compare": "scalar",
+      "note": "「买过」必须落到订单明细（05）再到订单（04）；只 JOIN 商品表拿不到客户，COUNT 必须是 DISTINCT customer_id",
+      "golden_error": null,
+      "attempts": [
+        {
+          "q": "买过 Apple 产品的客户有几个",
+          "ms": 1164,
+          "sql": "SELECT COUNT(DISTINCT o.customer_id) FROM `excel_import`.`04_fact_order` o JOIN `excel_import`.`05_fact_order_item` oi ON oi.order_id = o.order_id JOIN `excel_import`.`03_dim_product` p ON oi.product_id = p.product_id WHERE o.is_deleted = 0 AND o.order_status IN ('completed','paid','refunded','shipp",
+          "schema_rag": 2,
+          "ok": true,
+          "detail": "期望 3.0 实际 3.0"
+        }
+      ],
+      "questions": [
+        "买过 Apple 产品的客户有几个"
+      ],
+      "golden_rows": 1,
+      "golden_sample": [
+        {
+          "v": 3
+        }
+      ],
+      "pass_count": 1,
+      "total": 1,
+      "pass_1": true,
+      "pass_k": true,
+      "flaky": false,
+      "batch": "fresh-20261124"
+    },
+    {
+      "id": "fx-02",
+      "question": "哪些客户买过三只松鼠的东西（给出客户姓名）",
+      "kind": "buy-chain",
+      "compare": "rows",
+      "note": "「东西」不是商品名关键词，靠品牌实体 + 行为链召回；答案要客户姓名，必须带 02_dim_customer",
+      "golden_error": null,
+      "attempts": [
+        {
+          "q": "哪些客户买过三只松鼠的东西（给出客户姓名）",
+          "ms": 1673,
+          "sql": "SELECT DISTINCT c.customer_name FROM excel_import.`02_dim_customer` c JOIN excel_import.`04_fact_order` o ON o.customer_id = c.customer_id JOIN excel_import.`05_fact_order_item` oi ON oi.order_id = o.order_id JOIN excel_import.`03_dim_product` p ON p.product_id = oi.product_id WHERE p.brand = '三只松鼠'",
+          "schema_rag": 2,
+          "ok": true,
+          "detail": "期望 3 行 实际 3 行（差异 0）"
+        }
+      ],
+      "questions": [
+        "哪些客户买过三只松鼠的东西（给出客户姓名）"
+      ],
+      "golden_rows": 3,
+      "golden_sample": [
+        {
+          "v": "吴芳"
+        },
+        {
+          "v": "李娜"
+        },
+        {
+          "v": "赵磊"
+        }
+      ],
+      "pass_count": 1,
+      "total": 1,
+      "pass_1": true,
+      "pass_k": true,
+      "flaky": false,
+      "batch": "fresh-20261124"
+    },
+    {
+      "id": "fx-03",
+      "question": "从来没有被卖出过的商品有几个",
+      "kind": "buy-chain",
+      "compare": "scalar",
+      "note": "「卖出」按项目红线口径：排除 is_deleted=1、状态限 paid 组；GT 用 NOT EXISTS 独立写（不用 LEFT JOIN，避免与被测写法同构）。说明：初版 GT 按「明细有行即算卖出」得 4，题面没写口径导致歧义，已按红线改成 7（2026-11-24 记，见报告）",
+      "golden_error": null,
+      "attempts": [
+        {
+          "q": "从来没有被卖出过的商品有几个",
+          "ms": 2414,
+          "sql": "SELECT COUNT(*) FROM `excel_import`.`03_dim_product` p WHERE p.product_id NOT IN (SELECT oi.product_id FROM `excel_import`.`05_fact_order_item` oi JOIN `excel_import`.`04_fact_order` o ON oi.order_id = o.order_id WHERE o.is_deleted = 0 AND o.order_status IN ('completed','paid','refunded','shipped'))",
+          "schema_rag": 2,
+          "ok": true,
+          "detail": "期望 7.0 实际 7.0"
+        }
+      ],
+      "questions": [
+        "从来没有被卖出过的商品有几个"
+      ],
+      "golden_rows": 1,
+      "golden_sample": [
+        {
+          "v": 7
+        }
+      ],
+      "pass_count": 1,
+      "total": 1,
+      "pass_1": true,
+      "pass_k": true,
+      "flaky": false,
+      "batch": "fresh-20261124"
+    },
+    {
+      "id": "fx-04",
+      "question": "小米品牌的商品一共卖出去了多少钱（按明细行金额合计）",
+      "kind": "buy-chain",
+      "compare": "scalar",
+      "note": "按品牌拆金额必须用明细行金额 line_amount；同时按红线排除 is_deleted=1、状态限 paid 组（初版漏了这两个过滤，得 5998；修正后 3999，2026-11-24 记）",
+      "golden_error": null,
+      "attempts": [
+        {
+          "q": "小米品牌的商品一共卖出去了多少钱（按明细行金额合计）",
+          "ms": 1475,
+          "sql": "SELECT ROUND(COALESCE(SUM(oi.line_amount), 0), 2) FROM excel_import.05_fact_order_item oi JOIN excel_import.03_dim_product p ON oi.product_id = p.product_id JOIN excel_import.04_fact_order o ON oi.order_id = o.order_id WHERE p.brand = '小米' AND o.is_deleted = 0 AND o.order_status IN ('completed','pai",
+          "schema_rag": 2,
+          "ok": true,
+          "detail": "期望 3999.0 实际 3999.0"
+        }
+      ],
+      "questions": [
+        "小米品牌的商品一共卖出去了多少钱（按明细行金额合计）"
+      ],
+      "golden_rows": 1,
+      "golden_sample": [
+        {
+          "v": 3999.0
+        }
+      ],
+      "pass_count": 1,
+      "total": 1,
+      "pass_1": true,
+      "pass_k": true,
+      "flaky": false,
+      "batch": "fresh-20261124"
+    },
+    {
+      "id": "fx-05",
+      "question": "iPhone 15 128G 蓝色的标价是多少",
+      "kind": "attr",
+      "compare": "scalar",
+      "note": "纯属性题，答案只在商品维表；若被拽到订单/明细表求 SUM 会错得离谱",
+      "golden_error": null,
+      "attempts": [
+        {
+          "q": "iPhone 15 128G 蓝色的标价是多少",
+          "ms": 1957,
+          "sql": "SELECT list_price FROM excel_import.03_dim_product WHERE product_name = 'iPhone 15 128G 蓝色' LIMIT 100",
+          "schema_rag": 2,
+          "ok": true,
+          "detail": "期望 5999.0 实际 5999.0"
+        }
+      ],
+      "questions": [
+        "iPhone 15 128G 蓝色的标价是多少"
+      ],
+      "golden_rows": 1,
+      "golden_sample": [
+        {
+          "v": 5999.0
+        }
+      ],
+      "pass_count": 1,
+      "total": 1,
+      "pass_1": true,
+      "pass_k": true,
+      "flaky": false,
+      "batch": "fresh-20261124"
+    },
+    {
+      "id": "fx-06",
+      "question": "库存不到 20 件的商品有哪些（列出商品名和库存）",
+      "kind": "attr",
+      "compare": "rows",
+      "note": "库存是商品属性，不是「数量」指标；不能被 _METRIC_WORDS 拽去事实表",
+      "golden_error": null,
+      "attempts": [
+        {
+          "q": "库存不到 20 件的商品有哪些（列出商品名和库存）",
+          "ms": 2567,
+          "sql": "SELECT product_name, stock_qty FROM `excel_import`.`03_dim_product` WHERE stock_qty < 20 LIMIT 100",
+          "schema_rag": 1,
+          "ok": true,
+          "detail": "期望 4 行 实际 4 行（差异 0）"
+        }
+      ],
+      "questions": [
+        "库存不到 20 件的商品有哪些（列出商品名和库存）"
+      ],
+      "golden_rows": 4,
+      "golden_sample": [
+        {
+          "product_name": "团队验收商品",
+          "stock": 5
+        },
+        {
+          "product_name": "团队验收商品",
+          "stock": 5
+        },
+        {
+          "product_name": "团队验收商品",
+          "stock": 5
+        }
+      ],
+      "pass_count": 1,
+      "total": 1,
+      "pass_1": true,
+      "pass_k": true,
+      "flaky": false,
+      "batch": "fresh-20261124"
+    },
+    {
+      "id": "fx-07",
+      "question": "用顺丰发货的订单里，已经签收的有几单",
+      "kind": "shipment",
+      "compare": "scalar",
+      "note": "「签收」对应 ship_status='delivered'（不是 receive_time 非空就够）；只查发货表即可，不需要 JOIN 订单",
+      "golden_error": null,
+      "attempts": [
+        {
+          "q": "用顺丰发货的订单里，已经签收的有几单",
+          "ms": 1160,
+          "sql": "SELECT COUNT(DISTINCT o.order_id) FROM `excel_import`.`07_fact_shipment` s JOIN `excel_import`.`04_fact_order` o ON s.order_id = o.order_id WHERE s.express_company = '顺丰' AND s.ship_status = 'delivered' AND o.is_deleted = 0 LIMIT 100",
+          "schema_rag": 2,
+          "ok": true,
+          "detail": "期望 5.0 实际 5.0"
+        }
+      ],
+      "questions": [
+        "用顺丰发货的订单里，已经签收的有几单"
+      ],
+      "golden_rows": 1,
+      "golden_sample": [
+        {
+          "v": 5
+        }
+      ],
+      "pass_count": 1,
+      "total": 1,
+      "pass_1": true,
+      "pass_k": true,
+      "flaky": false,
+      "batch": "fresh-20261124"
+    },
+    {
+      "id": "fx-08",
+      "question": "退款成功的退款单，一共退了多少钱",
+      "kind": "refund",
+      "compare": "scalar",
+      "note": "退款金额只在 08_fact_refund；不能拿明细 refund_qty 乘单价反算",
+      "golden_error": null,
+      "attempts": [
+        {
+          "q": "退款成功的退款单，一共退了多少钱",
+          "ms": 2044,
+          "sql": "SELECT ROUND(COALESCE(SUM(r.refund_amount), 0), 2) AS refund_amount FROM `excel_import`.`08_fact_refund` r WHERE r.refund_status IN ('completed') LIMIT 100",
+          "schema_rag": 2,
+          "ok": true,
+          "detail": "期望 1107.9 实际 1107.9"
+        }
+      ],
+      "questions": [
+        "退款成功的退款单，一共退了多少钱"
+      ],
+      "golden_rows": 1,
+      "golden_sample": [
+        {
+          "v": 1107.9
+        }
+      ],
+      "pass_count": 1,
+      "total": 1,
+      "pass_1": true,
+      "pass_k": true,
+      "flaky": false,
+      "batch": "fresh-20261124"
+    },
+    {
+      "id": "fx-09",
+      "question": "有图片的评价平均打几分",
+      "kind": "review",
+      "compare": "scalar",
+      "note": "has_image 是 0/1 标志位，不是图片数量；平均分保留 2 位",
+      "golden_error": null,
+      "attempts": [
+        {
+          "q": "有图片的评价平均打几分",
+          "ms": 1700,
+          "sql": "SELECT ROUND(AVG(rating), 2) FROM excel_import.09_fact_review WHERE has_image = 1 LIMIT 100",
+          "schema_rag": 1,
+          "ok": true,
+          "detail": "期望 4.22 实际 4.22"
+        }
+      ],
+      "questions": [
+        "有图片的评价平均打几分"
+      ],
+      "golden_rows": 1,
+      "golden_sample": [
+        {
+          "v": 4.22
+        }
+      ],
+      "pass_count": 1,
+      "total": 1,
+      "pass_1": true,
+      "pass_k": true,
+      "flaky": false,
+      "batch": "fresh-20261124"
+    },
+    {
+      "id": "fx-10",
+      "question": "三只松鼠品牌的商品一共被退款了多少钱（只算退款成功的退款单）",
+      "kind": "refund",
+      "compare": "scalar",
+      "note": "品牌退款额要走 08→05→03；漏掉 refund_status 过滤会把 applied 也算进去",
+      "golden_error": null,
+      "attempts": [
+        {
+          "q": "三只松鼠品牌的商品一共被退款了多少钱（只算退款成功的退款单）",
+          "ms": 933,
+          "sql": "SELECT ROUND(COALESCE(SUM(r.refund_amount), 0), 2) FROM excel_import.`08_fact_refund` r JOIN excel_import.`05_fact_order_item` oi ON r.order_item_id = oi.order_item_id JOIN excel_import.`03_dim_product` p ON oi.product_id = p.product_id WHERE p.brand = '三只松鼠' AND r.refund_status IN ('completed') LIM",
+          "schema_rag": 2,
+          "ok": true,
+          "detail": "期望 89.9 实际 89.9"
+        }
+      ],
+      "questions": [
+        "三只松鼠品牌的商品一共被退款了多少钱（只算退款成功的退款单）"
+      ],
+      "golden_rows": 1,
+      "golden_sample": [
+        {
+          "v": 89.9
+        }
+      ],
+      "pass_count": 1,
+      "total": 1,
+      "pass_1": true,
+      "pass_k": true,
+      "flaky": false,
+      "batch": "fresh-20261124"
+    }
+  ],
+  "run_id": "20261124-182241",
+  "generated_at": "2026-11-24T18:22:41+0800",
+  "commit": "",
+  "dirty": false,
+  "argv": [
+    "--batch",
+    "fresh-20261124",
+    "--k",
+    "1",
+    "--json",
+    "results/runs/20261124-fresh1124-baseline-fixed.json"
+  ]
+}

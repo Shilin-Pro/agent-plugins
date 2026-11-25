@@ -12,6 +12,10 @@ ERRORS = {
     "TABLE_NOT_FOUND": "表不存在",
     # e2s 保护表：目标表被其它子系统（stock-flow）拥有，DROP 重建会抹掉其状态
     "TABLE_PROTECTED": "目标表受保护，拒绝覆盖重建",
+    # e2s 增量更新（mode=upsert）：结构变更/无业务主键必须拒绝，
+    # 不能降级成 partial 成功让用户以为数据更新了（2026-11-24）
+    "SCHEMA_MISMATCH": "增量更新被拒：文件结构与现有表不一致，请用全量覆盖",
+    "NO_BUSINESS_KEY": "增量更新被拒：推断不出业务主键",
     "SQL_UNSAFE": "生成的不是单条 SELECT",
     "SQL_FAILED": "SQL 执行报错",
     "NO_SCHEMA_FOUND": "检索不到相关表",

@@ -22,6 +22,12 @@ TASK_ALIASES = {
     "改等级": "customer_level_set", "会员等级": "customer_level_set",
     "升级": "customer_level_set", "等级": "customer_level_set",
     "level": "customer_level_set",
+    # 库存绝对赋值（2026-11-23）。注意：这里只放"设为/改成"这类绝对语义，
+    # 「补货」「加库存」仍归 product_restock（增量），两者语义不能混。
+    "改库存": "product_stock_set", "库存改为": "product_stock_set",
+    "库存改成": "product_stock_set", "库存设为": "product_stock_set",
+    "设置库存": "product_stock_set", "库存设置为": "product_stock_set",
+    "stock_set": "product_stock_set",
 }
 
 # 参数名别名（跨模板通用）
@@ -38,6 +44,10 @@ PARAM_ALIASES = {
     "当前优惠": "expect_discount", "原优惠": "expect_discount",
     "变动额": "delta_amount", "金额": "delta_amount", "差额": "delta_amount",
     "内容": "remark", "备注内容": "remark", "文本": "remark",
+    "商品名": "product_name", "商品名称": "product_name",
+    "productname": "product_name", "名称": "product_name",
+    "库存": "stock_qty", "库存数": "stock_qty", "库存数量": "stock_qty",
+    "stock": "stock_qty", "qty": "stock_qty",
 }
 
 

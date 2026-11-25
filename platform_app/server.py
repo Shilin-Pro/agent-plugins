@@ -23,7 +23,7 @@ import time
 import traceback
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, quote
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -198,6 +198,67 @@ def _json_serial(obj):
     if isinstance(obj, Decimal):
         return float(obj)
     return str(obj)
+
+
+def _dml_templates():
+    """读 dml 的模板清单（只读 registries/tasks.json，不 import 插件内部实现）。
+
+    失败返回 {}，调用方按"无法校验"降级——宁可退回旧行为，也不要因为
+    读不到注册表就把所有写操作拒掉。
+    """
+    try:
+        p = os.path.join(opaths.PLUGINS_ROOT, "dml", "registries", "tasks.json")
+        with open(p, encoding="utf-8") as f:
+            return (json.load(f) or {}).get("tasks") or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _template_error(plugin, params):
+    """写操作执行前的确定性校验。返回 (code, 给用户看的话, hint) 或 None。
+
+    只做**不需要连库**就能判定的事：模板不存在、必填参数缺失。
+    值域/类型交给插件自己（那里有权威定义），这里不重复实现第二套规则。
+
+    为什么要在生成确认卡片之前拦（2026-11-23 实测事故）：
+      用户说「将充电器库存改为100件」，模型编了个不存在的 stock_adjust，
+      平台照样弹出「确认执行」按钮；用户点了确认才被告知"未知模板"。
+      顺序是反的——确认按钮是问"要不要执行"，不是用来发现"根本执行不了"。
+    """
+    if plugin != "dml":
+        return None
+    task = str((params.get("params") or {}).get("task")
+               or params.get("task") or "").strip()
+    tasks = _dml_templates()
+    if not tasks:
+        return None                      # 注册表读不到 -> 不拦，交给插件报错
+    names = "、".join(sorted(tasks))
+    if not task:
+        return ("BAD_PARAMS",
+                "没有指定要执行哪个写操作模板，所以没有执行任何改动。\n\n"
+                "可用的写操作：" + names,
+                "说明要做什么（发货/补货/售出/改备注…）")
+    if task not in tasks:
+        # 必须把"能用什么"直接列出来：模型编模板名时，用户看到清单
+        # 才能换个说法重试，而不是对着"未知模板"发呆。
+        return ("BAD_PARAMS",
+                "没有 " + task + " 这个写操作模板，所以没有执行任何改动。\n\n"
+                "可用的写操作：" + names,
+                "换个说法描述你要做的事，比如「给商品补货」「把订单发货」")
+
+    spec = tasks.get(task) or {}
+    given = params.get("params") or {}
+    missing = []
+    for name, d in (spec.get("params") or {}).items():
+        d = d or {}
+        if d.get("required") and not d.get("auto") and name not in given:
+            missing.append(name)
+    if missing:
+        return ("BAD_PARAMS",
+                "写操作 " + task + " 缺少必填参数：" + "、".join(missing)
+                + "，所以没有执行任何改动。",
+                "补齐这些参数后重试")
+    return None
 
 
 def _preview_write(plugin, params):
@@ -411,7 +472,8 @@ def _try_cache(sid, text, db_hint, user, t0):
                        "cache_hit": True, "matched_by": how,
                        "pattern_id": pat["id"], "row_count": len(rows or []),
                        "total_ms": total_ms, "saved_ms": saved_ms,
-                       "llm_hops": 0, "db": db, "sql": sql})
+                       "llm_hops": 0, "db": db, "sql": sql,
+                       "question": text})
     # SQL 透出（排错用）：缓存命中的回答看不到 SQL，出问题时无从核对口径。
     STORE.add_audit(sid, "cache", "cache_hit",
                     {"question": text, "db": db, "sql": sql[:1000]}, True,
@@ -445,7 +507,162 @@ def _harvest_health_warning():
     return None
 
 
+# 文件名里不能出现的字符：Windows 最严，按它对齐即可跨平台。
+# 换行/制表也一并清掉——会话标题来自用户原话，可能带换行。
+_FILENAME_BAD = re.compile(r'[\\/:*?"<>|\r\n\t]+')
+
+
+def _safe_filename(text, limit=48):
+    """把标题压成安全的文件名片段。
+
+    为什么限长 48 而不是更长：Windows 全路径上限 260 字符，下载目录一深
+    （C:\\Users\\xxx\\Downloads\\...）就容易超；同时太长的文件名在资源管理器里
+    也只显示前几十个字，再长没有意义。
+    """
+    s = _FILENAME_BAD.sub("_", str(text or ""))
+    s = " ".join(s.split())              # 折叠空白
+    s = s.strip(" ._")                   # 首尾的点和下划线在 Windows 上会被吞
+    if len(s) > limit:
+        s = s[:limit].rstrip()
+    return s
+
+
+def _build_xlsx(rows, cols, sql="", db="", question="", truncated=False,
+                row_limit=0, generated_at=""):
+    """把查询结果写成 .xlsx 字节串；没有 openpyxl 时返回 None。
+
+    两个 sheet：
+      1. 数据      —— 原样结果表，首行冻结 + 自动列宽，可直接给业务用
+      2. 查询信息  —— 原始问题、库、SQL、生成时间、是否被截断
+    为什么单独放"查询信息"而不塞进数据表顶部：塞进去会破坏"第一行是表头"，
+    openpyxl/pandas 再读回来就多出一堆空行；单独一张表既不干扰数据也不丢证据。
+
+    截断写在这里，且用文字说清"库里可能还有更多"，不做静默截断
+    ——与页面上的截断提示保持同一口径。
+    """
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, Alignment, PatternFill
+        from openpyxl.utils import get_column_letter
+    except Exception:  # noqa: BLE001
+        return None
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "数据"
+
+    head = Font(bold=True)
+    fill = PatternFill("solid", fgColor="F2F4F7")
+    for j, name in enumerate(cols, 1):
+        c = ws.cell(row=1, column=j, value=str(name))
+        c.font = head
+        c.fill = fill
+
+    def _cell(v):
+        """DB 值 -> Excel 能写的类型。
+
+        Decimal 转 float（Excel 没有定点小数；两位金额不会失真）；
+        None 留空而不是写 "None"，否则导出后没法参与计算。
+        """
+        if v is None or isinstance(v, (bool, int, float, str)):
+            return v
+        try:
+            from decimal import Decimal
+            if isinstance(v, Decimal):
+                return float(v)
+        except Exception:  # noqa: BLE001
+            pass
+        return str(v)
+
+    for i, r in enumerate(rows or [], 2):
+        for j, name in enumerate(cols, 1):
+            val = r.get(name) if isinstance(r, dict) else None
+            ws.cell(row=i, column=j, value=_cell(val))
+
+    ws.freeze_panes = "A2"
+    for j, name in enumerate(cols, 1):
+        width = len(str(name)) * 2
+        for r in (rows or [])[:200]:
+            v = r.get(name) if isinstance(r, dict) else None
+            if v is not None:
+                width = max(width, len(str(v)) * 2)
+        ws.column_dimensions[get_column_letter(j)].width = min(max(width, 8), 48)
+
+    info = wb.create_sheet("查询信息")
+    truncated_note = ("是（库里符合条件的记录可能更多）"
+                      if truncated else "否（已包含全部结果）")
+    meta = [
+        ("生成时间", generated_at),
+        ("原始问题", question),
+        ("数据库", db),
+        ("导出行数", len(rows or [])),
+        ("是否被截断", truncated_note),
+        ("取数上限", row_limit if truncated else ""),
+        ("说明", "重跑原始 SQL 取数；导出时库中数据可能与提问时不同"),
+        ("SQL", sql),
+    ]
+    for i, (k, v) in enumerate(meta, 1):
+        info.cell(row=i, column=1, value=k).font = head
+        vc = info.cell(row=i, column=2, value=v)
+        if k == "SQL":
+            vc.alignment = Alignment(wrap_text=True, vertical="top")
+    info.column_dimensions["A"].width = 14
+    info.column_dimensions["B"].width = 80
+
+    import io as _io
+    buf = _io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
 DEFAULT_DB = os.environ.get("PLATFORM_DEFAULT_DB") or "excel_import"
+
+# 多轮上下文读多少条消息。窗口本身有字符预算兜底，这里只要够覆盖
+# 会话长度即可——实测最长会话 172 条（86 轮）。
+HISTORY_MSGS = 200
+
+# 库可访问性探测缓存。catalog 子目录只说明"曾经导入过"，不代表现在连得上：
+# 实测 data/catalog/ 下有 e2s_demo / e2s_dirty / e2s_probe_* 等测试残留，
+# 库要么已删、要么没给 bi_ro 授权（1044），但它们照样被当成"可用库"
+# 塞进决策 prompt，模型挑中就直接报权限错。
+# 缓存 5 分钟：库权限变更不频繁，而每条请求探一遍所有库太贵。
+_DB_REACH = {}
+_DB_REACH_TTL = 300
+
+
+def _db_reachable(db):
+    """这个库现在真的能连吗（缓存）。失败按"不可用"处理。"""
+    now = time.time()
+    hit = _DB_REACH.get(db)
+    if hit and now - hit[1] < _DB_REACH_TTL:
+        return hit[0]
+    ok = True
+    try:
+        from plugins.nl2s import db as nl2sdb
+        _rows, _cols, err = nl2sdb.execute("SELECT 1 AS ok", db, max_rows=1)
+        ok = not err
+    except Exception:                      # noqa: BLE001  含 1044 无权限
+        ok = False
+    _DB_REACH[db] = (ok, now)
+    return ok
+
+
+def _session_anchor(sid, scan=5):
+    """会话第一句实质问题，供滑动窗口当锚点。
+
+    单独查有两个原因：
+      1. 窗口只读最近 N 条，长会话里第一句根本不在其中（实测 86 轮的会话
+         第一句在 id 477，而窗口只到最近 200 条之后）；
+      2. 要跳过开头的寒暄（「你好」当主题会误导模型）。
+    """
+    try:
+        for m in STORE.first_messages(sid, role="user", limit=scan):
+            c = (m.get("content") or "").strip()
+            if c and not ctxmod.is_pleasantry(c):
+                return c[:120]
+    except Exception:                      # noqa: BLE001  拿不到就当没有锚点
+        return ""
+    return ""
 
 
 def _known_dbs():
@@ -465,13 +682,33 @@ def _known_dbs():
                   if os.path.isdir(os.path.join(opaths.CATALOG_DIR, d))}
     except OSError:
         pass
-    return known
+    if not known:
+        return known
+    # 只留现在连得上的库。全都不通时按"数据库服务挂了"处理，
+    # 不返回空集合——那会让用户看到"没有可用库"，比报权限错更难查。
+    alive = {d for d in known if _db_reachable(d)}
+    return alive or known
 
 
 def _known_dbs_for(role):
     """按角色裁剪后的可用库。决策前就裁剪，LLM 看不到无权库；
     事后 can_use_db 仍保留作兜底（缓存/直连路径也要过）。"""
     return {d for d in _known_dbs() if rbacmod.can_use_db(role, d)}
+
+
+def _dbs_for_decision(role, picked_db=None):
+    """决策 prompt 里摊给模型看的库列表。
+
+    用户在前端显式选了库 → **只给这一个**。
+
+    为什么不"给全部然后靠回退纠正"：模型会从列表里挑，而一旦它挑中的库
+    在 allowed_dbs 里，回退逻辑就不触发。实测「最近什么产品卖的最多」被挑到
+    e2s_demo（catalog 里的测试残留、bi_ro 无权限），直接报 1044。
+    用户已经选过的东西，不该再由模型二次决定。
+    """
+    if picked_db:
+        return (picked_db,)
+    return tuple(sorted(_known_dbs_for(role)))
 
 
 def _db_from_text(text, known=None):
@@ -590,10 +827,9 @@ def _answer_metric(sid, text, db, m, user, t0):
                 "path": "metric", "metric": m["metric"], "metric_name": m["name"]}
         env = {"ok": True, "data": data,
                "meta": {"plugin": "nl2s", "version": "metric", "elapsed_ms": 0}}
+        # build_answer 内部已经声明过截断（只说一次），这里不要再补一句，
+        # 否则同一条回答里出现两个"前 N 行"（实测 50 vs 100 打架）。
         answer = rendermod.build_answer(text, "nl2s", env)
-        if truncated:
-            answer += ("\n\n_（结果已截断，仅展示前 **100** 行；"
-                       "加维度筛选或缩小时间范围可看全）_")
 
         # 把口径贴出来：用户看得见「这个数是怎么算的」，这是语义层的价值所在
         cond = []
@@ -611,7 +847,7 @@ def _answer_metric(sid, text, db, m, user, t0):
                           {"plugin": "nl2s", "path": "metric", "db": db,
                            "metric": m["metric"], "sql": sql,
                            "row_count": len(rows), "llm_hops": 0,
-                           "total_ms": elapsed})
+                           "total_ms": elapsed, "question": text})
         STORE.add_audit(sid, "nl2s", "metric_answer",
                         {"question": text, "db": db, "metric": m["metric"],
                          "sql": sql[:1000]},
@@ -801,22 +1037,42 @@ def handle_chat(sid, text, user=None, picked_db=None):
 
     # 0.6 会话上下文：追问要结合上文改写，否则「那广州呢」脱离上下文无法理解。
     #     注意：改写只影响发给 LLM 的文本，不影响缓存匹配（缓存用原话）。
-    history_msgs = STORE.list_messages(sid, limit=20)
+    history_msgs = STORE.list_messages(sid, limit=HISTORY_MSGS)
     # 把刚写入的「当前这句」从历史里去掉：它是 query 本身，不是上文。
     # 否则 orchestrator 一看到非空 history 就禁用规则路由（实测多轮时
     # 第二个数据问题会被 LLM 直接答成「缺少数据库信息」）。
     if history_msgs and history_msgs[-1].get("role") == "user" \
             and (history_msgs[-1].get("content") or "") == text:
         history_msgs = history_msgs[:-1]
-    ctx_history = ctxmod.build_history(history_msgs)
     llm_text = ctxmod.rewrite_followup(text, history_msgs)
     is_followup = (llm_text != text)
+    # 「X呢」不等于追问：能被语义层直接识别的问法是**完整问题**。
+    # 实测（2026-11-24 用户截图）：问「总销售额呢」被判成追问 → 跳过指标
+    # 快路径 → 走 LLM，且改写被迫拼上上一轮的「每个城市的订单数」→ 生成
+    # 按城市分组的 SQL，答成了"各城市销售额"。
+    # 判据用指标匹配器本身：它能命中，说明这句话自带指标，不缺上下文。
+    if is_followup:
+        try:
+            from plugins.nl2s import metrics as _mtr
+            if _mtr.candidates(text):
+                is_followup = False
+                llm_text = text          # 撤销改写，用原话走确定性路径
+                STORE.add_audit(sid, "-", "followup_override", {"text": text},
+                                True, "「X呢」命中语义层指标，按完整问题处理", 0,
+                                user=user)
+        except Exception:                # noqa: BLE001  指标模块异常不影响主链路
+            pass
     # 轻量会话背景（2026-11-21）：非追问也带一点上文。追问走完整 history；
     # 独立问题只带一句"此前聊过什么"的事实说明，经 system 通道注入
     # 决策/总结 prompt（不进路由参数、不进缓存、不拼进问题文本）。
     # 解决：上一问「每个城市有多少订单」+ 本轮「按销售额排序」，
     # 以前模型只看到残缺指令，现在能参考背景补全。
-    ctx_hint = "" if is_followup else ctxmod.build_context_hint(history_msgs)
+    # 2026-11-24：统一走 build_window（滑动窗口 + 背景一次算好），
+    # 且必须在 rewrite_followup 判定出 is_followup 之后再算。
+    ctx_window = ctxmod.build_window(history_msgs, is_followup=is_followup,
+                                     anchor=_session_anchor(sid))
+    ctx_history = ctx_window["history"]
+    ctx_hint = ctx_window["hint"]
 
     # 0.65 上一次是歧义澄清，用户回了序号 -> 按他选的库和指标重新回答
     picked = _take_clarify(sid, text)
@@ -870,7 +1126,7 @@ def handle_chat(sid, text, user=None, picked_db=None):
                           history=(ctx_history if is_followup else []),
                           context_hint=ctx_hint,
                           inproc=INPROC, default_db=(picked_db or DEFAULT_DB),
-                          allowed_dbs=tuple(sorted(_known_dbs_for(role))),
+                          allowed_dbs=_dbs_for_decision(role, picked_db),
                           degraded=degraded)
     except ollm.LLMError as e:
         # 审计 C7 降级面：云端模型挂掉/熔断时，给用户一句人话，
@@ -983,6 +1239,21 @@ def handle_chat(sid, text, user=None, picked_db=None):
             STORE.log_usage(user, sid, plugin, "denied:" + str(task), text, False,
                             "TASK_FORBIDDEN", elapsed)
             return {"ok": False, "answer": msg, "denied": True}
+        # 3.1 模板必须真实存在，否则**不许生成确认卡片**。
+        # 实测事故（2026-11-23）：用户说「将充电器库存改为100件」，模型编了个
+        # 不存在的 stock_adjust，平台照样弹出「确认执行」按钮；用户点了确认，
+        # 才被告知"未知模板"。这个顺序是反的——确认按钮是问"要不要执行"，
+        # 不是用来发现"根本执行不了"。让用户点一次再报错，等于骗一次点击。
+        bad = _template_error(plugin, params)
+        if bad:
+            code, msg, hint = bad
+            STORE.add_message(sid, "assistant", msg,
+                              {"invalid_params": True, "plugin": plugin,
+                               "params": params})
+            STORE.log_usage(user, sid, plugin,
+                            _intent_of(plugin, params, text), text, False,
+                            code, elapsed)
+            return {"ok": False, "answer": msg, "error": code}
         preview = _preview_write(plugin, params)
         p = GATE.put(sid, plugin, text, params, preview,
                      operator=(user or {}).get("id"))
@@ -1028,6 +1299,10 @@ def handle_chat(sid, text, user=None, picked_db=None):
     if not isinstance(sql_out, str) or sql_out.startswith("<"):
         sql_out = ""  # 占位符/异常值不透出，避免前端展示 "<str>" 误导排错
     sql_out = sql_out[:1000]
+    # 导出 Excel 需要的字段（question/db/row_count/truncated）必须一起落库：
+    # 前端只传 message id，服务端靠这些字段重跑原 SQL。
+    # 之前 meta 里只有 sql，导出时既不知道库名也不知道该声明多少行。
+    _d = raw.get("data") or {}
     STORE.add_message(sid, "assistant", answer,
                       {"plugin": plugin, "decision": decision,
                        "envelope": res.get("envelope"),
@@ -1037,7 +1312,12 @@ def handle_chat(sid, text, user=None, picked_db=None):
                        "analysed": res.get("analysed"),
                        "total_ms": elapsed,
                        "sql": sql_out,
-                       "sql_source": (raw.get("data") or {}).get("path") or "llm"})
+                       "question": text,
+                       "db": (params or {}).get("db") or DEFAULT_DB,
+                       "row_count": len(_d.get("rows") or []),
+                       "truncated": bool(_d.get("truncated")),
+                       "row_limit": _d.get("row_limit"),
+                       "sql_source": _d.get("path") or "llm"})
     err_code = ""
     env = res.get("envelope") or {}
     if not env.get("ok", True):
@@ -2027,6 +2307,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def _learning_turn(self, sid, text, card, user, target_msg_id=None):
         """纠错回合：联合学习 → 澄清/候选，消息与卡片状态一起落库。"""
+        # 「结果怎么展示」类诉求在知识库里没有可执行落脚点：
+        # learning.py 的 SYSTEM 第 4 条明令禁止把"遇到某类问题怎么答"写成候选。
+        # 以前照样走满 2 轮澄清再判 needs_human，用户白答两轮
+        # （2026-11-24 线上截图：「并列时希望怎么返回？」→ 答完 → 「没学明白」）。
+        # 这里第一句就说清楚，并且**不建卡**——建了也是一张永远批不掉的垃圾卡。
+        if learnmod.looks_like_display_ask(text):
+            msg = ("这条属于「结果怎么展示」，不是数据口径——知识库里没有可执行的"
+                   "落脚点，我就不会记成规则（记了也执行不了）。\n\n"
+                   "想要的效果可以直接写进问题里，例如：\n"
+                   "- 「销量最高的商品，**并列的都列出来**」\n"
+                   "- 「按销量取**前 10 名**」\n"
+                   "这样说我会直接按你的要求查，不用走纠错。")
+            STORE.add_message(sid, "assistant", msg,
+                              {"kind": "learning", "learning_status": "dismissed"})
+            STORE.add_audit(sid, "learning", "display_ask",
+                            {"text": text}, True,
+                            "展示类诉求，不进知识库", 0, user=user)
+            return self._send_json({"ok": True, "reply": msg,
+                                    "learning_status": "dismissed",
+                                    "dismissed": True})
         if card is None:
             prev = self._last_sql_answer(sid, target_msg_id=target_msg_id)
             if not prev:
@@ -2559,6 +2859,113 @@ class Handler(BaseHTTPRequestHandler):
             out["error"] = "写入向量库失败：%s" % out_err
         return self._send_json(out, 200 if not out_err else 500)
 
+    # ------------------------------------------------------------ 导出
+    def _export_xlsx(self, qs):
+        """GET /api/export/xlsx?sid=<会话>&mid=<消息id>
+
+        把某条回答背后的查询结果导出成 .xlsx。
+
+        设计取舍
+        --------
+        - **重跑 SQL 而不是缓存结果行**：messages.meta 只存 sql/db/row_count，
+          没存整份数据。导出是低频动作，重跑一次的成本远低于把每轮结果都
+          持久化（那会让列表接口和 sqlite 一起变慢）。
+        - **取数上限走 MAX_FETCH_ROWS(1000)**：超过时在文件里明确写"实际更多"，
+          不能悄悄只给 1000 行就说这是全部——和页面上"截断必须可见"是同一条原则。
+        - **只导出本人能看的会话**：复用附件/审计同一套归属校验，避免"知道
+          mid 就能下别人数据"。
+        """
+        user = self._require_user()
+        if not user:
+            return self._send_json({"ok": False, "error": "未登录"}, 401)
+
+        sid = (qs.get("sid") or [""])[0].strip()
+        mid = (qs.get("mid") or [""])[0].strip()
+        if not sid or not mid:
+            return self._send_json(
+                {"ok": False, "error": "缺少参数 sid / mid"}, 400)
+
+        # 归属校验：会话必须属于当前用户（boss 放行，与 _owns_pending 一致）
+        owner = STORE.session_owner(sid)
+        if owner is not None and owner != user.get("id") \
+                and user.get("role") != "boss":
+            return self._send_json(
+                {"ok": False, "error": "这条会话不属于你，无法导出"}, 403)
+
+        row = STORE.get_message(sid, mid)
+        if not row:
+            return self._send_json(
+                {"ok": False, "error": "消息不存在或已被清理"}, 404)
+
+        meta = row.get("meta") or {}
+        sql = (meta.get("sql") or "").strip()
+        db = (meta.get("db") or "").strip() or DEFAULT_DB
+        if not sql:
+            return self._send_json(
+                {"ok": False, "error": "这条回答没有可导出的查询结果"}, 400)
+        if not rbacmod.can_use_db(user.get("role"), db):
+            return self._send_json(
+                {"ok": False, "error": "你的角色不能访问库 `%s`" % db}, 403)
+
+        from plugins.nl2s import api as nlapi
+        # 多取 1 行探测"是否还有更多"，这样声明才有依据
+        want = nlapi.DEFAULT_MAX_ROWS * 10          # 1000 = MAX_FETCH_ROWS
+        try:
+            rows, cols, err = nlapi.guard_and_execute(
+                sql, db, max_rows=want, extra_dbs=nlapi.extra_dbs())
+        except Exception as e:  # noqa: BLE001
+            return self._send_json(
+                {"ok": False, "error": "重新执行查询失败：%s" % e}, 500)
+        if err:
+            return self._send_json(
+                {"ok": False, "error": "查询失败：%s" % err}, 400)
+
+        rows = rows or []
+        cols = list(cols or (list(rows[0].keys()) if rows else []))
+        more = len(rows) >= want
+        if more:
+            rows = rows[:want]
+
+        blob = _build_xlsx(rows, cols, sql=sql, db=db,
+                           question=meta.get("question") or "",
+                           truncated=more, row_limit=want,
+                           generated_at=time.strftime("%Y-%m-%d %H:%M:%S"))
+        if not blob:
+            return self._send_json(
+                {"ok": False,
+                 "error": "服务器缺少 openpyxl，无法生成 Excel"}, 501)
+
+        # 文件名带上标题：下载下来一眼知道这是哪个对话的哪次查询。
+        # 优先级：会话标题 > 本条提问 > 兜底"查询结果"。
+        # 会话标题是占位符（"新会话"等）时不算数，否则下十个文件全叫"新会话_..."。
+        sess = STORE.get_session(sid) or {}
+        title = _safe_filename(sess.get("title"))
+        if not title or sess.get("title") in storemod.SESSION_TITLE_PLACEHOLDERS:
+            title = _safe_filename(meta.get("question"))
+        if not title:
+            title = "查询结果"
+        fn = "%s_%s.xlsx" % (title, time.strftime("%Y%m%d_%H%M%S"))
+        quoted = quote(fn.encode("utf-8"))
+        body = blob
+        self.send_response(200)
+        self.send_header(
+            "Content-Type",
+            "application/vnd.openxmlformats-officedocument."
+            "spreadsheetml.sheet")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        # filename* 给中文名，filename 给不认 RFC5987 的老客户端兜底
+        self.send_header("Content-Disposition",
+                         "attachment; filename=\"export.xlsx\"; "
+                         "filename*=UTF-8''%s" % quoted)
+        self.end_headers()
+        self.wfile.write(body)
+
+        STORE.add_audit(sid, meta.get("plugin") or "nl2s", "export_xlsx",
+                        {"question": meta.get("question"), "db": db,
+                         "rows": len(rows), "truncated": more},
+                        True, "导出 %d 行" % len(rows), 0, user=user)
+
     def _send_json(self, obj, code=200, headers=None):
         body = json.dumps(obj, ensure_ascii=False, default=_json_serial).encode("utf-8")
         self.send_response(code)
@@ -2736,6 +3143,15 @@ class Handler(BaseHTTPRequestHandler):
                                 True, "书签快捷登录", 0, user=u2)
                 return self._redirect("/", headers=[
                     ("Set-Cookie", authmod.cookie_header(token))])
+            # GET /api/export/xlsx?sid=<会话>&mid=<消息id>
+            # 把某条回答背后的查询结果导出成 Excel。
+            # 为什么要重跑 SQL：消息表只存 meta（sql/db/行数），不存整份结果行
+            # ——100 行的宽表塞进 sqlite 会拖慢每个列表接口。导出是低频操作，
+            # 重跑一次比长期存一份更划算；代价是"导出时数据可能已变"，
+            # 所以导出文件里会写明生成时间与原始 SQL。
+            if path == "/api/export/xlsx":
+                return self._export_xlsx(qs)
+
             if path == "/api/health":
                 mans, probs = oreg.load(opaths.PLUGINS_ROOT)
                 # 熔断状态挂在这里：运维探活 + 前端可以据此显示"AI 降级中"横幅。

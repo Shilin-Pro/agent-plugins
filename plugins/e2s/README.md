@@ -182,3 +182,87 @@ plugins/e2s/
   （如 `data1.csv`、`data2.csv`）时检不出关系，catalog 里就没有外键行，但不会报错。
 - **inspect 模式不调 LLM**：只探测结构，省一次云端调用。
 - **重跑是覆盖**：同名表会 `DROP TABLE` 后重建（`core.drop_and_create` 的既有行为）。
+
+## 增量更新（mode=upsert，2026-11-24）
+
+### 语义（三条硬规则）
+
+1. **冲突键 = 业务主键**：用 `catalog.detect_pk` 同口径推断（列名 `*_id` +
+   每行唯一 + 实体对得上表名）。推断不出 → `NO_BUSINESS_KEY` 报错，不猜。
+2. **只增改不删**：新文件里没有的旧行**保留**。要删行请用全量覆盖
+   （`mode=import`）或人工 DML——这是用户拍板的保守语义。
+3. **结构变更拒绝**：列集合/字段类型大类不一致 → `SCHEMA_MISMATCH`，
+   要求 `mode=import` 全量覆盖。不自动 ALTER TABLE、不隐式丢列。
+
+### 实现位置
+
+| 层 | 文件:函数 | 作用 |
+|---|---|---|
+| SQL 原语 | `excel2mysql.py:ensure_unique_key` | 给业务键建 UNIQUE 索引（ON DUPLICATE 的前提）；有 NULL/重复值直接拒绝 |
+| SQL 原语 | `excel2mysql.py:upsert_data` | `INSERT ... ON DUPLICATE KEY UPDATE`；写前查 key 集合区分插入/更新数 |
+| e2s 编排 | `plugin.py:_check_upsert_shape` | 表存在 + 列集合/类型预检；物理列 `_id/_imported_at` 忽略 |
+| e2s 编排 | `plugin.py:_pick_business_key` | 从新文件 DataFrame 推断业务主键 |
+| e2s 编排 | `plugin.py:_run_impl` mode=upsert 分支 | 保护表拦截 → 预检 → UNIQUE → upsert → catalog/知识块照常更新 |
+
+### 调用示例
+
+```json
+{"path": "data/uploads/2026-11-orders.csv", "db": "sales",
+ "table": "04_fact_order", "mode": "upsert"}
+```
+
+返回 `tables[0]` 带 `inserted` / `updated` / `key` 三个增量专属字段。
+`mode=upsert` 不 DROP 表，`ddl` 字段返回提示字符串。
+
+### 安全护栏
+
+- 保护表（`E2S_PROTECTED_TABLES`）对 upsert **同样生效**——upsert 会覆盖
+  已有行字段，不该改其它子系统的状态表。
+- 契约级错误（`SCHEMA_MISMATCH`/`NO_BUSINESS_KEY`/`TABLE_PROTECTED`）直接
+  返回错误码，**不降级成 `partial:true` 的"成功"**——避免用户误以为更新生效。
+- `dry_run=true` 强制降级 `inspect`，upsert 路径一行都不写。
+
+### 批内重复与 NULL 主键（2026-11-24 补充）
+
+用户问"增量有重复数据怎么办"——按主键去重，两层职责分离：
+
+| 情况 | 处理 | 代码位置 |
+|---|---|---|
+| 主键列重复 | `drop_duplicates(subset=key, keep='last')`：**保留最后一行**（后修订覆盖前记录，文件行序即时间序），丢弃数记入 `tables[0].dedup_dropped` | `plugin.py:_dedup_by_key` |
+| 主键为 NULL | **拒绝**（`NO_BUSINESS_KEY`），不静默丢——多个 NULL 在 MySQL UNIQUE 下不冲突，会真的重复入库 | `plugin.py:_dedup_by_key` + upsert 分支 |
+| 因重复导致推断不出键 | 不再误报"无主键"：`_pick_business_key` 只按列名/实体判据选键，唯一性交给去重步骤 | `plugin.py:_pick_business_key` |
+
+为什么不在 `detect_pk` 里要求唯一：`detect_pk` 的"唯一性=1"判据用于全量建表时
+判断哪个列像主键；增量文件里重复恰恰是要清洗的对象，提前判无主键只会误导用户。
+
+### 实测踩过的 5 个静默 bug（2026-11-24 修复）
+
+走完整 `e2s.run` 链路（真文件 + 真库）才暴露，**都不报错**：
+
+| # | 问题 | 现象 | 修复位置 |
+|---|---|---|---|
+| A | `_check_upsert_shape` 比 `str(type)`，MySQL `INT` 被 SQLAlchemy 读成 `INTEGER()` | upsert 100% 报「类型不一致」 | `plugin._type_family()` |
+| B | 同上，`TEXT COLLATE utf8mb4_unicode_ci` 的 collation 没剥 | 含 TEXT 列的表仍被拦 | 同上 |
+| C | `coerce_for_mysql` 数值列一律 float，`str(1.0)≠str(1)` | 3 改 1 增报成 4 增 0 改 | `core._key_norm()` |
+| D | `part.iloc[ridx][col]` 让行 Series 提升成 float64 | 18 位 ID 写进库变成别的数 | `insert_data`/`upsert_data` 改列式取值 |
+| E | `build_df` 里 `body.ffill()` 全表前向填充 | **所有空单元格被上一行值填掉** | `core._fill_merged_cells()`，只填 openpyxl 报的真实合并区 |
+
+回归：`plugins/e2s/tests/test_precision_and_key.py`（20 项）。
+
+### 人工上传的正确用法
+
+| 做法 | 结果 |
+|---|---|
+| 默认 `mode=import`（整份覆盖） | ✅ 最稳，幂等，不依赖主键 |
+| `mode=upsert` + **首次就用 `table=` 锁表名** | ✅ 增量增改，只增不删 |
+| 文件名带日期但不传 `table` | ⚠️ 表名跟着文件名走，下次换日期报「表不存在」；按提示 import 会建出第二张表 |
+| 表名不含业务实体（`数据.xlsx`、`mix3`） | ⚠️ `NO_BUSINESS_KEY`：主键推断要求表名实体 ≈ 主键前缀，用 `order_*` / `fact_order` |
+| Excel 存 18 位 ID | ❌ Excel 数值精度上限 15 位，文件里就已经坏了。长 ID 用 CSV 或文本列 |
+| 表里有空单元格 | ✅ 写成 NULL（修复前会被上一行值填掉） |
+| 源文件删行后 upsert | ⚠️ 旧行保留（设计如此），要镜像请用 import |
+
+**表名锁死、文件名带实体、长 ID 别用 Excel、缺行用 import。**
+
+仍在的边界（见 `docs/增量更新-问题审查与API局限-20261124.md` §1）：
+P0-1 第二个 UNIQUE 索引会命中错行、P0-3 分块中间失败留半写入、
+P0-4 建索引失败报 `PARSE_FAILED` 错误码误导、P1-3 只增不删。

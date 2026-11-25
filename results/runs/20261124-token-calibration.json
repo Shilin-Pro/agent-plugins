@@ -1,0 +1,36 @@
+{
+  "model": "qwen3.5:4b-4k",
+  "baseline_overhead": 12,
+  "rows": [
+    {
+      "text": "ok",
+      "estimate": 1,
+      "real": 1,
+      "delta_pct": 0.0
+    },
+    {
+      "text": "一共有多少订单",
+      "estimate": 8,
+      "real": 3,
+      "delta_pct": 166.7
+    },
+    {
+      "text": "本月联想小新电脑买了多少台",
+      "estimate": 14,
+      "real": 7,
+      "delta_pct": 100.0
+    },
+    {
+      "text": "SELECT COUNT(*) FROM 04_fact_order WHERE",
+      "estimate": 21,
+      "real": 25,
+      "delta_pct": -16.0
+    },
+    {
+      "text": "问题：本月联想小新电脑买了多少台？候选表：03_dim_product/04_f",
+      "estimate": 30,
+      "real": 22,
+      "delta_pct": 36.4
+    }
+  ]
+}

@@ -193,6 +193,115 @@ BATCH_CORE = "core-20261122"
 # 分布计数、退款 Top、渠道客单价、反连接（没有评价的商品）。
 BATCH_FRESH = "fresh-20261122"
 
+# 新批次：2026-11-24 新增。目的：检验"选表层改动"是否过拟合 85 题缓存集。
+# 背景：85 题（query_pattern）既是调参集又是评测集，k/仲裁/术语/行为词都在它上面
+# 试过；这批题**在改动之后才写**，题面与黄金 SQL 一次性定稿，跑完不许改题面。
+# 覆盖：买过类行为链（换品牌/换说法/反连接）、属性题负对照（不能被拽到事实表）、
+# 其他业务对象（发货/退款/评价）的新问法。
+BATCH_FRESH_1124 = "fresh-20261124"
+
+FRESH_20261124 = [
+    # ---------- buy-chain：行为链换品牌、换说法 ----------
+    ("fx-01",
+     "买过 Apple 产品的客户有几个",
+     "SELECT COUNT(DISTINCT o.customer_id) AS v"
+     " FROM excel_import.05_fact_order_item oi"
+     " JOIN excel_import.03_dim_product p ON p.product_id=oi.product_id"
+     " JOIN excel_import.04_fact_order o ON o.order_id=oi.order_id"
+     " WHERE p.brand='Apple'",
+     "scalar", "buy-chain",
+     "「买过」必须落到订单明细（05）再到订单（04）；"
+     "只 JOIN 商品表拿不到客户，COUNT 必须是 DISTINCT customer_id"),
+
+    ("fx-02",
+     "哪些客户买过三只松鼠的东西（给出客户姓名）",
+     "SELECT DISTINCT c.customer_name AS v"
+     " FROM excel_import.05_fact_order_item oi"
+     " JOIN excel_import.03_dim_product p ON p.product_id=oi.product_id"
+     " JOIN excel_import.04_fact_order o ON o.order_id=oi.order_id"
+     " JOIN excel_import.02_dim_customer c ON c.customer_id=o.customer_id"
+     " WHERE p.brand='三只松鼠' ORDER BY v",
+     "rows", "buy-chain",
+     "「东西」不是商品名关键词，靠品牌实体 + 行为链召回；"
+     "答案要客户姓名，必须带 02_dim_customer"),
+
+    ("fx-03",
+     "从来没有被卖出过的商品有几个",
+     "SELECT COUNT(*) AS v FROM excel_import.03_dim_product p"
+     " WHERE NOT EXISTS (SELECT 1 FROM excel_import.05_fact_order_item oi"
+     "   JOIN excel_import.04_fact_order o ON o.order_id=oi.order_id"
+     "   WHERE oi.product_id=p.product_id AND o.is_deleted=0"
+     "   AND o.order_status IN ('completed','paid','refunded','shipped'))",
+     "scalar", "buy-chain",
+     "「卖出」按项目红线口径：排除 is_deleted=1、状态限 paid 组；"
+     "GT 用 NOT EXISTS 独立写（不用 LEFT JOIN，避免与被测写法同构）。"
+     "说明：初版 GT 按「明细有行即算卖出」得 4，题面没写口径导致歧义，"
+     "已按红线改成 7（2026-11-24 记，见报告）"),
+
+    ("fx-04",
+     "小米品牌的商品一共卖出去了多少钱（按明细行金额合计）",
+     "SELECT ROUND(COALESCE(SUM(oi.line_amount),0),2) AS v"
+     " FROM excel_import.05_fact_order_item oi"
+     " JOIN excel_import.03_dim_product p ON p.product_id=oi.product_id"
+     " JOIN excel_import.04_fact_order o ON o.order_id=oi.order_id"
+     " WHERE p.brand='小米' AND o.is_deleted=0"
+     " AND o.order_status IN ('completed','paid','refunded','shipped')",
+     "scalar", "buy-chain",
+     "按品牌拆金额必须用明细行金额 line_amount；"
+     "同时按红线排除 is_deleted=1、状态限 paid 组（初版漏了这两个过滤，"
+     "得 5998；修正后 3999，2026-11-24 记）"),
+
+    # ---------- 属性题负对照：不能被"行为/数量"词拽到事实表 ----------
+    ("fx-05",
+     "iPhone 15 128G 蓝色的标价是多少",
+     "SELECT list_price AS v FROM excel_import.03_dim_product"
+     " WHERE product_name='iPhone 15 128G 蓝色'",
+     "scalar", "attr",
+     "纯属性题，答案只在商品维表；若被拽到订单/明细表求 SUM 会错得离谱"),
+
+    ("fx-06",
+     "库存不到 20 件的商品有哪些（列出商品名和库存）",
+     "SELECT product_name, stock_qty AS stock"
+     " FROM excel_import.03_dim_product WHERE stock_qty < 20"
+     " ORDER BY product_name, stock",
+     "rows", "attr",
+     "库存是商品属性，不是「数量」指标；不能被 _METRIC_WORDS 拽去事实表"),
+
+    # ---------- 其他业务对象的新问法（防回归） ----------
+    ("fx-07",
+     "用顺丰发货的订单里，已经签收的有几单",
+     "SELECT COUNT(*) AS v FROM excel_import.07_fact_shipment"
+     " WHERE express_company='顺丰' AND ship_status='delivered'",
+     "scalar", "shipment",
+     "「签收」对应 ship_status='delivered'（不是 receive_time 非空就够）；"
+     "只查发货表即可，不需要 JOIN 订单"),
+
+    ("fx-08",
+     "退款成功的退款单，一共退了多少钱",
+     "SELECT ROUND(COALESCE(SUM(refund_amount),0),2) AS v"
+     " FROM excel_import.08_fact_refund WHERE refund_status='completed'",
+     "scalar", "refund",
+     "退款金额只在 08_fact_refund；不能拿明细 refund_qty 乘单价反算"),
+
+    ("fx-09",
+     "有图片的评价平均打几分",
+     "SELECT ROUND(AVG(rating),2) AS v FROM excel_import.09_fact_review"
+     " WHERE has_image=1",
+     "scalar", "review",
+     "has_image 是 0/1 标志位，不是图片数量；平均分保留 2 位"),
+
+    ("fx-10",
+     "三只松鼠品牌的商品一共被退款了多少钱（只算退款成功的退款单）",
+     "SELECT ROUND(COALESCE(SUM(r.refund_amount),0),2) AS v"
+     " FROM excel_import.08_fact_refund r"
+     " JOIN excel_import.05_fact_order_item oi"
+     "   ON oi.order_item_id=r.order_item_id"
+     " JOIN excel_import.03_dim_product p ON p.product_id=oi.product_id"
+     " WHERE p.brand='三只松鼠' AND r.refund_status='completed'",
+     "scalar", "refund",
+     "品牌退款额要走 08→05→03；漏掉 refund_status 过滤会把 applied 也算进去"),
+]
+
 FRESH_20261122 = [
     # ---------- hierarchy：分类树上卷（递归 + 四级 JOIN） ----------
     ("cx-15",
@@ -299,6 +408,7 @@ FRESH_20261122 = [
 BATCHES = [
     (BATCH_CORE, CASES),
     (BATCH_FRESH, FRESH_20261122),
+    (BATCH_FRESH_1124, FRESH_20261124),
 ]
 
 

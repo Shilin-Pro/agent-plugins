@@ -45,6 +45,9 @@ SUITES = [
     ("platform_app.tests.test_family_fix_rollback", "自学习·整族修复与回退", "offline"),
     ("platform_app.tests.test_card_withdraw", "自学习·撤回知识卡", "offline"),
     ("platform_app.tests.test_session_title", "会话标题·首条查询自动命名", "offline"),
+    # 2026-11-24：这两份此前没进回归（"测试不在网里 = 等于没测"）。
+    ("platform_app.tests.test_context_hint", "会话背景·非追问的轻量上文", "offline"),
+    ("platform_app.tests.test_context_window", "会话窗口·锚点/摘要/预算", "offline"),
     ("platform_app.tests.selftest_import_paths", "Excel 导入·路径与文件名边界", "offline"),
     ("plugins.dml.tests.test_dml", "DML 写操作", "offline"),
     ("orchestrator.tests.test_registry", "插件注册表", "offline"),
@@ -67,14 +70,31 @@ SUITES = [
     ("plugins.nl2s.tests.selftest_empty_repair", "空结果修复回路", "offline"),
     ("plugins.nl2s.tests.selftest_columns", "执行前校验·表名/别名/列名", "offline"),
     ("plugins.nl2s.tests.selftest_eval_compare", "评测器·结果比对口径", "offline"),
+    # 2026-11-24：题集无歧义自检。评测门禁自己错了比没有门禁更糟——
+    # 旧 22 题里 14 题存在"另一种合理写法得到不同结果"，模型照红线加状态过滤反被判错。
+    # 该套件连库断言：每题 gold 与 alt 必须得到完全相同的结果集。
+    ("plugins.nl2s.tests.selftest_gold_unambiguous", "评测题集·口径无歧义", "db"),
     ("plugins.kb.tests.selftest_kb", "知识库插件", "offline"),
     ("plugins.e2s.tests.test_rules", "规则生成与双重复核", "offline"),
     ("tests.unit.test_schema_store", "schema 知识块存储", "offline"),
     ("tests.unit.test_redlines", "业务红线固定注入", "offline"),
+    # 2026-11-24：结果渲染与 Excel 导出。截断声明必须只有一个来源——
+    # 曾经渲染层写死 50 行、调用方又说"仅展示前 100 行"，同一条回答里打架。
+    ("tests.unit.test_render_export", "结果渲染·截断声明与导出", "offline"),
     ("tests.unit.test_selector_recall", "选表·事实表召回/主表判定", "offline"),
+    # 2026-11-24：主表仲裁（规则判不准时单跳 LLM 判主体）——门控/解析/缓存全离线。
+    ("tests.unit.test_primary_arbiter", "主表仲裁·门控/解析/缓存", "offline"),
+    # 2026-11-24：候选重调（按"问题需要哪些列"剪维表/断链表）——只钉安全不变式。
+    ("tests.unit.test_repick", "候选重调·剪枝安全不变式", "offline"),
     # 2026-11-23：拿平台缓存里的真实问法量选表召回（Top1/Top3/全覆盖）。
     # 手写题集只有十几条且偏简单（92.9%），真实问法只有 83.5%——用这个盯回归。
     ("plugins.nl2s.tests.eval_selection_recall", "选表召回·真实问法", "offline"),
+    # 2026-11-24：在未参与调参的 fresh 批次上对照"基线 vs 交易动词规则"，
+    # 零 LLM；只打印候选集 GT 命中/噪声，不回退即通过。
+    ("plugins.nl2s.tests.eval_fresh_selection", "选表泛化·fresh 批次对照", "offline"),
+    # 2026-11-24：RAG 补表通道开/关对照（85 题 + 两个 fresh 批次）。
+    # 钉的是"补表不得把与主表不连通的表塞进候选"——噪声/断链指标会打印出来。
+    ("plugins.nl2s.tests.eval_supplement_ab", "选表·RAG补表开/关对照", "offline"),
     ("tests.unit.test_metric_fanout", "指标·粒度 fanout 守卫", "offline"),
     ("tests.unit.test_rbac_role_dbs", "RBAC·库级权限配置", "offline"),
     ("tests.unit.test_sql_review", "问题↔SQL 对齐审查", "offline"),
@@ -84,6 +104,10 @@ SUITES = [
     ("tests.unit.test_eval_golden", "pass^k 评测器自测", "offline"),
     ("plugins.e2s.tests.test_protected_tables", "E2S 保护表·禁止静默 DROP", "offline"),
     ("plugins.e2s.tests.test_e2s_safety", "E2S dry_run·只读不写库", "offline"),
+    ("plugins.e2s.tests.test_upsert", "E2S 增量更新·冲突/删除/结构语义", "offline"),
+    ("plugins.e2s.tests.test_upsert_sql", "E2S upsert SQL 原语·UNIQUE/ON DUPLICATE", "offline"),
+    ("plugins.e2s.tests.test_precision_and_key",
+     "E2S 类型别名/主键归一/长 ID 精度", "offline"),
     ("platform_app.tests.test_learning_brute", "自学习暴力测试", "offline"),
     ("tests.unit.test_knowledge_rebuild", "知识库重建", "offline"),
     ("tests.team.test_platform_smoke", "团队验收·平台冒烟与知识库问答", "offline"),
@@ -104,6 +128,10 @@ SUITES = [
     ("plugins.nl2s.tests.selftest_guard", "SQL 安全校验", "db"),
     ("plugins.nl2s.tests.selftest_metrics", "指标语义层", "db"),
     ("plugins.nl2s.tests.test_metric_safety", "指标静默错误回归", "db"),
+    # 2026-11-24：结果校验（0 LLM 的结构性判定）。纯 mock，不连库。
+    ("plugins.nl2s.tests.test_verify", "结果校验·空结果归因/形状/维度", "offline"),
+    # 2026-11-24：反射控制器——六道检查的信号仲裁（实证 > 事实 > 启发式）
+    ("plugins.nl2s.tests.test_reflect", "反射控制器·信号仲裁", "offline"),
     ("plugins.nl2s.tests.eval_metrics_200", "200 题评测", "db"),
     ("plugins.nl2s.catalog_fresh", "catalog 与真实库一致性", "db"),
     # 2026-11-24：同一口径在 semantics / FAQ / 词条表里有多份手写副本，
@@ -118,7 +146,13 @@ SUITES = [
 
     ("plugins.nl2s.tests.acceptance", "契约验收 4 项", "llm"),
     ("plugins.nl2s.tests.eval_e2e", "端到端 12 题", "llm"),
-    ("plugins.nl2s.tests.eval_nl2s_accuracy", "自由 NL2SQL 执行准确率 22 题", "llm"),
+    ("plugins.nl2s.tests.eval_nl2s_accuracy", "自由 NL2SQL 执行准确率（题集见脚本）", "llm"),
+    # 2026-11-24：难题集（口径写清但需多表 JOIN/窗口/嵌套聚合）。
+    # 基础题集已 100% 饱和，这套才有区分度；当前 83.3%，模型仍会错。
+    ("plugins.nl2s.tests.eval_nl2s_hard", "复杂 NL2SQL 执行准确率（难题集）", "llm"),
+    # 2026-11-24：verify → re-plan 闭环（结果被判不可信时重新规划一次）。
+    # 固定喂一条"少了 parent_id 层"的错 SQL，验证能不能改对——不依赖模型随机性。
+    ("plugins.nl2s.tests.eval_replan", "结果不可信时重新规划", "llm"),
 ]
 
 

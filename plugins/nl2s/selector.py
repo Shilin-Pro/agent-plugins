@@ -183,7 +183,8 @@ def _doc_of(t):
 
 
 def select_tables_detail(question, index, glossary=None, relations=None,
-                         k=3, max_tables=4, min_score=0.8, supplement=None):
+                         k=3, max_tables=4, min_score=0.8, supplement=None,
+                         primary_override=None):
     """选表主逻辑。
 
     返回 dict:
@@ -194,6 +195,14 @@ def select_tables_detail(question, index, glossary=None, relations=None,
       fk_added   因外键补全追加的表
       join_hints 选中表之间的 JOIN 条件（"A.col = B.col"）
       top_score  最高分
+      primary    主表（问题主体）
+      primary_source  主表来源："override"（LLM 仲裁）/"hint"（规则）/"bm25"
+
+    primary_override：主表仲裁器（primary_arbiter.py）在规则判不准时，
+    用一次单跳 LLM 判"问题主体在哪张表"，把表名从这里传进来。
+    采纳条件：表名必须在候选评分里（仲裁层也可能幻觉出不存在的表）；
+    采纳后跳过 _primary_is_reasonable 门槛——那道门槛防的是关键词规则
+    误判，而仲裁只在规则判不准（门控触发）时才发生。
 
     三条硬规则：
       1. 外键目标表受保护：超预算时丢分低的普通表，不丢外键表；
@@ -202,7 +211,10 @@ def select_tables_detail(question, index, glossary=None, relations=None,
     """
     tables = list((index or {}).get("tables") or [])
     empty = {"tables": [], "scores": {}, "glossary": [], "fk_added": [],
-             "join_hints": [], "top_score": 0.0, "supplement_added": []}
+             "join_hints": [], "top_score": 0.0, "supplement_added": [],
+             "supplement_rejected": [], "bridge_added": [],
+             "pre_cut": [],
+             "primary": None, "primary_source": "none"}
     if not tables:
         return empty
 
@@ -242,16 +254,35 @@ def select_tables_detail(question, index, glossary=None, relations=None,
     picked = [n for n in ranked if scores[n] > 0][:k]
     if not picked:
         picked = ranked[:k]
-    # 主表语义判定：算数题以事实表为主体，纯清单题以维表为主体。
-    # BM25 只看词面（「品牌」在商品表权重最高），会把维表误当主体。
-    hint = _primary_hint(question, names, glossary_hits=hits)
+    # 主表仲裁（2026-11-24）：规则判不准时，primary_arbiter 用一次单跳 LLM
+    # 判"问题主体在哪张表"，经 primary_override 传入。只在表名确实在候选
+    # 评分里时采纳——仲裁层也可能幻觉出 catalog 没有的表名。
+    override = str(primary_override or "").strip()
+    override_ok = bool(override) and override in scores
+    hint = override if override_ok else _primary_hint(question, names, glossary_hits=hits)
     # 主表优先占位：先让它进 picked，再谈其它召回（k<max_tables 时必有一格）
     if hint and hint not in picked and len(picked) < max_tables:
         picked.append(hint)
+    elif override_ok and hint not in picked and picked:
+        # 候选已满（k==max_tables）：挤掉分数最低的普通表给仲裁结果让位。
+        # 仲裁只发生在"主体可能判错"的题上，此时主体正确比多一张低分表重要；
+        # 外键目标表不挤（它们是 JOIN 链的必需品，挤掉会断链）。
+        cands = [x for x in picked if x != hint and x not in parent_tables(relations)]
+        if cands:
+            picked.remove(min(cands, key=lambda x: scores.get(x, 0.0)))
+            picked.append(hint)
     primary = hint if (hint and hint in picked) else picked[0]
-    # 只有"算数题却拿维表当主表"才覆盖；其他情况保留 BM25 的第一名
-    if picked and not _primary_is_reasonable(question, picked[0], primary):
+    # override 采纳后跳过合理性门槛；只有规则给出的 hint 才要过这道检查
+    # （只有"算数题却拿维表当主表"才覆盖；其他情况保留 BM25 的第一名）
+    if not override_ok and picked and not _primary_is_reasonable(question, picked[0], primary):
         primary = picked[0]
+    primary_source = ("override" if (override_ok and primary == override)
+                      else ("hint" if (hint and primary == hint) else "bm25"))
+    # 裁剪前快照（2026-11-24）：k 截断 + 主表占位后的候选，尚未做任何连通裁剪。
+    # 主表仲裁器（primary_arbiter）要从这里挑——detail["tables"] 已按
+    # "当前主表"裁过，主表判错时事实表早被剪光，仲裁从残池里挑无米之炊
+    # （实测「本月联想小新电脑买了多少台」k=5 只剩 03+01，04 不在池里）。
+    pre_cut = list(picked)
     # 先剪掉与主表不连通的分支，腾出名额给真正必需的事实表
     # （实测：不先剪，「各个品牌卖出去多少钱」6 个名额被评价/支付/客户表占满，
     #   金额所在的 04_fact_order 补不进来）
@@ -269,14 +300,55 @@ def select_tables_detail(question, index, glossary=None, relations=None,
     picked = _with_fk(picked, relations, max_tables, scores)
     picked = _keep_connected(picked, relations, primary, scores)
     picked = picked[:max_tables]
+    # 桥表补全试过又撤了（2026-11-24）：结构上 03→04 既可以经 05_fact_order_item
+    # 也可以经 09_fact_review（都 2 跳、都同时挂 03+04），纯结构分不出哪张是业务
+    # 必需的桥，实测 13 道交易题全补成评价表、净增 13 张噪声、GT 增益 0。
+    # 真正解决问题的是 _ORDER_FACT_WORDS 里的交易动词——它让 05 在召回阶段就进池，
+    # 不用等到裁剪之后再补。结构歧义不要用结构去猜。
+    bridge_added = []
+    # RAG 补表（supplement=）—— 生产链路已不接（2026-11-24），仅评测/实验路径使用。
+    # 保留能力的原因：表数从 12 涨到上百时，"BM25 与图都没覆盖的冷门表"需要一条兜底；
+    # 现在关掉是因为 85 题上有效补表率仅 1%、还多 2 张噪声（开/关 GT 完全等价）。
     # RAG 补表（2026-11-24 调整位置）：必须放在**最后一次裁剪之后**。
     # 之前放在裁剪前，补进来的表会占名额，把本来该用的表挤掉（实测全覆盖从
     # 95.3% 掉到 94.1%）。现在只填空位，绝不动已有排序——漏了是"少给"，
     # 挤掉是"给错"。
+    #
+    # 连通过滤（2026-11-24 晚）：补进来的表还必须与主表在 JOIN 图上 ≤2 跳，
+    # 否则纯属噪声。实测（eval_supplement_ab，85 题）：不过滤时 5 道「商品/分类」
+    # 题全被塞进 product_event_log（表块文本含"商品"，关键词召回无区分度），
+    # GT 增益 0 而噪声 +8、断链题 2→7。补表的价值不在"多给"，在"补对"。
+    hop_from_primary = {}
+    if supplement and primary:
+        _adj = {}
+        for _child, _parents in (relations or {}).items():
+            for _p, _col in _parents:
+                _adj.setdefault(_child, set()).add(_p)
+                _adj.setdefault(_p, set()).add(_child)
+        hop_from_primary[primary] = 0
+        _frontier, _h = [primary], 0
+        while _frontier and _h < 2:
+            _h += 1
+            _next = []
+            for _cur in _frontier:
+                for _nb in _adj.get(_cur, ()):
+                    if _nb not in hop_from_primary:
+                        hop_from_primary[_nb] = _h
+                        _next.append(_nb)
+            _frontier = _next
     supp_added = []
+    supp_rejected = []
     for t in (supplement or []):
         t = str(t or "")
-        if t and t in scores and t not in picked and len(picked) < max_tables:
+        if not t or t in picked:
+            continue
+        if t not in scores:
+            supp_rejected.append(t)          # catalog 里没有 → 脏名
+            continue
+        if t not in hop_from_primary:
+            supp_rejected.append(t)          # 与主表连通性未知/超过 2 跳 → 噪声
+            continue
+        if len(picked) < max_tables:
             picked.append(t)
             supp_added.append(t)
     # 主表必须排第一。实测：补外键后顺序被打乱，模型会把「各城市订单数」
@@ -296,10 +368,14 @@ def select_tables_detail(question, index, glossary=None, relations=None,
                     join_hints.append("%s.%s = %s.%s" % (child, col, parent, pcol))
 
     return {"tables": picked, "scores": scores, "glossary": hits,
+            "pre_cut": pre_cut,
             "fk_added": [n for n in picked if n in fk_set and n not in ranked[:k]],
             "join_hints": join_hints, "top_score": top_score,
-            "primary": primary, "fact_recalled": recalled,
-            "supplement_added": supp_added}
+            "primary": primary, "primary_source": primary_source,
+            "fact_recalled": recalled,
+            "bridge_added": bridge_added,
+            "supplement_added": supp_added,
+            "supplement_rejected": supp_rejected}
 
 
 def _is_fact(t):
@@ -352,6 +428,11 @@ _ORDER_FACT_WORDS = (
     "多少钱", "金额", "销售额", "成交额", "营业额", "营收", "流水", "收入",
     "利润", "毛利", "客单价", "实付", "应付", "销量", "件数", "数量",
     "卖", "卖出", "购买", "退款", "退货", "运费", "优惠", "折扣", "占比", "比率",
+    # 交易动词（2026-11-24）：封闭类，几十个词封顶，不像商品名会无限增长。
+    # 作用只是触发 _fact_targets 补候选（不改 BM25 排序），错了最多多给一张表。
+    # 实测（85 题 + fresh-20261124）：补上这四个词，「买过X的客户」才可能召回到
+    # 05_fact_order_item——05 的 BM25 只有 0.65 分排第 9，纯词面永远进不来。
+    "买过", "买了", "购买过", "下单",
 )
 
 # 主表语义判定：先问"这条题是不是算数题"，再决定主体是事实表还是维表。
@@ -533,6 +614,13 @@ def _keep_connected(picked, relations, primary, scores):
                 seen.add(nb)
                 stack.append(nb)
     kept = [n for n in picked if n in seen]
+    # 2026-11-24：主表在 JOIN 图上**完全孤立**（没有任何一条边）时，连通性无从判断，
+    # 此时裁剪没有依据，一剪就只剩主表自己。实测「订单 SO202601050001 什么状态」：
+    # 主表被判成 product_status_log（商品状态日志，与谁都没有 FK），其余 4 张全被剪掉，
+    # 模型手里只有一张查不到订单状态的日志表。之前靠 RAG 补表绕过裁剪兜住，
+    # 但补表同时会往别的题里塞噪声（见 eval_supplement_ab）。根因在这里，就该在这里修。
+    if not edges.get(primary):
+        return picked
     # 2026-11-24：主表判错时这里会把整组候选剪成一张。实测「最近一个月一共有多少订单」
     # 主表被判成 01_dim_category（6.38 分 vs 订单表 3.27），到 04_fact_order 的链要经
     # 明细表/商品表，而它们没入选 → 链断 → 其余 5 张全被剪掉，模型手里只剩一张无关维表。

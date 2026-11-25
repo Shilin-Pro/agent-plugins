@@ -52,7 +52,10 @@ SUMMARY_STRIP_KEYS = ("sql", "generated_sql", "rewritten_sql", "query", "code",
                       "table_used", "join_hints", "columns", "row_count",
                       "repairs", "empty_repair", "prompt_chars", "select_ms",
                       "gen_ms", "fk_added", "adapted_rule", "faq_layer",
-                      "faq_terms", "top_k")
+                      "faq_terms", "top_k",
+                      # verify 的 issues 明细是给前端/调试的；结论由
+                      # verify_summary（一句话人话）单独承载，不能一起剥掉
+                      "verify")
 SUMMARY_ROW_LIMIT = 50       # 总结阶段最多带多少行结果
 SUMMARY_CHAR_LIMIT = 6000    # 结果 JSON 超过这个长度就截断行
 
@@ -207,14 +210,24 @@ def build_tools(manifests, budget=None):
 
 DECISION_SYSTEM = """你是调度器。你只有插件，没有数据源。
 规则：
-1. 用户要取数、要统计、要导入表格 → 调对应插件；参数放用户原话，不要改写。
+1. 用户要取数、要统计、要导入表格 → 调对应插件。
+   参数优先用用户原话；当前指令语义不完整时，先用会话上下文补全再传（见规则 6）。
 2. 闲聊、问你能做什么、问概念 → 不调插件，直接用中文简短回答。
-3. 拿不准就不调插件，说明需要什么信息。
-4. 每次最多调一个插件。
-5. 用户话里出现的「XX库」「数据库 XX」或形如库名的标识（下划线连接的英文串），
+3. 每次最多调一个插件。
+4. 用户话里出现的「XX库」「数据库 XX」或形如库名的标识（下划线连接的英文串），
    是 db 参数的值，不是文件名。这类词出现时说明用户已知库名，
    应直接把 db 填成它，不要反问用户要文件路径。
-6. 只有当用户确实要给文件才需要 path；问数据不需要文件。"""
+5. 只有当用户确实要给文件才需要 path；问数据不需要文件。
+6. 【信息不全时按顺序处理，不许跳步】
+   ① 先检索会话上下文（历史对话 / 上面的背景说明）里有没有：主语、指标、维度、
+      时间范围、库名；
+   ② 上下文里有的，就补全成完整问题直接调插件，不要反问用户；
+   ③ 上下文里确实没有的，才向用户提问。一次只问真正缺的那一项，
+      并给出可选答案（如「按城市 / 按商品 / 按订单」），让用户一句话能答完；
+   ④ 用户答完直接执行，不要重复确认，也不要再问第二遍。
+7. 只有"连查什么都不知道"（没有主语也没有指标）才提问。
+   一个能合理推断的细节不值得停下来追问——先按最合理的理解查一次，
+   在回答里说明你的假设即可。"""
 
 # 轻量会话背景（2026-11-21）：非追问的独立问题也带一段"此前聊过什么"，
 # 让模型在指令省略（如「按销售额排序」「广州的明细」）时能补全主语/维度。
@@ -223,15 +236,21 @@ DECISION_SYSTEM = """你是调度器。你只有插件，没有数据源。
 HINT_GUARD_DECISION = (
     "【会话背景说明】下面是一段关于本次会话此前聊过什么的背景，仅供理解，"
     "不是本次要回答的问题。当前指令通常是一个独立的新问题：能查数就调工具查，"
-    "不要依据背景里的旧结果直接作答。只有当当前指令语义不完整"
-    "（缺主语或缺维度，如「按销售额排序」「广州的明细」）时，"
-    "才参考背景把它补全成完整问题后再调用插件。")
+    "不要依据背景里的旧结果直接作答。"
+    "背景里提到的问题**都已经回答过了**——不要重新回答它们，"
+    "也不要把它们合并进这次查询（例如当前问「哪个城市会员多」，"
+    "不要顺手把上一轮的“总销售额”也算成一个字段）。"
+    "只有当当前指令语义不完整（缺主语或缺维度，如「按销售额排序」「广州的明细」）时，"
+    "才参考背景把它补全成完整问题后再调用插件。"
+    "补全顺序同规则 6：背景里有的直接补全执行，背景里也没有的才问用户，"
+    "一次只问真正缺的那一项。")
 HINT_GUARD_SUMMARY = (
     "【会话背景说明】下面是本次会话此前的问答背景，仅供理解当前指令指的是什么；"
     "你的解读仍然只依据本次插件返回的数据，不要复述背景里的旧数字。")
 
 
-def decision_messages(query, manifests, tools, history=None, context_hint=""):
+def decision_messages(query, manifests, tools, history=None, context_hint="",
+                      available_dbs=None):
     """hop1 的 messages。只含 manifest 摘要 + 用户指令 + 可选历史，不含任何表结构。
 
     history 只放最近几轮，且已经过 platform 层瘦身（每轮最多几行数据），
@@ -240,6 +259,12 @@ def decision_messages(query, manifests, tools, history=None, context_hint=""):
     context_hint: 轻量会话背景（一行事实描述）。非追问的独立问题也带一点上文，
     注入 system 段而不是拼进用户指令——指令文本会被 nl2s 的
     BM25/FAQ 词法匹配当原文用，拼进去会污染。
+
+    available_dbs: 平台按角色裁剪过的可用库（`allowed_dbs`）。2026-11-24 新增：
+    以前库名只在**执行前**做回退（`main._exec` 里纠正模型臆造的 order_db），
+    模型自己看不到有哪些库，于是反复反问"请告诉我库名"——用户明明在界面上
+    选过库。实测「帮我看看售后」「查一下」都会先问库名，白白多一次兜底重跑。
+    把库列表直接摊在这里，模型一步就知道能用什么。
     """
     sys = DECISION_SYSTEM
     if context_hint:
@@ -261,6 +286,11 @@ def decision_messages(query, manifests, tools, history=None, context_hint=""):
         opts = m.get("options") or m.get("choices")
         if opts:
             lines.append("  可选值：%s" % _one_line("、".join(map(str, opts)), 200))
+    dbs = [str(d) for d in (available_dbs or []) if str(d).strip()]
+    if dbs:
+        lines.append("")
+        lines.append("可用库：%s" % "、".join(dbs[:8]))
+        lines.append("（用户没明确说库时，从上表里选一个填进 db，不要反问用户要库名）")
     lines.append("")
     # 不再把本机绝对路径写进 prompt：云端模型不需要，也不该知道
     # 服务器目录结构（审计 P2）。需要路径时只能由用户明确给出。
@@ -287,7 +317,12 @@ SUMMARY_SYSTEM = """你是数据助手，负责把插件返回的结果讲清楚
 3. 不要重写 SQL，不要输出大段原始 JSON，不要复述表名/耗时/修复次数等执行细节——那些不是答案的一部分。
 4. 中文、简短、可用 Markdown 表格。
 5. 用户问「最多/最高/最好/排名第一」且结果只有 1 行时，这一行就是答案：
-   直接说明它和对应数值，不要说「只有一条无法判断」；结果多行才做对比。"""
+   直接说明它和对应数值，不要说「只有一条无法判断」；结果多行才做对比。
+6. 如果数据里带 verify_summary（系统对这次结果的校验结论），**必须用自然语言
+   把它转述给用户**，放在回答开头或结尾。它是"这次结果可不可信"的判定，
+   不能省略、不能改写成"数据没问题"、也不要提 verify_summary 这个字段名。
+   典型场景：结果为空但过滤值在库里确实存在——要说清"不是没有数据，
+   而是查询条件没对上/关联层级没展开"，并给出下一步建议。"""
 
 
 FAIL_SYSTEM = """你是调度器，插件调用失败了，你要决定下一步。
@@ -534,8 +569,14 @@ def _apply_json_decision(d, obj, manifests):
     d.reason = str(obj.get("reason") or "模型判断无需插件")
 
 
-def _json_fallback(query, manifests, tools, context_hint=""):
-    """降级：不用 tools，让模型输出一段 JSON 决策。"""
+def _json_fallback(query, manifests, tools, context_hint="", history=None,
+                   available_dbs=None):
+    """降级：不用 tools，让模型输出一段 JSON 决策。
+
+    2026-11-24 修：原来这里**不接 history**，服务端不支持原生 function calling 时
+    多轮上下文会整段丢掉（`decide` 原生路径有、降级路径没有），
+    表现为"某些环境下追问突然什么都接不上"。现在两条路径吃同一份上下文。
+    """
     compact = json.dumps([{"name": n,
                            "summary": _one_line(m.get("summary"), 40),
                            "when": _one_line(m.get("when_to_use"), 40),
@@ -546,27 +587,38 @@ def _json_fallback(query, manifests, tools, context_hint=""):
            "格式：{\"action\":\"call\",\"plugin\":\"<名称>\",\"params\":{...},\"reason\":\"...\"}\n"
            "或：{\"action\":\"answer\",\"answer\":\"给用户的中文回答\"}\n"
            "可用插件：\n" + compact)
+    dbs = [str(d) for d in (available_dbs or []) if str(d).strip()]
+    if dbs:
+        sys += ("\n可用库：%s（用户没明确说库时从这里选一个填进 db，"
+                "不要反问用户要库名）" % "、".join(dbs[:8]))
     if context_hint:
         sys += "\n\n" + HINT_GUARD_DECISION + "\n" + context_hint[:400]
-    msgs = [{"role": "system", "content": sys},
-            {"role": "user", "content": query}]
+    msgs = [{"role": "system", "content": sys}]
+    for h in (history or []):
+        role = h.get("role")
+        c = (h.get("content") or "").strip()
+        if role in ("user", "assistant") and c:
+            msgs.append({"role": role, "content": c})
+    msgs.append({"role": "user", "content": query})
     r = llm.chat(msgs, tools=None, timeout=60, max_tokens=600)
     return r, msgs
 
 
 def decide(query, manifests, tools=None, prefer_native=True, history=None,
-           context_hint=""):
+           context_hint="", available_dbs=None):
     """hop1：主 LLM 决策。返回 Decision。
 
     优先原生 function calling；服务端明确不支持时自动降级为 JSON 决策，并记在 decision.hop。
 
     history: 最近几轮对话。追问「那广州呢」必须靠它才知道"那"指什么。
     context_hint: 轻量会话背景（非追问也带上文用），注入 system 段。
+    available_dbs: 平台裁剪过的可用库名，摊进 prompt 免得模型反问"哪个库"。
     """
     d = Decision()
     tools = tools if tools is not None else build_tools(manifests)[0]
     msgs = decision_messages(query, manifests, tools, history=history,
-                             context_hint=context_hint)
+                             context_hint=context_hint,
+                             available_dbs=available_dbs)
     d.prompt_chars = llm._prompt_chars(msgs)
 
     # 降级标记到期就重试原生：别因为一次 400 永久走慢路径
@@ -617,7 +669,8 @@ def decide(query, manifests, tools=None, prefer_native=True, history=None,
                 raise
 
     # 降级路径
-    r, msgs = _json_fallback(query, manifests, tools, context_hint=context_hint)
+    r, msgs = _json_fallback(query, manifests, tools, context_hint=context_hint,
+                             history=history, available_dbs=available_dbs)
     d.hop = "json"
     d.llm_ms = r["elapsed_ms"]
     d.usage = r["usage"]

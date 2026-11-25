@@ -998,11 +998,77 @@ class Store(object):
             c.execute("UPDATE sessions SET updated_at=? WHERE id=?", (now, sid))
             return cur.lastrowid
 
-    def list_messages(self, sid, limit=200):
+    def get_message(self, sid, mid):
+        """按 (会话, 消息id) 取单条消息，含解析后的 meta。
+
+        为什么要 sid + mid 两个条件：只按 mid 取的话，任何人拿到一个 mid
+        就能读到别的会话内容（mid 是自增整数，可枚举）。导出接口用它，
+        归属校验由调用方做，这里保证"不会跨会话取到"。
+        """
+        try:
+            mid_i = int(mid)
+        except (TypeError, ValueError):
+            return None
+        with self._lock, self._conn() as c:
+            r = c.execute(
+                "SELECT * FROM messages WHERE id=? AND session_id=?",
+                (mid_i, sid)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        try:
+            d["meta"] = json.loads(d.get("meta") or "{}")
+        except Exception:  # noqa: BLE001
+            d["meta"] = {}
+        return d
+
+    def list_messages(self, sid, limit=200, recent=True):
+        """读会话消息，按时间正序返回。
+
+        recent=True（默认）取**最近** limit 条。2026-11-24 修：
+        原实现是 `ORDER BY id LIMIT ?`，取的是**最早** limit 条——
+        实测一个 46 条消息的会话，limit=20 拿到 id 477~496（会话开头），
+        而用户正在问第 23 轮（id 522）。多轮上下文一直在用"会话开头"
+        当"上文"，这是"聊两句就接不上"的头号原因。
+
+        recent=False 取最早 limit 条；limit=None 取全量（导出用）。
+        """
+        with self._lock, self._conn() as c:
+            if not limit:
+                rows = c.execute(
+                    "SELECT * FROM messages WHERE session_id=? ORDER BY id",
+                    (sid,)).fetchall()
+            elif recent:
+                # 子查询倒序取最近 N 条，外层再正序，调用方拿到的仍是时间正序
+                rows = c.execute(
+                    "SELECT * FROM (SELECT * FROM messages WHERE session_id=? "
+                    "ORDER BY id DESC LIMIT ?) ORDER BY id",
+                    (sid, limit)).fetchall()
+            else:
+                rows = c.execute(
+                    "SELECT * FROM messages WHERE session_id=? ORDER BY id LIMIT ?",
+                    (sid, limit)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["meta"] = json.loads(d.get("meta") or "{}")
+            except Exception:
+                d["meta"] = {}
+            out.append(d)
+        return out
+
+    def first_messages(self, sid, role="user", limit=5):
+        """会话最前面的几条指定角色消息（会话锚点用）。
+
+        为什么单独查：窗口只读最近 N 条，长会话里第一句根本不在其中，
+        而它定义了整场对话的主题。这里不受 limit 影响。
+        返回多条是为了跳过开头的寒暄（「你好」当主题会误导模型）。
+        """
         with self._lock, self._conn() as c:
             rows = c.execute(
-                "SELECT * FROM messages WHERE session_id=? ORDER BY id LIMIT ?",
-                (sid, limit)).fetchall()
+                "SELECT * FROM messages WHERE session_id=? AND role=? "
+                "ORDER BY id LIMIT ?", (sid, role, limit)).fetchall()
         out = []
         for r in rows:
             d = dict(r)

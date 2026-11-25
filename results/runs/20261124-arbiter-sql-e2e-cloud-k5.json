@@ -1,0 +1,115 @@
+{
+  "summary": {
+    "n": 2,
+    "sql_different": 2,
+    "sql_equivalent": 0,
+    "llm": "cloud",
+    "budget": 4500,
+    "k": 5,
+    "elapsed_s": 8,
+    "note": "本地 4B 方向性证据，不等同云端结果"
+  },
+  "rows": [
+    {
+      "q": "本月联想小新电脑买了多少台",
+      "gate": "glossary-dim-count",
+      "arb_primary": "04_fact_order",
+      "a_primary": "03_dim_product",
+      "b_primary": "04_fact_order",
+      "a_tables": [
+        "03_dim_product",
+        "01_dim_category"
+      ],
+      "b_tables": [
+        "04_fact_order",
+        "10_fact_order_status_log",
+        "02_dim_customer",
+        "05_fact_order_item",
+        "03_dim_product",
+        "01_dim_category"
+      ],
+      "a_sql": "SELECT SUM(oi.quantity) FROM excel_import.03_dim_product p JOIN excel_import.01_dim_category c ON p.category_id = c.category_id JOIN excel_import.02_order_item oi ON p.product_id = oi.product_id JOIN excel_import.04_order o ON oi.order_id = o.order_id WHERE p.product_name LIKE '%联想小新%' AND o.order_time >= DATE_FORMAT((SELECT MAX(order_time) FROM excel_import.04_order), '%Y-%m-01') AND o.order_time < DATE_ADD(DATE_FORMAT((SELECT MAX(order_time) FROM excel_import.04_order), '%Y-%m-01'), INTERVAL 1 MONTH) LIMIT 100",
+      "a_error": "",
+      "a_prompt_chars": 2272,
+      "a_tables_dropped": [],
+      "b_sql": "SELECT SUM(oi.quantity) FROM excel_import.`05_fact_order_item` oi JOIN excel_import.`04_fact_order` o ON oi.order_id = o.order_id JOIN excel_import.`03_dim_product` p ON oi.product_id = p.product_id WHERE p.brand = 'Lenovo' AND p.product_name LIKE '%小新%' AND o.order_time >= DATE_FORMAT((SELECT MAX(order_time) FROM excel_import.`04_fact_order`), '%Y-%m-01') AND o.order_time < DATE_ADD(DATE_FORMAT((SELECT MAX(order_time) FROM excel_import.`04_fact_order`), '%Y-%m-01'), INTERVAL 1 MONTH) LIMIT 100;",
+      "b_error": "",
+      "b_prompt_chars": 4227,
+      "b_tables_dropped": [],
+      "sql_equivalent": false,
+      "exec": {
+        "a": {
+          "rows": null,
+          "error": "ProgrammingError: (pymysql.err.ProgrammingError) (1146, \"Table 'excel_import.02_order_item' doesn't exist\")\n[SQL: SELECT SUM(oi.quantity) FROM excel_import.03_dim_product p JOIN "
+        },
+        "b": {
+          "rows": [
+            {
+              "SUM(oi.quantity)": null
+            }
+          ],
+          "cols": [
+            "SUM(oi.quantity)"
+          ],
+          "error": null
+        }
+      }
+    },
+    {
+      "q": "联想小新电脑上个月赚到了多少钱",
+      "gate": "glossary-dim-count",
+      "arb_primary": "04_fact_order",
+      "a_primary": "03_dim_product",
+      "b_primary": "04_fact_order",
+      "a_tables": [
+        "03_dim_product",
+        "01_dim_category",
+        "04_fact_order",
+        "08_fact_refund",
+        "05_fact_order_item",
+        "02_dim_customer"
+      ],
+      "b_tables": [
+        "04_fact_order",
+        "03_dim_product",
+        "01_dim_category",
+        "08_fact_refund",
+        "05_fact_order_item",
+        "02_dim_customer"
+      ],
+      "a_sql": "SELECT ROUND(SUM(oi.line_amount - oi.discount_amount), 2) AS revenue FROM excel_import.`04_fact_order` o JOIN excel_import.`05_fact_order_item` oi ON o.order_id = oi.order_id JOIN excel_import.`03_dim_product` p ON oi.product_id = p.product_id WHERE p.product_name LIKE '%小新%' AND o.order_status = 'completed' AND o.is_deleted = 0 AND DATE_FORMAT(o.order_time, '%Y-%m') = DATE_FORMAT((SELECT DATE_SUB(MAX(order_time), INTERVAL 1 MONTH) FROM excel_import.`04_fact_order`), '%Y-%m') LIMIT 100",
+      "a_error": "",
+      "a_prompt_chars": 4495,
+      "a_tables_dropped": [],
+      "b_sql": "SELECT ROUND(SUM(oi.line_amount - oi.discount_amount), 2) AS profit FROM excel_import.`04_fact_order` o JOIN excel_import.`05_fact_order_item` oi ON o.order_id = oi.order_id JOIN excel_import.`03_dim_product` p ON oi.product_id = p.product_id WHERE p.brand = '联想' AND p.product_name LIKE '%小新%' AND o.order_status = 'completed' AND o.is_deleted = 0 AND DATE_FORMAT(o.order_time, '%Y-%m') = DATE_FORMAT((SELECT DATE_SUB(MAX(order_time), INTERVAL 1 MONTH) FROM excel_import.`04_fact_order`), '%Y-%m') LIMIT 100;",
+      "b_error": "",
+      "b_prompt_chars": 4495,
+      "b_tables_dropped": [],
+      "sql_equivalent": false,
+      "exec": {
+        "a": {
+          "rows": [
+            {
+              "revenue": null
+            }
+          ],
+          "cols": [
+            "revenue"
+          ],
+          "error": null
+        },
+        "b": {
+          "rows": [
+            {
+              "profit": null
+            }
+          ],
+          "cols": [
+            "profit"
+          ],
+          "error": null
+        }
+      }
+    }
+  ]
+}

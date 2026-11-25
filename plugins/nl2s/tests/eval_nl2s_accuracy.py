@@ -48,8 +48,18 @@ SQL 由配置模板拼出来，100% 覆盖/准确是设计使然。
 4. **同一份代码跑两次可能差 1 题**：nl2s 走 core._call_llm，已设 temperature=0 /
    top_p=1 / top_k=1 / seed=42，但云端服务会做负载均衡、浮点累加顺序不同、
    模型版本也可能悄悄更新，做不到 100% 复现（core.py 的注释里已写明）。
-   实测同一版本两次跑出 90.9% 与 95.5%。所以门槛**不能贴着基线设**：
-   默认 0.85（22 题里掉 2 题才失败），而不是 0.9（掉 1 题就红，属随机抖动）。
+   所以门槛**不能贴着基线设**：默认 0.85（22 题里掉 2 题才失败）。
+
+5. **【2026-11-24 重写题集后，本题集测的是"给定明确口径能不能写对 SQL"】**
+   旧题集把口径留空，模型按产品红线加了状态过滤反而被判错，实测 63.6% 里
+   至少 7 题是假阴性。新题集把口径写进题面后连续 4 次跑出 100%（22/22），
+   **但这不能读成"模型更准了"**——题目本身变简单了：
+     - 旧题考的是"能否猜中出题人的隐式口径"（那是产品红线该管的事）；
+     - 新题考的是"口径说清后能否正确落地到 SQL"（这才是模型的职责）。
+   两者都有价值，但不能混为一谈。要看"猜口径"的能力，请用
+   `eval_complex`（复杂问法）与 `eval_selection_recall`（选表召回）。
+   100% 也意味着本题集对当前模型已无区分度，**再加难度要加题，不要改回模糊题面**
+   ——那只是把假阴性请回来。
 
 跑法：
     python -m plugins.nl2s.tests.eval_nl2s_accuracy
@@ -84,112 +94,117 @@ VALUE_DECIMALS = 2
 # ---------------------------------------------------------------- 题集
 # (问题, gold SQL, 比对模式, 覆盖类型)
 # mode: "set" 行序无关的多行结果；"top" 只比第一行（等价于 ORDER BY ... LIMIT 1）
-# 题面故意写得**口语化且明确**：不写"大概""最好"这类需要额外解释的词。
+#
+# 【2026-11-24 题集重写：把口径写进题面】
+# 旧 22 题实测有 14 题存在“另一种同样合理的写法得到不同结果”（支付是否只算成功、
+# 退款是否只算已完成、运费是否含取消单、平均件数是否筛选订单状态……）。
+# 那样的题判的是“猜没猜对出题人的隐式口径”，不是判 SQL 写得对不对，
+# 模型按产品红线加状态过滤反而被判错。
+# 现在每题都把三件事写进题面：**筛选了什么、统计什么、含不含异常数据**，
+# 并为每题准备了一条 alt_sql（另一种合理写法），由 selftest_gold_unambiguous
+# 断言两者结果完全一致。alt 不一致的题不许进题集。
 QUESTIONS = [
-    ("各支付渠道的支付笔数",
-     "SELECT pay_channel, COUNT(*) AS cnt FROM 06_fact_payment GROUP BY pay_channel",
-     "set", "分组计数"),
+    ("各支付渠道的支付成功笔数（只统计支付成功的记录，不含失败和待支付）",
+     "SELECT pay_channel, COUNT(*) AS cnt FROM 06_fact_payment"
+     " WHERE pay_status = 'success' GROUP BY pay_channel",
+     "set", "条件+分组计数"),
 
-    ("各快递公司的发货单量",
-     "SELECT express_company, COUNT(*) AS cnt FROM 07_fact_shipment GROUP BY express_company",
-     "set", "分组计数"),
+    ("各退款类型的已完成退款笔数（只统计已完成退款的记录，不含已拒绝和申请中）",
+     "SELECT refund_type, COUNT(*) AS cnt FROM 08_fact_refund"
+     " WHERE refund_status = 'completed' GROUP BY refund_type",
+     "set", "条件+分组计数"),
 
-    ("各仓库的发货单量",
-     "SELECT warehouse, COUNT(*) AS cnt FROM 07_fact_shipment GROUP BY warehouse",
-     "set", "分组计数"),
+    ("各退款原因的已完成退款笔数（只统计已完成退款的记录，不含已拒绝和申请中）",
+     "SELECT refund_reason, COUNT(*) AS cnt FROM 08_fact_refund"
+     " WHERE refund_status = 'completed' GROUP BY refund_reason",
+     "set", "条件+分组计数"),
 
-    ("评价的平均评分是多少",
-     "SELECT ROUND(AVG(rating), 2) AS v FROM 09_fact_review",
-     "set", "单值聚合"),
-
-    ("有图评价有多少条",
+    ("有图片的评价有多少条（带图评价，不含纯文字评价）",
      "SELECT COUNT(*) AS v FROM 09_fact_review WHERE has_image = 1",
      "set", "条件计数"),
 
-    ("各退款原因的退款笔数",
-     "SELECT refund_reason, COUNT(*) AS cnt FROM 08_fact_refund GROUP BY refund_reason",
-     "set", "分组计数"),
+    ("全部评价的平均评分是多少（不做任何筛选）",
+     "SELECT ROUND(AVG(rating), 2) AS v FROM 09_fact_review",
+     "set", "单值聚合"),
 
-    ("各退款类型的退款笔数",
-     "SELECT refund_type, COUNT(*) AS cnt FROM 08_fact_refund GROUP BY refund_type",
-     "set", "分组计数"),
-
-    # 原先问"有多少笔发货还没有签收"，gold 用 receive_time IS NULL、
-    # 模型用 ship_status='shipped'，两者在脏数据下结论不同（0 vs 2），属题面歧义。
-    # 改成按状态分组：口径唯一，同时仍考"分组计数 + 状态字段"。
-    ("各发货状态的发货单量",
-     "SELECT ship_status, COUNT(*) AS cnt FROM 07_fact_shipment GROUP BY ship_status",
-     "set", "分组计数"),
-
-    ("最晚签收的是哪个订单",
-     "SELECT order_id FROM 07_fact_shipment"
-     " WHERE receive_time IS NOT NULL ORDER BY receive_time DESC LIMIT 1",
-     "top", "排序取第一"),
-
-    ("使用分期付款的支付笔数是多少",
+    ("使用分期付款（分多期支付）的支付记录有多少笔（不区分支付状态）",
      "SELECT COUNT(*) AS v FROM 06_fact_payment WHERE installments > 1",
      "set", "条件计数"),
 
-    ("使用了优惠券的订单数是多少",
+    ("使用了优惠券的订单数是多少（含已取消订单）",
      "SELECT COUNT(*) AS v FROM 04_fact_order"
      " WHERE coupon_code IS NOT NULL AND coupon_code <> ''",
      "set", "空值判断"),
 
-    ("所有订单的优惠金额合计是多少",
-     "SELECT ROUND(SUM(discount_amount), 2) AS v FROM 04_fact_order",
-     "set", "单值聚合"),
-
-    ("所有订单的运费合计是多少",
+    ("所有订单的运费合计是多少（含已取消订单）",
      "SELECT ROUND(SUM(freight_amount), 2) AS v FROM 04_fact_order",
      "set", "单值聚合"),
 
-    ("每单平均商品件数是多少",
+    ("所有订单的优惠金额合计是多少（含已取消订单）",
+     "SELECT ROUND(SUM(discount_amount), 2) AS v FROM 04_fact_order",
+     "set", "单值聚合"),
+
+    ("每单平均商品件数是多少（订单明细表的全部记录，不筛选订单状态）",
      "SELECT ROUND(SUM(quantity) / COUNT(DISTINCT order_id), 2) AS v"
      " FROM 05_fact_order_item",
      "set", "比率"),
 
-    ("每个客户下了多少单",
+    ("每个客户下了多少单（全部订单，含已取消；只返回客户 ID 和订单数两列）",
      "SELECT customer_id, COUNT(*) AS cnt FROM 04_fact_order GROUP BY customer_id",
      "set", "分组计数"),
 
-    ("有库存但从未卖出过的商品有多少个",
+    ("有库存但从未出现在任何订单明细中的商品有多少个",
      "SELECT COUNT(*) AS v FROM 03_dim_product p WHERE p.stock_qty > 0"
      " AND p.product_id NOT IN (SELECT product_id FROM 05_fact_order_item)",
      "set", "反连接"),
 
-    ("各品牌的平均评分是多少",
+    ("各品牌的平均评分是多少（只统计有评价记录的商品）",
      "SELECT p.brand, ROUND(AVG(r.rating), 2) AS v FROM 09_fact_review r"
      " JOIN 03_dim_product p ON p.product_id = r.product_id GROUP BY p.brand",
      "set", "多表 JOIN + 聚合"),
 
-    # 问"哪个订单"就该按订单汇总——单笔退款金额最大的那一行只是"最贵的一次退款"，
-    # 不是"退款总额最高的订单"。第一版 gold 写成单行取最大，模型按订单 SUM，
-    # 反而是模型的读法更对，已改 gold。
-    # 只 SELECT order_id：题面问的是单号，gold 多带一列金额时，
-    # "只答对单号"的正确回答会被判成列数不符。MySQL 允许 ORDER BY 聚合而不选它。
-    ("退款金额最高的订单号是哪个",
-     "SELECT order_id FROM 08_fact_refund"
-     " GROUP BY order_id ORDER BY SUM(refund_amount) DESC LIMIT 1",
-     "top", "分组后排序取第一"),
+    ("已完成退款中退款金额最高的那笔，对应订单的订单编号是多少"
+     "（只统计已完成退款，按订单汇总退款金额后取最大）",
+     "SELECT o.order_no FROM 08_fact_refund r"
+     " JOIN 04_fact_order o ON o.order_id = r.order_id"
+     " WHERE r.refund_status = 'completed'"
+     " GROUP BY r.order_id, o.order_no ORDER BY SUM(r.refund_amount) DESC LIMIT 1",
+     "top", "JOIN + 分组后排序取第一"),
 
-    # 原先问"所有退货的商品件数"，refund_qty 列与关联明细的 quantity 是两套口径，
-    # 结果 3 vs 2，属题面歧义。改成按退款类型汇总金额：口径唯一。
-    ("各退款类型的退款金额合计是多少",
+    ("各退款类型的已完成退款金额合计是多少（只统计已完成退款的记录）",
      "SELECT refund_type, ROUND(SUM(refund_amount), 2) AS v FROM 08_fact_refund"
-     " GROUP BY refund_type",
+     " WHERE refund_status = 'completed' GROUP BY refund_type",
      "set", "分组聚合"),
 
-    ("一级分类有多少个",
+    ("一级分类有多少个（不含二级、三级分类）",
      "SELECT COUNT(*) AS v FROM 01_dim_category WHERE category_level = 1",
      "set", "条件计数"),
 
-    ("负面情感的评价有多少条",
+    ("负面情感的评价有多少条（差评，不含中评和好评）",
      "SELECT COUNT(*) AS v FROM 09_fact_review WHERE sentiment = 'negative'",
      "set", "条件计数"),
 
     ("各分类层级各有多少个分类",
      "SELECT category_level, COUNT(*) AS cnt FROM 01_dim_category GROUP BY category_level",
      "set", "分组计数"),
+
+    ("各仓库的发货单量是多少（全部发货记录，不区分是否已签收）",
+     "SELECT warehouse, COUNT(*) AS cnt FROM 07_fact_shipment GROUP BY warehouse",
+     "set", "分组计数"),
+
+    ("各快递公司的发货单量是多少（全部发货记录，不区分是否已签收）",
+     "SELECT express_company, COUNT(*) AS cnt FROM 07_fact_shipment GROUP BY express_company",
+     "set", "分组计数"),
+
+    ("各发货状态的发货单量是多少（全部发货记录）",
+     "SELECT ship_status, COUNT(*) AS cnt FROM 07_fact_shipment GROUP BY ship_status",
+     "set", "分组计数"),
+
+    ("最晚签收的那笔发货（只算已签收的，取签收时间最晚一条），对应订单的订单编号是多少",
+     "SELECT o.order_no FROM 07_fact_shipment s"
+     " JOIN 04_fact_order o ON o.order_id = s.order_id"
+     " WHERE s.receive_time IS NOT NULL ORDER BY s.receive_time DESC LIMIT 1",
+     "top", "JOIN + 排序取第一"),
 ]
 
 
@@ -412,7 +427,13 @@ def main():
                     help="结果正确率门槛，默认 0.85。云模型有 ±1 题抖动，"
                          "贴着基线（90.9%%~95.5%%）设门槛会随机失败；"
                          "0.85 等于掉 2 题才判失败。要求全对传 1.0")
+    from .local_llm import add_local_args, patch_local, describe   # noqa: E402
+    from .. import db as dbmod                                    # noqa: E402
+    add_local_args(ap)
     args = ap.parse_args()
+    # plugin.run() 内部直接调 dbmod.call_llm（plugin.py:470），不走
+    # generate_sql——必须 patch db 层，才能覆盖主生成/纠错/仲裁三条路径。
+    patch_local(args, dbmod, "call_llm")
 
     cases = [q for q in QUESTIONS if args.only in q[0]] if args.only else QUESTIONS
     if not cases:
@@ -475,6 +496,7 @@ def main():
         with open(out, "w", encoding="utf-8") as f:
             json.dump({"db": DB, "n": n, "exec_ok": exec_ok, "shape_ok": shape_ok,
                        "value_ok": value_ok, "accuracy_pct": round(acc, 2),
+                       "llm": describe(args),
                        "metric_path": metric_path, "rows": rows},
                       f, ensure_ascii=False, indent=2)
         print("结果已写入 %s" % out)

@@ -228,7 +228,8 @@ def export_markdown(store, session_id):
              "- 创建时间：%s" % _iso(session.get("created_at")),
              "- 导出时间：%s" % _iso(), ""]
     if not traces:
-        for m in store.list_messages(session_id):
+        # 导出要全量：limit=None 才不会被"最近 200 条"截断
+        for m in store.list_messages(session_id, limit=None):
             lines += ["## %s · %s" % (m.get("role"), _iso(m.get("created_at"))), "",
                       m.get("content") or "", ""]
         return "\n".join(lines), "session_%s.md" % _safe_sid(session_id)
@@ -269,7 +270,7 @@ def export_jsonl(store, session_id):
             rows.append(json.dumps(row, ensure_ascii=False, default=str))
     else:
         rows = [json.dumps({"event": "message", **m}, ensure_ascii=False, default=str)
-                for m in store.list_messages(session_id)]
+                for m in store.list_messages(session_id, limit=None)]
     return "\n".join(rows) + ("\n" if rows else ""), "session_%s.jsonl" % _safe_sid(session_id)
 
 

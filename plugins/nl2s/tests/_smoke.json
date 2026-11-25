@@ -1,0 +1,86 @@
+{
+  "db": "excel_import",
+  "n": 2,
+  "exec_ok": 2,
+  "shape_ok": 2,
+  "value_ok": 1,
+  "accuracy_pct": 50.0,
+  "llm": "cloud:deepseek-flash",
+  "metric_path": 0,
+  "rows": [
+    {
+      "question": "各支付渠道的支付笔数",
+      "kind": "分组计数",
+      "mode": "set",
+      "gold_sql": "SELECT pay_channel, COUNT(*) AS cnt FROM 06_fact_payment GROUP BY pay_channel",
+      "gold_error": null,
+      "gold_rows_n": 5,
+      "ok": true,
+      "error_code": null,
+      "error_msg": "",
+      "sql": "SELECT pay_channel, COUNT(*) AS payment_count FROM excel_import.06_fact_payment WHERE pay_status = 'success' GROUP BY pay_channel LIMIT 100",
+      "rows": [
+        {
+          "pay_channel": "alipay",
+          "payment_count": 6
+        },
+        {
+          "pay_channel": "wechat",
+          "payment_count": 7
+        },
+        {
+          "pay_channel": "unionpay",
+          "payment_count": 1
+        },
+        {
+          "pay_channel": "credit_card",
+          "payment_count": 1
+        },
+        {
+          "pay_channel": "balance",
+          "payment_count": 1
+        }
+      ],
+      "cols": [
+        "pay_channel",
+        "payment_count"
+      ],
+      "path": "llm",
+      "repairs": 0,
+      "prompt_chars": 6933,
+      "elapsed_ms": 1773,
+      "exec_ok": true,
+      "shape_ok": true,
+      "value_ok": false,
+      "note": "值不符：期望 ('alipay', 8.0) 实得 ('alipay', 6.0)"
+    },
+    {
+      "question": "使用分期付款的支付笔数是多少",
+      "kind": "条件计数",
+      "mode": "set",
+      "gold_sql": "SELECT COUNT(*) AS v FROM 06_fact_payment WHERE installments > 1",
+      "gold_error": null,
+      "gold_rows_n": 1,
+      "ok": true,
+      "error_code": null,
+      "error_msg": "",
+      "sql": "SELECT COUNT(*) FROM excel_import.06_fact_payment WHERE installments > 1 LIMIT 100",
+      "rows": [
+        {
+          "COUNT(*)": 1
+        }
+      ],
+      "cols": [
+        "COUNT(*)"
+      ],
+      "path": "llm",
+      "repairs": 0,
+      "prompt_chars": 7002,
+      "elapsed_ms": 2188,
+      "exec_ok": true,
+      "shape_ok": true,
+      "value_ok": true,
+      "note": ""
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+ "run_id": "20261125-102853",
+ "generated_at": "2026-11-25T10:28:53+0800",
+ "commit": "b16a498",
+ "dirty": true,
+ "argv": [
+  "--db",
+  "--only",
+  "test_metric_safety"
+ ],
+ "groups": [
+  "db",
+  "offline"
+ ],
+ "suites": [
+  {
+   "module": "plugins.nl2s.tests.test_metric_safety",
+   "label": "指标静默错误回归",
+   "ok": true,
+   "rc": 0,
+   "seconds": 1.7,
+   "fail_count": 0,
+   "fails": [],
+   "count_line": "用例 94 条，失败 0 条",
+   "note": ""
+  }
+ ]
+}

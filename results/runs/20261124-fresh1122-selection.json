@@ -1,0 +1,400 @@
+{
+  "generated_at": "2026-11-24 18:26:10",
+  "batch": "fresh-20261122",
+  "k": 5,
+  "max_tables": 6,
+  "buy_verbs": [
+    "买过",
+    "买了",
+    "购买过",
+    "下单"
+  ],
+  "baseline": {
+    "summary": {
+      "n": 8,
+      "hit": 8,
+      "noise": 32,
+      "miss_q": 0
+    },
+    "rows": [
+      {
+        "id": "cx-15",
+        "q": "各一级分类的退款金额（把商品所属分类沿 parent_id 上卷到一级分类；只算退款成功的退款单金额）",
+        "tag": "hierarchy",
+        "gt": [
+          "01_dim_category",
+          "03_dim_product",
+          "05_fact_order_item",
+          "08_fact_refund"
+        ],
+        "picked": [
+          "08_fact_refund",
+          "01_dim_category",
+          "03_dim_product",
+          "05_fact_order_item",
+          "04_fact_order",
+          "02_dim_customer"
+        ],
+        "primary": "08_fact_refund",
+        "q_": {
+          "hit": true,
+          "miss": [],
+          "noise": 2
+        }
+      },
+      {
+        "id": "cx-16",
+        "q": "各支付渠道的支付金额合计（只算支付成功的记录）",
+        "tag": "payment",
+        "gt": [
+          "06_fact_payment"
+        ],
+        "picked": [
+          "06_fact_payment",
+          "04_fact_order",
+          "08_fact_refund",
+          "05_fact_order_item",
+          "07_fact_shipment",
+          "02_dim_customer"
+        ],
+        "primary": "06_fact_payment",
+        "q_": {
+          "hit": true,
+          "miss": [],
+          "noise": 5
+        }
+      },
+      {
+        "id": "cx-17",
+        "q": "已送达且订单未删除的平均配送时长是多少天（从发货到收货，按自然日差）",
+        "tag": "duration",
+        "gt": [
+          "04_fact_order",
+          "07_fact_shipment"
+        ],
+        "picked": [
+          "07_fact_shipment",
+          "04_fact_order",
+          "02_dim_customer",
+          "08_fact_refund",
+          "05_fact_order_item",
+          "03_dim_product"
+        ],
+        "primary": "07_fact_shipment",
+        "q_": {
+          "hit": true,
+          "miss": [],
+          "noise": 4
+        }
+      },
+      {
+        "id": "cx-18",
+        "q": "消费金额最高的客户是谁（按实付金额合计）",
+        "tag": "top",
+        "gt": [
+          "02_dim_customer",
+          "04_fact_order"
+        ],
+        "picked": [
+          "04_fact_order",
+          "05_fact_order_item",
+          "06_fact_payment",
+          "02_dim_customer",
+          "08_fact_refund",
+          "03_dim_product"
+        ],
+        "primary": "04_fact_order",
+        "q_": {
+          "hit": true,
+          "miss": [],
+          "noise": 4
+        }
+      },
+      {
+        "id": "cx-19",
+        "q": "各评分（1到5分）的评价数量分别是多少",
+        "tag": "distribution",
+        "gt": [
+          "09_fact_review"
+        ],
+        "picked": [
+          "09_fact_review",
+          "01_dim_category",
+          "03_dim_product",
+          "05_fact_order_item",
+          "04_fact_order",
+          "02_dim_customer"
+        ],
+        "primary": "09_fact_review",
+        "q_": {
+          "hit": true,
+          "miss": [],
+          "noise": 5
+        }
+      },
+      {
+        "id": "cx-20",
+        "q": "退款金额最高的商品是哪个（按退款单金额合计）",
+        "tag": "top",
+        "gt": [
+          "03_dim_product",
+          "05_fact_order_item",
+          "08_fact_refund"
+        ],
+        "picked": [
+          "08_fact_refund",
+          "05_fact_order_item",
+          "04_fact_order",
+          "06_fact_payment",
+          "03_dim_product",
+          "02_dim_customer"
+        ],
+        "primary": "08_fact_refund",
+        "q_": {
+          "hit": true,
+          "miss": [],
+          "noise": 3
+        }
+      },
+      {
+        "id": "cx-21",
+        "q": "各渠道的客单价（实付金额除以订单数）",
+        "tag": "ratio",
+        "gt": [
+          "04_fact_order"
+        ],
+        "picked": [
+          "04_fact_order",
+          "05_fact_order_item",
+          "06_fact_payment",
+          "08_fact_refund",
+          "09_fact_review",
+          "02_dim_customer"
+        ],
+        "primary": "04_fact_order",
+        "q_": {
+          "hit": true,
+          "miss": [],
+          "noise": 5
+        }
+      },
+      {
+        "id": "cx-22",
+        "q": "没有任何评价的商品有多少个",
+        "tag": "anti",
+        "gt": [
+          "03_dim_product",
+          "09_fact_review"
+        ],
+        "picked": [
+          "09_fact_review",
+          "03_dim_product",
+          "05_fact_order_item",
+          "04_fact_order",
+          "02_dim_customer",
+          "01_dim_category"
+        ],
+        "primary": "09_fact_review",
+        "q_": {
+          "hit": true,
+          "miss": [],
+          "noise": 4
+        }
+      }
+    ]
+  },
+  "with_buy_verbs": {
+    "summary": {
+      "n": 8,
+      "hit": 8,
+      "noise": 32,
+      "miss_q": 0
+    },
+    "rows": [
+      {
+        "id": "cx-15",
+        "q": "各一级分类的退款金额（把商品所属分类沿 parent_id 上卷到一级分类；只算退款成功的退款单金额）",
+        "tag": "hierarchy",
+        "gt": [
+          "01_dim_category",
+          "03_dim_product",
+          "05_fact_order_item",
+          "08_fact_refund"
+        ],
+        "picked": [
+          "08_fact_refund",
+          "01_dim_category",
+          "03_dim_product",
+          "05_fact_order_item",
+          "04_fact_order",
+          "02_dim_customer"
+        ],
+        "primary": "08_fact_refund",
+        "q_": {
+          "hit": true,
+          "miss": [],
+          "noise": 2
+        }
+      },
+      {
+        "id": "cx-16",
+        "q": "各支付渠道的支付金额合计（只算支付成功的记录）",
+        "tag": "payment",
+        "gt": [
+          "06_fact_payment"
+        ],
+        "picked": [
+          "06_fact_payment",
+          "04_fact_order",
+          "08_fact_refund",
+          "05_fact_order_item",
+          "07_fact_shipment",
+          "02_dim_customer"
+        ],
+        "primary": "06_fact_payment",
+        "q_": {
+          "hit": true,
+          "miss": [],
+          "noise": 5
+        }
+      },
+      {
+        "id": "cx-17",
+        "q": "已送达且订单未删除的平均配送时长是多少天（从发货到收货，按自然日差）",
+        "tag": "duration",
+        "gt": [
+          "04_fact_order",
+          "07_fact_shipment"
+        ],
+        "picked": [
+          "07_fact_shipment",
+          "04_fact_order",
+          "02_dim_customer",
+          "08_fact_refund",
+          "05_fact_order_item",
+          "03_dim_product"
+        ],
+        "primary": "07_fact_shipment",
+        "q_": {
+          "hit": true,
+          "miss": [],
+          "noise": 4
+        }
+      },
+      {
+        "id": "cx-18",
+        "q": "消费金额最高的客户是谁（按实付金额合计）",
+        "tag": "top",
+        "gt": [
+          "02_dim_customer",
+          "04_fact_order"
+        ],
+        "picked": [
+          "04_fact_order",
+          "05_fact_order_item",
+          "06_fact_payment",
+          "02_dim_customer",
+          "08_fact_refund",
+          "03_dim_product"
+        ],
+        "primary": "04_fact_order",
+        "q_": {
+          "hit": true,
+          "miss": [],
+          "noise": 4
+        }
+      },
+      {
+        "id": "cx-19",
+        "q": "各评分（1到5分）的评价数量分别是多少",
+        "tag": "distribution",
+        "gt": [
+          "09_fact_review"
+        ],
+        "picked": [
+          "09_fact_review",
+          "01_dim_category",
+          "03_dim_product",
+          "05_fact_order_item",
+          "04_fact_order",
+          "02_dim_customer"
+        ],
+        "primary": "09_fact_review",
+        "q_": {
+          "hit": true,
+          "miss": [],
+          "noise": 5
+        }
+      },
+      {
+        "id": "cx-20",
+        "q": "退款金额最高的商品是哪个（按退款单金额合计）",
+        "tag": "top",
+        "gt": [
+          "03_dim_product",
+          "05_fact_order_item",
+          "08_fact_refund"
+        ],
+        "picked": [
+          "08_fact_refund",
+          "05_fact_order_item",
+          "04_fact_order",
+          "06_fact_payment",
+          "03_dim_product",
+          "02_dim_customer"
+        ],
+        "primary": "08_fact_refund",
+        "q_": {
+          "hit": true,
+          "miss": [],
+          "noise": 3
+        }
+      },
+      {
+        "id": "cx-21",
+        "q": "各渠道的客单价（实付金额除以订单数）",
+        "tag": "ratio",
+        "gt": [
+          "04_fact_order"
+        ],
+        "picked": [
+          "04_fact_order",
+          "05_fact_order_item",
+          "06_fact_payment",
+          "08_fact_refund",
+          "09_fact_review",
+          "02_dim_customer"
+        ],
+        "primary": "04_fact_order",
+        "q_": {
+          "hit": true,
+          "miss": [],
+          "noise": 5
+        }
+      },
+      {
+        "id": "cx-22",
+        "q": "没有任何评价的商品有多少个",
+        "tag": "anti",
+        "gt": [
+          "03_dim_product",
+          "09_fact_review"
+        ],
+        "picked": [
+          "09_fact_review",
+          "03_dim_product",
+          "05_fact_order_item",
+          "04_fact_order",
+          "02_dim_customer",
+          "01_dim_category"
+        ],
+        "primary": "09_fact_review",
+        "q_": {
+          "hit": true,
+          "miss": [],
+          "noise": 4
+        }
+      }
+    ]
+  }
+}

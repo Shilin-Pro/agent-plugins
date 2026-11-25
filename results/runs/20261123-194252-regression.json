@@ -1,0 +1,26 @@
+{
+ "run_id": "20261123-194252",
+ "generated_at": "2026-11-23T19:42:53+0800",
+ "commit": "ac3fb2b",
+ "dirty": true,
+ "argv": [
+  "--only",
+  "dml"
+ ],
+ "groups": [
+  "offline"
+ ],
+ "suites": [
+  {
+   "module": "plugins.dml.tests.test_dml",
+   "label": "DML 写操作",
+   "ok": true,
+   "rc": 0,
+   "seconds": 4.5,
+   "fail_count": 0,
+   "fails": [],
+   "count_line": "Ran 23 tests in 1.223s",
+   "note": ""
+  }
+ ]
+}

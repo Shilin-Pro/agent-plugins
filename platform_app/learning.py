@@ -104,6 +104,36 @@ def is_cancel(text):
     return (text or "").strip() in ("取消", "算了", "不用了", "不学了")
 
 
+# 用户纠正的诉求本身就是"结果怎么展示/怎么返回"，不是数据口径。
+# 这类在知识库里没有可执行的落脚点（见 SYSTEM 第 4 条：禁止把"遇到某类问题
+# 应该怎样回答"写成候选），注定学不会。以前仍会走满 2 轮澄清再拒，
+# 用户白答两轮（2026-11-24 线上截图实证：「并列时希望怎么返回？」→ 答完 → 没学明白）。
+_DISPLAY_ASK_RE = re.compile(
+    r"(并列|都列出来|全列出来|全返回|返回全部|都要|只要一个|只返回一个|"
+    r"前\s*\d+\s*(名|条|个|位)|排在前|展示|显示成|格式|分页|怎么返回|如何返回)")
+
+# 中文状态/口径词：出现就说明是数据口径诉求，不是"怎么展示"。
+# 没有这一层，「返回全部已退款的订单」会因为"返回全部"被判成展示类。
+_STATE_WORDS = ("已退款", "已完成", "已取消", "已发货", "已签收", "未支付",
+                "待付款", "待发货", "退款中", "状态", "口径", "包含", "不含")
+
+
+def looks_like_display_ask(text):
+    """是不是「结果怎么展示」的诉求（而不是可执行的数据口径）。
+
+    命中展示类词，且**没有**任何口径特征时才算。两类排除：
+      - `_CONCRETE_RE`：字段/操作符/聚合等 SQL 特征；
+      - `_STATE_WORDS`：中文状态词（「返回全部已退款订单」是真口径，
+        不能因为有个"全部"就被判成展示类）。
+    """
+    t = (text or "").strip()
+    if not t:
+        return False
+    if _CONCRETE_RE.search(t) or any(w in t for w in _STATE_WORDS):
+        return False
+    return bool(_DISPLAY_ASK_RE.search(t))
+
+
 def _parse_json(reply):
     i, j = (reply or "").find("{"), (reply or "").rfind("}")
     if i < 0 or j < 0:

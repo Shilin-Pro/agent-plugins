@@ -408,9 +408,14 @@ def attempt(question, sql, prompt, catalog_dir, db, tables,
                 "note": "值画像确定性改写：" + "；".join(note_parts[:4])}
 
     if exact_hits and not need_llm:
+        # 注意：这里**不能**断言"数据本身就没有"。
+        # 实测「家用电器有哪些」：字面量与取值完全一致（精确命中），
+        # 但 0 行的真实原因是 SQL 少了 parent_id 那一层——分类是 level=1 父分类，
+        # 商品挂在子分类下。原措辞"空结果是数据本身没有"把结构问题说成了没数据，
+        # 上层据此告诉用户「共 0 行」。现在只陈述事实，成因交给 verify 定。
         return {"action": "genuine_empty", "sql": None,
-                "note": "字面量与库中取值完全一致（%d 条精确命中），空结果是数据本身没有"
-                        % exact_hits}
+                "note": "字面量与库中取值完全一致（%d 条精确命中），但结果为空；"
+                        "原因不一定是没有数据，由 verify 复核" % exact_hits}
     if not need_llm:
         return {"action": "skipped", "sql": None,
                 "note": "无可修复的字面量（日期/数字/PII 列）：" + "；".join(note_parts[:3])}

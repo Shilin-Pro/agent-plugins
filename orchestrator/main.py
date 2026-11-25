@@ -224,6 +224,27 @@ def _llm_unavailable(result, tr, exc):
     return result
 
 
+def _apply_param_defaults(rec, params):
+    """用 manifest 声明的 default 补全缺省参数。
+
+    模型经常省略"有默认值"的参数（实测：kb 检索时不传 mode），而下游
+    全按"参数存不存在"判断：
+      - `GATE.needs_confirm` 把缺失的 mode 当成 import → **一次普通知识库检索
+        被当成写操作，弹出「确认执行」卡片**（2026-11-24 截图实证）；
+      - 插件实现各自另写一套兜底，行为不一致。
+    在编排层唯一的执行入口补一次，比每个插件各兜一次可靠；
+    补全后的参数也随 `result["decision"]` 返回，平台的确认判断拿到的是同一份。
+    """
+    p = dict(params or {})
+    spec = (getattr(rec, "manifest", None) or {}).get("params") or {}
+    for k, v in spec.items():
+        if k in p:
+            continue
+        if isinstance(v, dict) and v.get("default") is not None:
+            p[k] = v["default"]
+    return p
+
+
 def _should_try_rules(rule_router, history, context_hint, query,
                       degraded=False, multi=False):
     """有上下文时，规则路由还要不要先试？
@@ -388,7 +409,7 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
                          "error": {"code": "PLUGIN_UNAVAILABLE",
                                    "message": "插件 %s 当前不可用" % name,
                                    "hint": "换一个工具，或检查插件目录"}}, {})
-            p = dict(params or {})
+            p = _apply_param_defaults(rec, params)
             # 与单跳路径同一套库名回退：模型会臆造 order_db，必须在执行前修正。
             # allowed_dbs 由平台传入；CLI 没传时用编排层自己算的清单补齐，
             # 否则 CLI 下这个纠正完全失效（实测：模型臆造 order_db 直接报 NO_SCHEMA）。
@@ -410,7 +431,8 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
         try:
             res = agent_loop.run(query, manifests, tools=tools, history=history,
                                  execute=_exec, timeout_s=timeout_s, trace=tr,
-                                 context_hint=context_hint)
+                                 context_hint=context_hint,
+                                 available_dbs=allowed_dbs)
         except router.LLMError as e:
             return _llm_unavailable(result, tr, e)
         for s in res.get("steps") or []:
@@ -428,7 +450,8 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
     else:
         try:
             d = router.decide(query, manifests, tools, prefer_native=use_native,
-                              history=history, context_hint=context_hint)
+                              history=history, context_hint=context_hint,
+                              available_dbs=allowed_dbs)
         except router.LLMError as e:
             return _llm_unavailable(result, tr, e)
         tr.add("决策 hop1", int((time.time() - t) * 1000), 1,
@@ -473,6 +496,10 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
         return result
 
     # ---- 3. 分发（默认子进程；平台常驻服务可传 inproc=True）
+    # 先补 manifest 默认值再分发：d.params 会随 result["decision"] 回给平台，
+    # 平台的 GATE.needs_confirm 读的就是这一份——不补的话缺失的 mode
+    # 会被当成 import（kb 检索被误判成写操作，实测踩过）。
+    d.params = _apply_param_defaults(record, d.params)
     t = time.time()
     env, dinfo = dispatch.run(record, d.params, timeout_s=timeout_s,
                              dry_run=dry_run, plugins_root=plugins_root,
@@ -594,6 +621,7 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
         fixed, problems2 = router._coerce_params(manifests[d.plugin], f["params"])
         if problems2:
             tr.add("重试前校验", 0, 0, "改后参数仍不合格：%s" % "; ".join(problems2))
+        fixed = _apply_param_defaults(record, fixed)
         t = time.time()
         env2, dinfo2 = dispatch.run(record, fixed, timeout_s=timeout_s,
                                     plugins_root=plugins_root, inproc=inproc)

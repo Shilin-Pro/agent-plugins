@@ -1,0 +1,1377 @@
+{
+  "generated_at": "2026-11-24 16:14:45",
+  "src": "results/runs/20261124-cq-final-k5.json",
+  "db": "excel_import",
+  "min_drop": 1,
+  "summary": {
+    "cases": 34,
+    "sql_equivalent": 0,
+    "sql_different": 0,
+    "not_measured": 34,
+    "dry_run": true,
+    "elapsed_s": 0,
+    "avg_b_ms": 0,
+    "avg_c_ms": 0,
+    "avg_chars_b": 5398,
+    "avg_chars_c": 3984,
+    "avg_tables_b": 5.59,
+    "avg_tables_c": 3.76
+  },
+  "rows": [
+    {
+      "q": "excel_import 库里各渠道的订单数",
+      "gt": [
+        "04_fact_order",
+        "05_fact_order_item"
+      ],
+      "b_tables": [
+        "06_fact_payment",
+        "04_fact_order",
+        "05_fact_order_item",
+        "07_fact_shipment",
+        "02_dim_customer",
+        "03_dim_product"
+      ],
+      "c_tables": [
+        "06_fact_payment",
+        "04_fact_order",
+        "05_fact_order_item",
+        "07_fact_shipment"
+      ],
+      "b_primary": "06_fact_payment",
+      "c_primary": "06_fact_payment",
+      "dropped": [
+        "02_dim_customer",
+        "03_dim_product"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5725,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 4060,
+      "c_tables_in_prompt": 4,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "excel_import 库里各城市订单数",
+      "gt": [
+        "02_dim_customer",
+        "04_fact_order",
+        "05_fact_order_item"
+      ],
+      "b_tables": [
+        "04_fact_order",
+        "02_dim_customer",
+        "05_fact_order_item",
+        "07_fact_shipment",
+        "03_dim_product",
+        "01_dim_category"
+      ],
+      "c_tables": [
+        "04_fact_order",
+        "02_dim_customer",
+        "05_fact_order_item",
+        "07_fact_shipment"
+      ],
+      "b_primary": "04_fact_order",
+      "c_primary": "04_fact_order",
+      "dropped": [
+        "03_dim_product",
+        "01_dim_category"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5460,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 4150,
+      "c_tables_in_prompt": 4,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "excel_import 库里一共有多少个订单",
+      "gt": [
+        "04_fact_order"
+      ],
+      "b_tables": [
+        "04_fact_order",
+        "09_fact_review",
+        "07_fact_shipment",
+        "02_dim_customer",
+        "03_dim_product",
+        "01_dim_category"
+      ],
+      "c_tables": [
+        "04_fact_order",
+        "09_fact_review",
+        "07_fact_shipment"
+      ],
+      "b_primary": "04_fact_order",
+      "c_primary": "04_fact_order",
+      "dropped": [
+        "02_dim_customer",
+        "03_dim_product",
+        "01_dim_category"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5551,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 3506,
+      "c_tables_in_prompt": 3,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "2026年1月下的订单有多少",
+      "gt": [
+        "04_fact_order"
+      ],
+      "b_tables": [
+        "04_fact_order",
+        "09_fact_review",
+        "08_fact_refund",
+        "05_fact_order_item",
+        "02_dim_customer",
+        "03_dim_product"
+      ],
+      "c_tables": [
+        "04_fact_order",
+        "09_fact_review",
+        "08_fact_refund",
+        "05_fact_order_item"
+      ],
+      "b_primary": "04_fact_order",
+      "c_primary": "04_fact_order",
+      "dropped": [
+        "02_dim_customer",
+        "03_dim_product"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5922,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 4226,
+      "c_tables_in_prompt": 4,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "最近一个月一共有多少订单",
+      "gt": [
+        "04_fact_order"
+      ],
+      "b_tables": [
+        "04_fact_order",
+        "09_fact_review",
+        "05_fact_order_item",
+        "02_dim_customer",
+        "03_dim_product",
+        "01_dim_category"
+      ],
+      "c_tables": [
+        "04_fact_order",
+        "09_fact_review",
+        "05_fact_order_item"
+      ],
+      "b_primary": "04_fact_order",
+      "c_primary": "04_fact_order",
+      "dropped": [
+        "02_dim_customer",
+        "03_dim_product",
+        "01_dim_category"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5566,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 3459,
+      "c_tables_in_prompt": 3,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "excel_import库里面各产品库存",
+      "gt": [
+        "03_dim_product"
+      ],
+      "b_tables": [
+        "03_dim_product",
+        "01_dim_category"
+      ],
+      "c_tables": [
+        "03_dim_product"
+      ],
+      "b_primary": "03_dim_product",
+      "c_primary": "03_dim_product",
+      "dropped": [
+        "01_dim_category"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 2359,
+      "b_tables_in_prompt": 2,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 1957,
+      "c_tables_in_prompt": 1,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "一级分类下各有多少商品",
+      "gt": [
+        "01_dim_category",
+        "03_dim_product",
+        "cat_tree"
+      ],
+      "b_tables": [
+        "01_dim_category",
+        "03_dim_product",
+        "09_fact_review",
+        "04_fact_order",
+        "08_fact_refund",
+        "02_dim_customer"
+      ],
+      "c_tables": [
+        "01_dim_category",
+        "03_dim_product",
+        "09_fact_review",
+        "04_fact_order",
+        "08_fact_refund"
+      ],
+      "b_primary": "01_dim_category",
+      "c_primary": "01_dim_category",
+      "dropped": [
+        "02_dim_customer"
+      ],
+      "gt_miss_b": [
+        "cat_tree"
+      ],
+      "gt_miss_c": [
+        "cat_tree"
+      ],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5933,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 4695,
+      "c_tables_in_prompt": 5,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "2026年5月下的订单有多少",
+      "gt": [
+        "04_fact_order"
+      ],
+      "b_tables": [
+        "04_fact_order",
+        "09_fact_review",
+        "08_fact_refund",
+        "10_fact_order_status_log",
+        "02_dim_customer",
+        "03_dim_product"
+      ],
+      "c_tables": [
+        "04_fact_order",
+        "09_fact_review",
+        "08_fact_refund",
+        "10_fact_order_status_log"
+      ],
+      "b_primary": "04_fact_order",
+      "c_primary": "04_fact_order",
+      "dropped": [
+        "02_dim_customer",
+        "03_dim_product"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5951,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 4228,
+      "c_tables_in_prompt": 4,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "2026年4月下的订单有多少",
+      "gt": [
+        "04_fact_order"
+      ],
+      "b_tables": [
+        "04_fact_order",
+        "09_fact_review",
+        "08_fact_refund",
+        "10_fact_order_status_log",
+        "02_dim_customer",
+        "03_dim_product"
+      ],
+      "c_tables": [
+        "04_fact_order",
+        "09_fact_review",
+        "08_fact_refund",
+        "10_fact_order_status_log"
+      ],
+      "b_primary": "04_fact_order",
+      "c_primary": "04_fact_order",
+      "dropped": [
+        "02_dim_customer",
+        "03_dim_product"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5951,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 4228,
+      "c_tables_in_prompt": 4,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "查一下有没有订单号为1234的订单",
+      "gt": [
+        "04_fact_order"
+      ],
+      "b_tables": [
+        "04_fact_order",
+        "09_fact_review",
+        "06_fact_payment",
+        "08_fact_refund",
+        "07_fact_shipment",
+        "02_dim_customer"
+      ],
+      "c_tables": [
+        "04_fact_order",
+        "09_fact_review",
+        "06_fact_payment",
+        "08_fact_refund",
+        "07_fact_shipment"
+      ],
+      "b_primary": "04_fact_order",
+      "c_primary": "04_fact_order",
+      "dropped": [
+        "02_dim_customer"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5887,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 4858,
+      "c_tables_in_prompt": 5,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "联想小新电脑成本是多少",
+      "gt": [
+        "03_dim_product"
+      ],
+      "b_tables": [
+        "03_dim_product",
+        "01_dim_category",
+        "04_fact_order",
+        "05_fact_order_item",
+        "09_fact_review",
+        "02_dim_customer"
+      ],
+      "c_tables": [
+        "03_dim_product",
+        "04_fact_order",
+        "05_fact_order_item",
+        "09_fact_review"
+      ],
+      "b_primary": "03_dim_product",
+      "c_primary": "03_dim_product",
+      "dropped": [
+        "01_dim_category",
+        "02_dim_customer"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5677,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 4140,
+      "c_tables_in_prompt": 4,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "联想小新电脑售出价格是多少",
+      "gt": [
+        "03_dim_product"
+      ],
+      "b_tables": [
+        "03_dim_product",
+        "01_dim_category",
+        "09_fact_review",
+        "05_fact_order_item",
+        "08_fact_refund",
+        "02_dim_customer"
+      ],
+      "c_tables": [
+        "03_dim_product",
+        "09_fact_review",
+        "05_fact_order_item",
+        "08_fact_refund"
+      ],
+      "b_primary": "03_dim_product",
+      "c_primary": "03_dim_product",
+      "dropped": [
+        "01_dim_category",
+        "02_dim_customer"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5256,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 3817,
+      "c_tables_in_prompt": 4,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "上月利润最高的产品",
+      "gt": [
+        "03_dim_product",
+        "04_fact_order",
+        "05_fact_order_item"
+      ],
+      "b_tables": [
+        "05_fact_order_item",
+        "03_dim_product",
+        "01_dim_category",
+        "04_fact_order",
+        "02_dim_customer"
+      ],
+      "c_tables": [
+        "05_fact_order_item",
+        "03_dim_product",
+        "04_fact_order"
+      ],
+      "b_primary": "05_fact_order_item",
+      "c_primary": "05_fact_order_item",
+      "dropped": [
+        "01_dim_category",
+        "02_dim_customer"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 4827,
+      "b_tables_in_prompt": 5,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 3568,
+      "c_tables_in_prompt": 3,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "excel_import 库里一共有多少个订单",
+      "gt": [
+        "04_fact_order"
+      ],
+      "b_tables": [
+        "04_fact_order",
+        "09_fact_review",
+        "07_fact_shipment",
+        "02_dim_customer",
+        "03_dim_product",
+        "01_dim_category"
+      ],
+      "c_tables": [
+        "04_fact_order",
+        "09_fact_review",
+        "07_fact_shipment"
+      ],
+      "b_primary": "04_fact_order",
+      "c_primary": "04_fact_order",
+      "dropped": [
+        "02_dim_customer",
+        "03_dim_product",
+        "01_dim_category"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5551,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 3506,
+      "c_tables_in_prompt": 3,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "上个月卖的最多的产品",
+      "gt": [
+        "03_dim_product",
+        "04_fact_order",
+        "05_fact_order_item"
+      ],
+      "b_tables": [
+        "05_fact_order_item",
+        "03_dim_product",
+        "01_dim_category",
+        "04_fact_order",
+        "02_dim_customer"
+      ],
+      "c_tables": [
+        "05_fact_order_item",
+        "03_dim_product",
+        "04_fact_order"
+      ],
+      "b_primary": "05_fact_order_item",
+      "c_primary": "05_fact_order_item",
+      "dropped": [
+        "01_dim_category",
+        "02_dim_customer"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 4828,
+      "b_tables_in_prompt": 5,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 3569,
+      "c_tables_in_prompt": 3,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "上个月利润最大的产品",
+      "gt": [
+        "03_dim_product",
+        "04_fact_order",
+        "05_fact_order_item"
+      ],
+      "b_tables": [
+        "05_fact_order_item",
+        "03_dim_product",
+        "01_dim_category",
+        "04_fact_order",
+        "02_dim_customer"
+      ],
+      "c_tables": [
+        "05_fact_order_item",
+        "03_dim_product",
+        "04_fact_order"
+      ],
+      "b_primary": "05_fact_order_item",
+      "c_primary": "05_fact_order_item",
+      "dropped": [
+        "01_dim_category",
+        "02_dim_customer"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 4828,
+      "b_tables_in_prompt": 5,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 3569,
+      "c_tables_in_prompt": 3,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "那他的成本和售价分别是多少",
+      "gt": [
+        "03_dim_product"
+      ],
+      "b_tables": [
+        "03_dim_product",
+        "09_fact_review",
+        "01_dim_category",
+        "02_dim_customer",
+        "04_fact_order"
+      ],
+      "c_tables": [
+        "03_dim_product",
+        "09_fact_review",
+        "04_fact_order"
+      ],
+      "b_primary": "03_dim_product",
+      "c_primary": "03_dim_product",
+      "dropped": [
+        "01_dim_category",
+        "02_dim_customer"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 4920,
+      "b_tables_in_prompt": 5,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 3610,
+      "c_tables_in_prompt": 3,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "本月库存较为紧张的产品",
+      "gt": [
+        "03_dim_product"
+      ],
+      "b_tables": [
+        "03_dim_product",
+        "01_dim_category"
+      ],
+      "c_tables": [
+        "03_dim_product"
+      ],
+      "b_primary": "03_dim_product",
+      "c_primary": "03_dim_product",
+      "dropped": [
+        "01_dim_category"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 2350,
+      "b_tables_in_prompt": 2,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 1948,
+      "c_tables_in_prompt": 1,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "帮我查一下订单 SO202601050001 应付和实付各是多少钱",
+      "gt": [
+        "04_fact_order"
+      ],
+      "b_tables": [
+        "04_fact_order",
+        "05_fact_order_item",
+        "06_fact_payment",
+        "02_dim_customer",
+        "03_dim_product",
+        "01_dim_category"
+      ],
+      "c_tables": [
+        "04_fact_order",
+        "05_fact_order_item",
+        "06_fact_payment"
+      ],
+      "b_primary": "04_fact_order",
+      "c_primary": "04_fact_order",
+      "dropped": [
+        "02_dim_customer",
+        "03_dim_product",
+        "01_dim_category"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5707,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 3503,
+      "c_tables_in_prompt": 3,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "各个下单渠道的订单量怎么样？",
+      "gt": [
+        "04_fact_order"
+      ],
+      "b_tables": [
+        "04_fact_order",
+        "06_fact_payment",
+        "05_fact_order_item",
+        "08_fact_refund",
+        "10_fact_order_status_log",
+        "02_dim_customer"
+      ],
+      "c_tables": [
+        "04_fact_order",
+        "06_fact_payment",
+        "05_fact_order_item",
+        "08_fact_refund",
+        "10_fact_order_status_log"
+      ],
+      "b_primary": "04_fact_order",
+      "c_primary": "04_fact_order",
+      "dropped": [
+        "02_dim_customer"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5831,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 4783,
+      "c_tables_in_prompt": 5,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "有没有 100 块以下的便宜商品？",
+      "gt": [
+        "03_dim_product"
+      ],
+      "b_tables": [
+        "04_fact_order",
+        "09_fact_review",
+        "08_fact_refund",
+        "03_dim_product",
+        "02_dim_customer",
+        "05_fact_order_item"
+      ],
+      "c_tables": [
+        "04_fact_order",
+        "09_fact_review",
+        "08_fact_refund",
+        "03_dim_product",
+        "05_fact_order_item"
+      ],
+      "b_primary": "04_fact_order",
+      "c_primary": "04_fact_order",
+      "dropped": [
+        "02_dim_customer"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5941,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 4911,
+      "c_tables_in_prompt": 5,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "带图片的评价一共有多少条？",
+      "gt": [
+        "09_fact_review"
+      ],
+      "b_tables": [
+        "09_fact_review",
+        "01_dim_category",
+        "03_dim_product",
+        "05_fact_order_item",
+        "04_fact_order",
+        "02_dim_customer"
+      ],
+      "c_tables": [
+        "09_fact_review",
+        "05_fact_order_item",
+        "04_fact_order"
+      ],
+      "b_primary": "09_fact_review",
+      "c_primary": "09_fact_review",
+      "dropped": [
+        "01_dim_category",
+        "03_dim_product",
+        "02_dim_customer"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5567,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 3460,
+      "c_tables_in_prompt": 3,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "各种支付方式的笔数和金额分别是多少？",
+      "gt": [
+        "06_fact_payment"
+      ],
+      "b_tables": [
+        "06_fact_payment",
+        "04_fact_order",
+        "05_fact_order_item",
+        "02_dim_customer",
+        "03_dim_product",
+        "01_dim_category"
+      ],
+      "c_tables": [
+        "06_fact_payment",
+        "04_fact_order",
+        "05_fact_order_item"
+      ],
+      "b_primary": "06_fact_payment",
+      "c_primary": "06_fact_payment",
+      "dropped": [
+        "02_dim_customer",
+        "03_dim_product",
+        "01_dim_category"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5481,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 3488,
+      "c_tables_in_prompt": 3,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "每个客户下了几单、一共消费了多少钱？",
+      "gt": [
+        "02_dim_customer",
+        "04_fact_order"
+      ],
+      "b_tables": [
+        "04_fact_order",
+        "02_dim_customer",
+        "08_fact_refund",
+        "09_fact_review",
+        "05_fact_order_item",
+        "03_dim_product"
+      ],
+      "c_tables": [
+        "04_fact_order",
+        "02_dim_customer",
+        "08_fact_refund",
+        "09_fact_review",
+        "05_fact_order_item"
+      ],
+      "b_primary": "04_fact_order",
+      "c_primary": "04_fact_order",
+      "dropped": [
+        "03_dim_product"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5926,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 4914,
+      "c_tables_in_prompt": 5,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "每个商品分类下各有多少商品？",
+      "gt": [
+        "01_dim_category",
+        "03_dim_product"
+      ],
+      "b_tables": [
+        "01_dim_category",
+        "03_dim_product",
+        "09_fact_review",
+        "02_dim_customer",
+        "04_fact_order"
+      ],
+      "c_tables": [
+        "01_dim_category",
+        "03_dim_product",
+        "09_fact_review",
+        "04_fact_order"
+      ],
+      "b_primary": "01_dim_category",
+      "c_primary": "01_dim_category",
+      "dropped": [
+        "02_dim_customer"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5119,
+      "b_tables_in_prompt": 5,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 3933,
+      "c_tables_in_prompt": 4,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "各品牌的商品数和平均售价是多少？",
+      "gt": [
+        "03_dim_product"
+      ],
+      "b_tables": [
+        "03_dim_product",
+        "05_fact_order_item",
+        "09_fact_review",
+        "01_dim_category",
+        "04_fact_order",
+        "02_dim_customer"
+      ],
+      "c_tables": [
+        "03_dim_product",
+        "05_fact_order_item",
+        "09_fact_review",
+        "01_dim_category",
+        "04_fact_order"
+      ],
+      "b_primary": "03_dim_product",
+      "c_primary": "03_dim_product",
+      "dropped": [
+        "02_dim_customer"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5570,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 4467,
+      "c_tables_in_prompt": 5,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "已经签收的订单，各快递公司分别送了多少单？",
+      "gt": [
+        "07_fact_shipment"
+      ],
+      "b_tables": [
+        "07_fact_shipment",
+        "04_fact_order",
+        "09_fact_review",
+        "08_fact_refund",
+        "06_fact_payment",
+        "02_dim_customer"
+      ],
+      "c_tables": [
+        "07_fact_shipment",
+        "04_fact_order",
+        "09_fact_review",
+        "08_fact_refund",
+        "06_fact_payment"
+      ],
+      "b_primary": "07_fact_shipment",
+      "c_primary": "07_fact_shipment",
+      "dropped": [
+        "02_dim_customer"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5891,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 4862,
+      "c_tables_in_prompt": 5,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "消费金额忘记算了，应该统计和订单状态一样的订单",
+      "gt": [
+        "04_fact_order"
+      ],
+      "b_tables": [
+        "04_fact_order",
+        "05_fact_order_item",
+        "10_fact_order_status_log",
+        "08_fact_refund",
+        "06_fact_payment",
+        "02_dim_customer"
+      ],
+      "c_tables": [
+        "04_fact_order",
+        "05_fact_order_item",
+        "10_fact_order_status_log",
+        "08_fact_refund",
+        "06_fact_payment"
+      ],
+      "b_primary": "04_fact_order",
+      "c_primary": "04_fact_order",
+      "dropped": [
+        "02_dim_customer"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5840,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 4792,
+      "c_tables_in_prompt": 5,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "各仓库发了多少单，金额分别是多少？",
+      "gt": [
+        "04_fact_order",
+        "07_fact_shipment"
+      ],
+      "b_tables": [
+        "07_fact_shipment",
+        "04_fact_order",
+        "06_fact_payment",
+        "08_fact_refund",
+        "05_fact_order_item",
+        "02_dim_customer"
+      ],
+      "c_tables": [
+        "07_fact_shipment",
+        "04_fact_order",
+        "06_fact_payment",
+        "08_fact_refund",
+        "05_fact_order_item"
+      ],
+      "b_primary": "07_fact_shipment",
+      "c_primary": "07_fact_shipment",
+      "dropped": [
+        "02_dim_customer"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5860,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 4820,
+      "c_tables_in_prompt": 5,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "已完成的订单里有多少没用优惠券？",
+      "gt": [
+        "04_fact_order"
+      ],
+      "b_tables": [
+        "04_fact_order",
+        "05_fact_order_item",
+        "08_fact_refund",
+        "09_fact_review",
+        "02_dim_customer",
+        "03_dim_product"
+      ],
+      "c_tables": [
+        "04_fact_order",
+        "05_fact_order_item",
+        "08_fact_refund",
+        "09_fact_review"
+      ],
+      "b_primary": "04_fact_order",
+      "c_primary": "04_fact_order",
+      "dropped": [
+        "02_dim_customer",
+        "03_dim_product"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5924,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 4228,
+      "c_tables_in_prompt": 4,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "各个渠道的支付成功率怎么样？",
+      "gt": [
+        "06_fact_payment"
+      ],
+      "b_tables": [
+        "06_fact_payment",
+        "04_fact_order",
+        "08_fact_refund",
+        "02_dim_customer",
+        "05_fact_order_item",
+        "03_dim_product"
+      ],
+      "c_tables": [
+        "06_fact_payment",
+        "04_fact_order",
+        "08_fact_refund",
+        "05_fact_order_item"
+      ],
+      "b_primary": "06_fact_payment",
+      "c_primary": "06_fact_payment",
+      "dropped": [
+        "02_dim_customer",
+        "03_dim_product"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5978,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 4249,
+      "c_tables_in_prompt": 4,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "已完成的订单，从下单到完成平均要多久？",
+      "gt": [
+        "04_fact_order",
+        "08_fact_refund"
+      ],
+      "b_tables": [
+        "08_fact_refund",
+        "04_fact_order",
+        "03_dim_product",
+        "06_fact_payment",
+        "05_fact_order_item",
+        "02_dim_customer"
+      ],
+      "c_tables": [
+        "08_fact_refund",
+        "04_fact_order",
+        "06_fact_payment",
+        "05_fact_order_item"
+      ],
+      "b_primary": "08_fact_refund",
+      "c_primary": "08_fact_refund",
+      "dropped": [
+        "03_dim_product",
+        "02_dim_customer"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5983,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 4254,
+      "c_tables_in_prompt": 4,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "上个月卖的最多的产品",
+      "gt": [
+        "03_dim_product",
+        "04_fact_order",
+        "05_fact_order_item"
+      ],
+      "b_tables": [
+        "05_fact_order_item",
+        "03_dim_product",
+        "01_dim_category",
+        "04_fact_order",
+        "02_dim_customer"
+      ],
+      "c_tables": [
+        "05_fact_order_item",
+        "03_dim_product",
+        "04_fact_order"
+      ],
+      "b_primary": "05_fact_order_item",
+      "c_primary": "05_fact_order_item",
+      "dropped": [
+        "01_dim_category",
+        "02_dim_customer"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 4828,
+      "b_tables_in_prompt": 5,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 3569,
+      "c_tables_in_prompt": 3,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    },
+    {
+      "q": "上月卖出产品的所有信息",
+      "gt": [
+        "03_dim_product",
+        "04_fact_order",
+        "05_fact_order_item"
+      ],
+      "b_tables": [
+        "03_dim_product",
+        "09_fact_review",
+        "01_dim_category",
+        "04_fact_order",
+        "05_fact_order_item",
+        "02_dim_customer"
+      ],
+      "c_tables": [
+        "03_dim_product",
+        "09_fact_review",
+        "04_fact_order",
+        "05_fact_order_item"
+      ],
+      "b_primary": "03_dim_product",
+      "c_primary": "03_dim_product",
+      "dropped": [
+        "01_dim_category",
+        "02_dim_customer"
+      ],
+      "gt_miss_b": [],
+      "gt_miss_c": [],
+      "b_sql": "",
+      "b_error": "dry-run",
+      "b_chars": 5565,
+      "b_tables_in_prompt": 6,
+      "b_ms": 0,
+      "c_sql": "",
+      "c_error": "dry-run",
+      "c_chars": 4140,
+      "c_tables_in_prompt": 4,
+      "c_ms": 0,
+      "sql_equivalent": null,
+      "exec": null
+    }
+  ]
+}

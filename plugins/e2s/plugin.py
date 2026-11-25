@@ -14,6 +14,7 @@ from . import _paths  # noqa: F401  必须最先 import，它负责修 sys.path
 import glob
 import json
 import os
+import re
 import time
 
 from pluginlib.validate import guarded, load_manifest
@@ -336,6 +337,116 @@ def _ingest_chunks(db, chunks, trace):
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
 
 
+# MySQL 里"同名异写"的类型别名，物理上是同一个类型，不能当成结构变更。
+# 踩过的坑（2026-11-24）：SQLAlchemy inspector 读 `INT` 列返回 `INTEGER()`，
+# str() 得到 "INTEGER"；而 core 推断出的是 "INT" → 每次 upsert 都误报
+# 「字段类型不一致：customer_id(INTEGER→INT)」，导致 mode=upsert 100% 不可用。
+# 只做"同一个类型的不同写法"归一，不做跨类型兼容（TINYINT→INT 仍算变更）。
+_TYPE_ALIAS = {
+    "INTEGER": "INT", "INT4": "INT", "MIDDLEINT": "MEDIUMINT",
+    "INT8": "BIGINT", "SERIAL": "BIGINT",
+    "DEC": "DECIMAL", "NUMERIC": "DECIMAL", "FIXED": "DECIMAL",
+    "BOOL": "TINYINT", "BOOLEAN": "TINYINT",
+    "CHARACTER": "CHAR", "NCHAR": "CHAR", "NATIONAL CHAR": "CHAR",
+    "CHARACTER VARYING": "VARCHAR", "VARCHAR2": "VARCHAR", "NVARCHAR": "VARCHAR",
+    "DOUBLE PRECISION": "DOUBLE", "REAL": "FLOAT",
+}
+
+
+def _type_family(t):
+    """类型名归一：去长度/精度/collation/unsigned，再把别名映射到规范名。
+
+    SQLAlchemy 的 `str(type)` 会带上一堆与"类型是否变了"无关的修饰：
+        INTEGER()                        → "INTEGER"
+        TEXT COLLATE utf8mb4_unicode_ci  → 带排序规则
+        INTEGER UNSIGNED                 → 带符号性
+    这些都不是结构变更，必须剥掉，否则 upsert 会被误拦（两种都实测踩过）。
+    """
+    s = str(t or "")
+    s = re.sub(r"\(.*?\)", "", s)                        # (32) / (10, 2) / ('a','b')
+    s = re.sub(r"\s+COLLATE\s+\S+", "", s, flags=re.I)   # COLLATE utf8mb4_unicode_ci
+    s = re.sub(r"\b(UNSIGNED|ZEROFILL|BINARY)\b", "", s, flags=re.I)
+    name = " ".join(s.upper().split())
+    return _TYPE_ALIAS.get(name, name)
+
+
+def _check_upsert_shape(engine, db, tname, profiles):
+    """增量前预检：表存在 + 列集合/大类一致。不一致拒绝，要求 mode=import。
+
+    用户拍板的结构变更策略（2026-11-24）：不自动 ALTER TABLE、不隐式丢列。
+    增量语义必须窄且可预测。忽略物理列 _id/_imported_at。
+
+    返回 error 字符串；None 表示可以增量。
+    """
+    from sqlalchemy import inspect as sa_inspect
+    try:
+        insp = sa_inspect(engine)
+        if not insp.has_table(tname, schema=db):
+            return "表 `%s` 不存在，无法增量；请先 mode=import 建表" % tname
+        old = {c["name"]: str(c["type"]) for c in
+               insp.get_columns(tname, schema=db)}
+    except Exception as e:  # noqa: BLE001
+        return "读取现有表结构失败：%s" % e
+
+    physical = {"_id", "_imported_at"}
+    old_biz = {k: v for k, v in old.items() if k not in physical}
+    new_biz = {p.name: str(p.dtype) for p in profiles
+               if p.name not in physical}
+
+    missing = sorted(set(new_biz) - set(old_biz))    # 新文件多出来
+    gone = sorted(set(old_biz) - set(new_biz))       # 新文件缺了
+    if missing or gone:
+        return ("列集合不一致：新增 %s / 缺失 %s；增量不接受结构变更，"
+                "请用 mode=import 全量覆盖（overwrite=true）"
+                % (missing or "无", gone or "无"))
+
+    changed = [k for k in old_biz
+               if _type_family(old_biz[k]) != _type_family(new_biz[k])]
+    if changed:
+        return ("字段类型不一致：%s；请用 mode=import 全量覆盖"
+                % ", ".join("%s(%s→%s)" % (k, old_biz[k], new_biz[k])
+                            for k in changed[:5]))
+    return None
+
+
+def _pick_business_key(tname, df, core):
+    """从新文件推断业务主键：列名形如 *_id + 实体对得上表名。
+
+    与 catalog.detect_pk 的区别：**不把"唯一性=1"当作选键条件**。
+    增量文件里主键可能重复（同一 id 多行），那正是要去重的对象——
+    若在这里因重复就判"无主键"，用户只会看到误导性的报错。
+    唯一性/NULL 交给 _dedup_by_key 处理，职责分离。
+    """
+    try:
+        from . import catalog as cat
+        if len(df) <= 0:
+            return ""
+        rows = len(df)
+        # 让每个候选列看起来都"唯一"，只保留 detect_pk 的列名/实体判据
+        cols = [{"name": str(c), "n_distinct": rows} for c in df.columns]
+        return cat.detect_pk(tname, {"rows": rows, "cols": cols})
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _dedup_by_key(df, key):
+    """按业务主键去重：保留最后一行（后面覆盖前面），NULL 主键直接拒绝。
+
+    为什么保留最后一行：增量文件里同一 id 出现多次，通常是"后修订覆盖前
+    记录"，文件行序即时间序——drop_duplicates(keep='last') 符合直觉。
+    不静默保留第一行，也不静默丢弃 NULL（NULL 主键无法参与唯一约束，
+    多个 NULL 会在 MySQL UNIQUE 下重复入库，必须显式报错）。
+
+    返回 (干净df, {"dropped": n, "null_rows": n})；null_rows>0 由上层报错。
+    """
+    import pandas as pd
+    s = df[key]
+    null_rows = int(s.isna().sum())
+    dup_rows = int(s.duplicated(keep="last").sum())
+    clean = df.drop_duplicates(subset=[key], keep="last").reset_index(drop=True)
+    return clean, {"dropped": dup_rows, "null_rows": null_rows}
+
+
 def table_name_for(stem, idx, par, table_param, n_files, n_usable,
                    n_sheets_in_file=1):
     """表名规则：
@@ -384,9 +495,10 @@ def _run(params, ctx):
 def _run_impl(params, ctx, t0):
     trace = _trace(ctx)
     mode = str(params.get("mode") or "import").strip().lower()
-    if mode not in ("inspect", "import"):
-        raise E2SError("BAD_PARAMS", "mode 只能是 inspect 或 import（收到 %r）" % mode,
-                       "传 mode=inspect 或 mode=import")
+    if mode not in ("inspect", "import", "upsert"):
+        raise E2SError("BAD_PARAMS",
+                       "mode 只能是 inspect / import / upsert（收到 %r）" % mode,
+                       "传 mode=inspect（预演）、import（全量覆盖）或 upsert（增量增改）")
 
     # 审计 P0 #2：契约 ctx.dry_run=True 必须是「预演」，不能建库/DROP/灌数。
     # 统一成与 mode=inspect 完全相同的路径：不连数据库、只返回结构。
@@ -493,9 +605,10 @@ def _run_impl(params, ctx, t0):
                        "连不上 MySQL 或建库失败：%s" % e,
                        "检查 MySQL 是否启动、账号密码是否正确")
 
-    # ---- 7. 建表 + 灌数 ----
+    # ---- 7. 建表 + 灌数（或增量 upsert）----
     # 保护表预检：必须在 drop_and_create 之前拦，DROP 之后什么都晚了。
-    # 只拦「真的会 DROP」的路径；inspect 已经在上面 return 了。
+    # upsert 不 DROP 但会覆盖已有行的字段，同样要拦——保护表是给其它
+    # 子系统存状态用的，任何写入路径都不该改它。
     protect = protected_tables()
     if protect:
         hit = [j["table"] for j in jobs
@@ -505,27 +618,75 @@ def _run_impl(params, ctx, t0):
         if hit and not allow_overwrite:
             raise E2SError(
                 "TABLE_PROTECTED",
-                "以下表被保护，导入会 DROP 重建并丢失其它子系统的状态数据：%s"
-                % "、".join(hit),
-                "确认要重建就传 overwrite=true；或从 E2S_PROTECTED_TABLES 里移除该表")
+                "以下表被保护，%s 会覆盖其数据：%s"
+                % ("增量写入" if mode == "upsert" else "导入会 DROP 重建并丢失其它子系统的状态数据",
+                   "、".join(hit)),
+                "确认要写入就传 overwrite=true；或从 E2S_PROTECTED_TABLES 里移除该表")
     created, db_failed = [], []
     try:
         for job in jobs:
             tname = job["table"]
             try:
-                job["ddl"] = core.drop_and_create(engine, db, tname, job["profiles"])
-                coerced = core.coerce_for_mysql(job["df"], job["profiles"])
-                n = core.insert_data(engine, db, tname, coerced)
-                created.append({"name": tname, "rows": int(n),
-                                "cols": int(job["df"].shape[1]),
-                                "file": job["file"], "sheet": job["sheet_name"],
-                                # DDL 带回去：页面上要能看见"到底建成了什么 SQL"，
-                                # 也便于贴给 DBA 复核。截断在服务端做。
-                                "ddl": job.get("ddl") or ""})
-                trace("导入 %s：%d 行 x %d 列" % (tname, n, job["df"].shape[1]))
+                if mode == "upsert":
+                    # 增量：预检结构 → 推断业务主键 → 建 UNIQUE → ON DUPLICATE
+                    err = _check_upsert_shape(
+                        engine, db, tname, job["profiles"])
+                    if err:
+                        # 结构不匹配是整批语义错误（不是单行失败），必须
+                        # 直接抛给调用方——塞进 failed_files 会变成
+                        # partial:true 的"成功"，用户以为数据更新了。
+                        raise E2SError("SCHEMA_MISMATCH",
+                                       "%s：%s" % (tname, err),
+                                       "传 mode=import（overwrite=true）做全量覆盖")
+                    coerced = core.coerce_for_mysql(job["df"], job["profiles"])
+                    key = _pick_business_key(tname, coerced, core)
+                    if not key:
+                        raise E2SError(
+                            "NO_BUSINESS_KEY",
+                            "表 `%s` 推断不出业务主键（需要形如 *_id 的列名）" % tname,
+                            "手工保证列名规范后重传，或用 mode=import 全量覆盖")
+                    # 按主键去重：批内重复保留最后一行；NULL 主键拒绝入库
+                    coerced, dedup = _dedup_by_key(coerced, key)
+                    if dedup["null_rows"]:
+                        raise E2SError(
+                            "NO_BUSINESS_KEY",
+                            "表 `%s` 的 %s 有 %d 行为 NULL，不能作为增量主键"
+                            % (tname, key, dedup["null_rows"]),
+                            "补齐主键值后重传，或用 mode=import 全量覆盖")
+                    core.ensure_unique_key(engine, db, tname, key)
+                    stat = core.upsert_data(engine, db, tname, coerced, key=key)
+                    stat["dedup_dropped"] = dedup["dropped"]
+                    created.append({
+                        "name": tname, "rows": stat["rows"],
+                        "inserted": stat["inserted"], "updated": stat["updated"],
+                        "dedup_dropped": dedup["dropped"],
+                        "key": key,
+                        "cols": int(job["df"].shape[1]),
+                        "file": job["file"], "sheet": job["sheet_name"],
+                        "ddl": "(upsert: 未重建表结构)"})
+                    trace("增量 %s：新增 %d / 更新 %d / 去重丢弃 %d（键=%s）"
+                          % (tname, stat["inserted"], stat["updated"],
+                             dedup["dropped"], key))
+                else:
+                    job["ddl"] = core.drop_and_create(
+                        engine, db, tname, job["profiles"])
+                    coerced = core.coerce_for_mysql(job["df"], job["profiles"])
+                    n = core.insert_data(engine, db, tname, coerced)
+                    created.append({"name": tname, "rows": int(n),
+                                    "cols": int(job["df"].shape[1]),
+                                    "file": job["file"], "sheet": job["sheet_name"],
+                                    # DDL 带回去：页面上要能看见"到底建成了什么 SQL"，
+                                    # 也便于贴给 DBA 复核。截断在服务端做。
+                                    "ddl": job.get("ddl") or ""})
+                    trace("导入 %s：%d 行 x %d 列"
+                          % (tname, n, job["df"].shape[1]))
             except SystemExit:
                 db_failed.append({"table": tname, "file": job["file"],
                                   "error": "写入失败（core.die）"})
+            except E2SError:
+                # 契约级错误（结构不匹配/无主键/保护表）不能被降级成
+                # partial 成功——那会让用户以为增量更新生效了。
+                raise
             except Exception as e:                  # noqa: BLE001
                 db_failed.append({"table": tname, "file": job["file"],
                                   "error": "%s: %s" % (type(e).__name__, e)})
@@ -583,7 +744,7 @@ def _run_impl(params, ctx, t0):
         "total_rows": total_rows,
         "source_files": [f[1] for f in files],
         "failed_files": all_failed,
-        "mode": "import",
+        "mode": mode,
         "wrote_db": True,
         # partial：有文件没导进去。以前这种情况照样 ok:true，
         # 用户看到"导入成功"就以为全进来了（审计 P2 #24）。

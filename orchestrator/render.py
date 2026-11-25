@@ -52,8 +52,19 @@ def _fmt_cell(v):
     return s.replace("|", "\\|")
 
 
-def render_table(rows, columns=None, max_rows=50):
-    """把结果行渲染成 Markdown 表格。"""
+# 表格最多渲染多少行。
+# 2026-11-24 从 50 提到 100：查询侧本身就有 100 行上限（nl2s DEFAULT_MAX_ROWS），
+# 渲染层再砍到 50 会出现"表格 50 行、下面却写仅展示前 100 行"的自相矛盾，
+# 用户没法判断到底看没看全。两边对齐到同一个数，声明才可信。
+MAX_TABLE_ROWS = 100
+
+
+def render_table(rows, columns=None, max_rows=MAX_TABLE_ROWS):
+    """把结果行渲染成 Markdown 表格。
+
+    截断声明只在这里出一次；调用方不要再补"仅展示前 N 行"，
+    否则两个来源的数字会打架（实测出现过 50 vs 100）。
+    """
     if not rows:
         return ""
     cols = list(columns or rows[0].keys())
@@ -67,7 +78,7 @@ def render_table(rows, columns=None, max_rows=50):
         out.append("| " + " | ".join(_fmt_cell(r.get(c)) for c in cols) + " |")
     if len(rows) > max_rows:
         out.append("")
-        out.append("_（共 %d 行，已展示前 %d 行）_" % (len(rows), max_rows))
+        out.append("_（本次结果 %d 行，表格展示前 %d 行）_" % (len(rows), max_rows))
     return "\n".join(out)
 
 
@@ -137,8 +148,9 @@ def build_answer(query, plugin, envelope, with_sql=True):
         try:
             limit = int(limit)
         except (TypeError, ValueError):
-            limit = len(rows)
+            limit = MAX_TABLE_ROWS
         parts.append("")
-        parts.append("_（结果已截断，仅展示前 %d 行）_" % limit)
+        parts.append("_（本次查询最多只取 %d 行；如果库里符合条件的记录更多，"
+                     "这里看不到全部。需要全量请点「下载 Excel」。）_" % limit)
 
     return "\n".join(parts)

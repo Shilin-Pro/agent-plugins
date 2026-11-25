@@ -1,6 +1,6 @@
 {
   "name": "nl2s",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "summary": "把中文问题转成 SQL，在指定库执行，返回结果行。",
   "when_to_use": "用户问数据、要指标、要榜单、要对比时用这个。",
   "when_not_to_use": "用户要导入 Excel/CSV 建表时用 e2s，不要用这个。",
@@ -20,6 +20,12 @@
       "required": false,
       "desc": "返回行数上限，默认 100",
       "default": 100
+    },
+    "primary_override": {
+      "type": "string",
+      "required": false,
+      "expose_to_llm": false,
+      "desc": "主表仲裁结果（内部通道）：强制作为选表主表。普通调用不要传。"
     }
   },
   "returns": "rows: list[dict]，加 sql、table_used、columns、row_count、repairs",

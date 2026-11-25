@@ -176,11 +176,26 @@ def try_learning(sid: str, text: str, user: dict,
 
 
 # ---------------- 非流式 ----------------
+# 演示回答带 markdown 表格：前端 enhanceTables 会把它渲染成可点条形图
+# （点条目直接下钻），demo 联调时前端"结果即下钻"交互才能真实走通。
+_DEMO_ANSWER = (
+    "演示模式（连真实库后即为真实数据）：\n\n"
+    "| 城市 | 订单数 |\n"
+    "|---|---|\n"
+    "| 厦门 | 4 |\n"
+    "| 深圳 | 3 |\n"
+    "| 郑州 | 2 |\n"
+    "| 泉州 | 1 |\n\n"
+    "口径：已支付 = paid + completed + shipped + refunded，不含已取消。\n\n"
+    "点条形图里的城市可以直接下钻看明细 ↓"
+)
+
+
 def _demo_payload() -> dict:
     return {
         "ok": True,
-        "answer": "演示模式：厦门 4 笔、深圳 3 笔、郑州 2 笔。",
-        "sql": "SELECT city, COUNT(*) FROM 04_fact_order GROUP BY city",
+        "answer": _DEMO_ANSWER,
+        "sql": "SELECT city, COUNT(*) AS n FROM 04_fact_order GROUP BY city ORDER BY n DESC",
         "rows": [{"city": "厦门", "n": 4}, {"city": "深圳", "n": 3}],
         "path": "demo",
     }
@@ -269,9 +284,7 @@ def _demo_turn(body: Any, user: dict,
                 time.sleep(0.05)
                 yield SSEEvent("delta", {"kind": "sql", "text": chunk})
 
-    answer = ("厦门订单最多，共 4 笔；其次是深圳 3 笔、郑州 2 笔。"
-              "口径：已支付 = paid + completed + shipped + refunded，"
-              "不含已取消。")
+    answer = _DEMO_ANSWER
     for i in range(0, len(answer), 12):
         yield SSEEvent("delta", {"kind": "answer", "text": answer[i:i + 12]})
         time.sleep(0.03)

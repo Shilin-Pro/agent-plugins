@@ -67,3 +67,14 @@ cache_*/
 stats_*/
 gatepersist_*/
 platform_app/tests/_tmp/
+
+# 2026-11-25 行动规划：阶段0.3桶B（运行时/探针产物）+ 阶段1.2（测试残留前缀）
+data/cache/
+data/catalog/_backup/
+data/catalog/e2s_probe_*/
+results/_prompt_*.txt
+results/_review_offline.json
+results/_rules_probe.json
+frontend-redesign/index-v1-backup-*.html
+e2s_fill_*/
+kc_*/
