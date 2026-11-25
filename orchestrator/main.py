@@ -64,6 +64,76 @@ class Trace(object):
         return "\n".join(out)
 
 
+# ---------------------------------------------------------------- T0/T1 埋点
+# 用户拍板定义（2026-11-25）：
+#   T0 = 提问 → 首个可用结果（指标/缓存/规则快路径、单跳 ok 信封、
+#        循环里首个 ok 信封都算）；
+#   T1 = 提问 → 可信结果（单跳 = 执行 + verify 完成；循环 = 最后一步 + 总结完成）。
+# 计时统一 time.perf_counter（单调钟，相对 handle 入口），单位毫秒。
+# 不可信/失败轮 t1_ms = None，并在 t1_reason 写明原因——"没有值"必须显式，
+# 不能拿 0 冒充"很快"。
+# 开销：全程 2~4 次 perf_counter + 几次 dict 赋值，远小于 1ms。
+# 为什么不能只看 envelope.ok：nl2s 的 verify 判 block 时信封仍是 ok=true
+# （数据拿得到，只是不可信），只看 ok 会把"错的答案"记成可信。
+
+def _t0t1_clock():
+    """开一个 T0/T1 计时器（handle 入口调用一次）。"""
+    return {"t0": time.perf_counter(), "t0_ms": None, "t1_ms": None}
+
+
+def _t0t1_mark_t0(tc):
+    """首个可用结果时刻（只记一次：多次可用结果取最早的）。"""
+    if tc is not None and tc["t0_ms"] is None:
+        tc["t0_ms"] = (time.perf_counter() - tc["t0"]) * 1000.0
+
+
+def _t0t1_judge(env):
+    """信封是否可信。返回 (trusted, reason)。
+
+    不可信三类：没有 ok 信封 / 插件报错 / verify 判了 block。
+    """
+    if not isinstance(env, dict) or not env.get("ok"):
+        code = ""
+        if isinstance(env, dict):
+            code = ((env.get("error") or {}).get("code") or "")
+        return False, code or "no_ok_envelope"
+    data = env.get("data")
+    if isinstance(data, dict):
+        v = data.get("verify")
+        if isinstance(v, dict) and v.get("blocked"):
+            blocks = [i for i in (v.get("issues") or [])
+                      if isinstance(i, dict) and i.get("severity") == "block"]
+            code = (blocks[0].get("code") if blocks else "") or "verify_blocked"
+            return False, "verify_blocked:%s" % code
+    return True, ""
+
+
+def _t0t1_finish(result, tc, tr, t1_ok=None, reason=""):
+    """收尾：把 T0/T1 写进 result 与 trace（每个 return 之前调用一次）。"""
+    if tc is None:                 # 防御：没有计时器就什么也不记
+        return result
+    _t0t1_mark_t0(tc)              # 没命中任何快路径时 T0 = 本次结束时刻
+    if t1_ok is None:
+        t1_ok, reason = _t0t1_judge(result.get("raw_envelope")
+                                    or result.get("envelope"))
+    elif not t1_ok and not reason:
+        reason = "untrusted"
+    if t1_ok:
+        tc["t1_ms"] = (time.perf_counter() - tc["t0"]) * 1000.0
+    result["t0_ms"] = round(tc["t0_ms"], 3)
+    result["t1_ms"] = None if tc["t1_ms"] is None else round(tc["t1_ms"], 3)
+    result["t1_status"] = "trusted" if t1_ok else "untrusted"
+    result["t1_reason"] = "" if t1_ok else str(reason)[:120]
+    tr.add("T0/T1", int(result["t1_ms"] if result["t1_ms"] is not None
+                        else result["t0_ms"]), 0,
+           "T0=%.1fms T1=%s %s%s" % (
+               result["t0_ms"],
+               "null" if result["t1_ms"] is None else "%.1fms" % result["t1_ms"],
+               result["t1_status"],
+               ("（%s）" % result["t1_reason"]) if result["t1_reason"] else ""))
+    return result
+
+
 def _brief_envelope(env, limit=600):
     """信封的精简可打印版，避免把大结果集打到屏幕上。"""
     if not isinstance(env, dict):
@@ -202,7 +272,7 @@ def _scan_plugins(plugins_root=None):
     return manifests, problems, warnings
 
 
-def _llm_unavailable(result, tr, exc):
+def _llm_unavailable(result, tr, exc, tc=None):
     """模型不可用（余额不足/网络/熔断）时的统一降级结果，绝不把栈抛给调用方。
 
     2026-11-21 实测：LLM 账户余额不足（HTTP 402）时，决策/总结/失败处置
@@ -220,6 +290,7 @@ def _llm_unavailable(result, tr, exc):
     result["llm_hops"] = 0
     tr.add("LLM 降级", 0, 0, str(exc)[:160])
     tr.add("完成", 0, 0, "模型不可用，返回降级话术")
+    _t0t1_finish(result, tc, tr, t1_ok=False, reason="llm_unavailable")
     result["trace"] = tr
     return result
 
@@ -272,7 +343,7 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
            allow_retry=True, use_native=True, trace=None, verbose=False,
            only_plugins=None, history=None, inproc=False, default_db=None,
            rule_router=True, allowed_dbs=None, degraded=False, use_loop=None,
-           context_hint=""):
+           context_hint="", guard=None):
     """跑完一次调度，返回完整轨迹 dict。
 
     only_plugins: 只允许这些插件（角色权限用）。
@@ -303,6 +374,10 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
     而不是发出去等 60 秒超时再失败——用户要的是快速明确，不是干等。
     能答的：高频指标（语义层）、已缓存问题、固定写操作模板。
 
+    guard: 可选 (plugin, params) -> bool，**执行前**拦截写类调用。False/抛异常
+    都表示必须先人工确认，本次不执行（fail-closed）。平台传 GATE.needs_confirm
+    的取反语义进来，保证循环与单跳共用同一套闸门（2026-11-25 P0 修复）。
+
     use_loop: 走预算受限的工具循环（见 agent_loop.py）。None 表示读
     ORCH_AGENT_LOOP 环境变量。规则未命中才进循环，降级模式下强制不走。
     循环与固定两跳是**互斥**的两条路：循环里已经包含"决策→执行→再决策"，
@@ -313,6 +388,13 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
               "plugins_root": plugins_root or paths.PLUGINS_ROOT,
               "dispatch": None, "decision": None, "envelope": None,
               "retried": False, "error": None, "usage": {}}
+    # T0/T1 埋点（2026-11-25）：t0_ms=提问→首个可用结果，t1_ms=提问→可信结果。
+    # 失败/不可信轮 t1_ms=None 且 t1_reason 写明原因；字段始终存在，便于分桶统计。
+    tc = _t0t1_clock()
+    result["t0_ms"] = 0.0
+    result["t1_ms"] = None
+    result["t1_status"] = "pending"
+    result["t1_reason"] = ""
 
     # ---- 0. 发现插件
     t = time.time()
@@ -342,6 +424,7 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
         tr.add("决策", 0, 1, "没有可用插件，直接回答")
         result["answer"] = "现在没有可用的插件，无法处理这个请求。"
         result["llm_hops"] = 0
+        _t0t1_finish(result, tc, tr, t1_ok=False, reason="no_plugins")
         result["trace"] = tr
         return result
 
@@ -390,6 +473,7 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
             "- 固定的写操作模板（仍需人工确认）\n\n"
             "换一个更标准的问法，或等服务恢复后再问。")
         tr.add("完成", 0, 0, "降级模式，LLM 跳数 = 0")
+        _t0t1_finish(result, tc, tr, t1_ok=False, reason="degraded_no_path")
         result["trace"] = tr
         return result
     elif loop_on:
@@ -424,6 +508,10 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
                                % (db_now or "<empty>", cand))
             env, info = dispatch.run(rec, p, timeout_s=timeout_s, dry_run=dry_run,
                                      plugins_root=plugins_root, inproc=inproc)
+            # T0 埋点：循环里首个 ok 信封即"首个可用结果"（main 层包时间，
+            # 不改 agent_loop.py —— 那边由 P0 guard 修复负责）。
+            if isinstance(env, dict) and env.get("ok"):
+                _t0t1_mark_t0(tc)
             # 库名还是不对时，把可用库清单塞进提示——循环的价值就在于
             # 模型看到这条提示后下一轮能自己改对，而不是反过来问用户"库叫什么"。
             return _with_db_hint(env, dbs), info
@@ -432,9 +520,9 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
             res = agent_loop.run(query, manifests, tools=tools, history=history,
                                  execute=_exec, timeout_s=timeout_s, trace=tr,
                                  context_hint=context_hint,
-                                 available_dbs=allowed_dbs)
+                                 available_dbs=allowed_dbs, guard=guard)
         except router.LLMError as e:
-            return _llm_unavailable(result, tr, e)
+            return _llm_unavailable(result, tr, e, tc=tc)
         for s in res.get("steps") or []:
             tr.add("步骤 %d · %s" % (s.get("step"), s.get("plugin") or "-"),
                    s.get("elapsed_ms") or 0, 0,
@@ -442,9 +530,22 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
                    else (s.get("error") or "失败"))
         result.update({k: res.get(k) for k in
                        ("answer", "plugin", "envelope", "raw_envelope",
-                        "llm_hops", "usage", "steps", "stopped_by", "loop")})
+                        "llm_hops", "usage", "steps", "stopped_by", "loop",
+                        "decision", "needs_confirm", "guard_blocked")})
         tr.add("完成", 0, 0, "循环结束（%s），LLM 调用 %d 次"
                % (res.get("stopped_by"), res.get("llm_calls") or 0))
+        # 循环 T1：最后一步 + 总结完成。模型没调工具直接作答也算有结论；
+        # 其余（budget/timeout/llm_error 且无可信信封）判不可信。
+        _stopped = res.get("stopped_by")
+        if _stopped == "answer" and (res.get("answer") or "").strip():
+            _t0t1_finish(result, tc, tr, t1_ok=True)
+        elif _stopped == "need_confirm":
+            # 写操作被闸门拦下：没执行、没数据，谈不上可信结果
+            _t0t1_finish(result, tc, tr, t1_ok=False,
+                          reason="guard_needs_confirm")
+        else:
+            _t0t1_finish(result, tc, tr,
+                          reason="loop_%s" % (_stopped or "no_data"))
         result["trace"] = tr
         return result
     else:
@@ -453,7 +554,7 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
                               history=history, context_hint=context_hint,
                               available_dbs=allowed_dbs)
         except router.LLMError as e:
-            return _llm_unavailable(result, tr, e)
+            return _llm_unavailable(result, tr, e, tc=tc)
         tr.add("决策 hop1", int((time.time() - t) * 1000), 1,
                "%s → %s（模型 %dms, prompt %d 字符）"
                % (d.hop, d.plugin or d.action, d.llm_ms, d.prompt_chars))
@@ -482,6 +583,8 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
             answer = "模型想调用不存在的插件 %r，没有执行。请换个说法。" % d.plugin
         result["answer"] = answer
         tr.add("完成", 0, 0, "未调用插件，LLM 跳数 = %d" % base_hops)
+        # 没查数、只给了一句回答：T0 即此回答的时刻（收尾时补记），算可信答复
+        _t0t1_finish(result, tc, tr, t1_ok=True)
         result["trace"] = tr
         return result
 
@@ -492,6 +595,7 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
         result["answer"] = "插件 %s 当前不可用（%s）。" % (
             d.plugin, (record.error if record else "未找到"))
         tr.add("完成", 0, 0, "插件不可用，未执行")
+        _t0t1_finish(result, tc, tr, t1_ok=False, reason="plugin_unavailable")
         result["trace"] = tr
         return result
 
@@ -505,6 +609,9 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
                              dry_run=dry_run, plugins_root=plugins_root,
                              inproc=inproc)
     env = _with_db_hint(env, allowed_dbs)
+    # T0 埋点：单跳路径首个 ok 信封即"首个可用结果"（指标/规则快路径走这条）
+    if isinstance(env, dict) and env.get("ok"):
+        _t0t1_mark_t0(tc)
     tr.add("分发 %s" % d.plugin, int((time.time() - t) * 1000), 0,
            "退出码 %s，%s" % (dinfo.get("exit_code"), dinfo.get("source")))
     result["dispatch"] = dinfo
@@ -560,6 +667,7 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
             result["answer"] = "\n".join(parts)
             result["analysed"] = bool(analysis_text)
             tr.add("完成", 0, 0, "LLM 跳数 = %d" % result["llm_hops"])
+            _t0t1_finish(result, tc, tr)
             result["trace"] = tr
             return result
 
@@ -572,6 +680,7 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
             result["llm_hops"] = base_hops
             result["direct_render"] = True
             tr.add("完成", 0, 0, "LLM 跳数 = %d" % result["llm_hops"])
+            _t0t1_finish(result, tc, tr)
             result["trace"] = tr
             return result
 
@@ -590,6 +699,7 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
         _merge_usage(result, sinfo.get("usage"))
         result["answer"] = answer or router.rule_summary(query, d.plugin, env)
         tr.add("完成", 0, 0, "LLM 跳数 = %d" % summary_hop)
+        _t0t1_finish(result, tc, tr)
         result["trace"] = tr
         return result
 
@@ -601,6 +711,7 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
         result["degraded"] = True
         result["answer"] = router.rule_summary(query, d.plugin, env)
         tr.add("完成", 0, 0, "降级模式，LLM 跳数 = 0")
+        _t0t1_finish(result, tc, tr, t1_ok=False, reason="degraded_failed")
         result["trace"] = tr
         return result
 
@@ -608,7 +719,7 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
     try:
         f = router.handle_failure(query, d.plugin, d.params, env)
     except router.LLMError as e:
-        return _llm_unavailable(result, tr, e)
+        return _llm_unavailable(result, tr, e, tc=tc)
     failure_hop = base_hops + 1
     tr.add("失败处置 hop2", int((time.time() - t) * 1000), failure_hop,
            "error 原样回传后模型选择：%s（模型 %dms）" % (f["action"], f["llm_ms"]))
@@ -638,6 +749,11 @@ def handle(query, plugins_root=None, timeout_s=120, dry_run=False,
 
     tr.add("完成", 0, 0, "LLM 跳数 = %d（重试路径用本地兜底总结，未加第三次调用）"
            % failure_hop)
+    # 重试成功时 T0 在重试信封处补记（首个可用结果），T1 到此收尾
+    _retry_env = result.get("raw_envelope")
+    if result.get("retried") and isinstance(_retry_env, dict)             and _retry_env.get("ok"):
+        _t0t1_mark_t0(tc)
+    _t0t1_finish(result, tc, tr)
     result["trace"] = tr
     return result
 

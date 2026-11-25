@@ -1121,13 +1121,30 @@ def handle_chat(sid, text, user=None, picked_db=None):
         # ②没调插件且像数据问题时，兜底重试才带库提示（下方 fallback）。
         # 只有追问才把上文交给决策层；独立新问题交给规则路由，
         # 避免历史把工具调用带偏（规则看不到上文，但独立问题不需要）。
+        # 2026-11-25 P0：循环模式下写操作会绕过本函数末尾的 GATE.needs_confirm
+        # （它在 orch.handle 返回之后才判，而循环内部早已 execute）。
+        # 这里把闸门下沉成 guard 回调：执行前判，拦下就交回平台建确认卡。
+        def _write_guard(name, prm):
+            # 先用 manifest 默认值归一：e2s 缺 mode 时默认 import（真要写），
+            # 不归一会把它当"无 mode"误判；kb 缺 mode 时默认 search（安全）。
+            # 与单跳路径 main._apply_param_defaults 同一套规则，不另立标准。
+            try:
+                rec = orch._find_record(opaths.PLUGINS_ROOT, name)
+                p2 = orch._apply_param_defaults(rec, prm) if rec else (prm or {})
+            except Exception:  # noqa: BLE001  拿不到默认值就按原参数判（更保守）
+                p2 = prm or {}
+            try:
+                return not GATE.needs_confirm(name, p2)
+            except Exception:  # noqa: BLE001  fail-closed：判不了就当需确认
+                return False
+
         res = orch.handle(llm_text, timeout_s=120, dry_run=False,
                           allow_retry=True, only_plugins=allowed,
                           history=(ctx_history if is_followup else []),
                           context_hint=ctx_hint,
                           inproc=INPROC, default_db=(picked_db or DEFAULT_DB),
                           allowed_dbs=_dbs_for_decision(role, picked_db),
-                          degraded=degraded)
+                          degraded=degraded, guard=_write_guard)
     except ollm.LLMError as e:
         # 审计 C7 降级面：云端模型挂掉/熔断时，给用户一句人话，
         # 并明确告知哪些能力仍然可用（指标速查、缓存命中、DML 模板都不走 LLM）。
@@ -1161,6 +1178,19 @@ def handle_chat(sid, text, user=None, picked_db=None):
     plugin = decision.get("plugin")
     params = decision.get("params") or {}
 
+    # 2026-11-25 P0 纵深防御：循环结果如果连决策都没有，就不许当成"读操作"放过去。
+    # 以前 decision=None 时 plugin=None，下面所有闸门（RBAC/库校验/写确认）全部跳过，
+    # 而循环内部可能已经写完了——这是最危险的一条。现在直接拒绝。
+    if res.get("loop") and not plugin and res.get("steps"):
+        ran = [s.get("plugin") for s in (res.get("steps") or [])]
+        msg = ("调度没有交出可校验的决策，出于安全考虑本次不执行任何操作。\n\n"
+               "（涉及的步骤：%s）" % "、".join(str(x) for x in ran if x))
+        STORE.add_message(sid, "assistant", msg, {"decision_missing": True})
+        STORE.add_audit(sid, "-", "decision_missing", {"text": text}, False,
+                        "loop 结果缺 decision，拒绝执行", elapsed,
+                        user=user, error_code="DECISION_MISSING")
+        return {"ok": False, "answer": msg, "error": "DECISION_MISSING"}
+
     # 1.2 库选择器：用户明确选了库时，nl2s/dml 的 db 参数以用户选择为准
     #     （LLM 只能从问题文本猜库；选择器是显式意图，优先级更高）
     if picked_db and plugin in ("nl2s", "dml") \
@@ -1185,12 +1215,15 @@ def handle_chat(sid, text, user=None, picked_db=None):
             and (picked_db or _looks_like_data_query(text)):
         if _fallback_allowed():
             try:
+                # 2026-11-25 P0：兜底重跑也是 orch.handle，若循环开着会再进一次循环，
+                # 同样必须带 guard——否则这里成了第二个绕过口（写操作直接执行）。
                 res2 = orch.handle(_with_default_db(text, picked_db), timeout_s=45,
                                    dry_run=False, allow_retry=False,
                                    only_plugins=allowed, inproc=INPROC,
                                    context_hint=ctx_hint,
                                    default_db=(picked_db or DEFAULT_DB),
-                                   allowed_dbs=tuple(sorted(_known_dbs_for(role))))
+                                   allowed_dbs=tuple(sorted(_known_dbs_for(role))),
+                                   guard=_write_guard)
                 d2 = res2.get("decision") or {}
                 if d2.get("plugin"):
                     res = res2

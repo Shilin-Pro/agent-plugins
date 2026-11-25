@@ -1,0 +1,167 @@
+{
+  "schema_version": 1,
+  "date": "2026-11-25",
+  "model": "deepseek-flash",
+  "method": "orchestrator.tokens.estimate（CJK 1 token/字，ASCII 3.2 字符/token）",
+  "measured_status": "待跑云端",
+  "budgets": {
+    "tools_base_tokens": 300,
+    "sql_prompt_chars": 2000,
+    "sql_prompt_chars_used": 1999,
+    "sql_prompt_chars_live_default": 6000,
+    "history_chars": 3200,
+    "history_turns": 8,
+    "history_rows": 8,
+    "summary_row_limit": 50,
+    "summary_char_limit": 6000
+  },
+  "categories": {
+    "a_decision_prompt_tools": {
+      "estimated": 1286,
+      "measured": null,
+      "ratio": null,
+      "measure_note": "待跑云端",
+      "note": "hop1 单次请求 = tools 清单 + 决策 messages（system/插件清单/可用库/指令）；estimate_json 按 JSON 原文估，含 role 等框架字符",
+      "tools_estimated": 313,
+      "decision_prompt_estimated": 973,
+      "tools_chars": 876,
+      "messages_chars": 1376,
+      "plugin_count": 3,
+      "tier": "desc_only",
+      "budget": 360,
+      "within_budget": true,
+      "plugins": [
+        "dml",
+        "kb",
+        "nl2s"
+      ]
+    },
+    "b_sql_generation_prompt": {
+      "estimated": 1111,
+      "measured": null,
+      "ratio": null,
+      "measure_note": "待跑云端",
+      "note": "契约 2000 字符上限（拼接实取 1999，满足严格 <）下真拼 1/2/3 张表：三档全部撞上限并被截断到只剩主表（规则头 ~1185 字符占了预算六成），estimated 取 2 表档 1999 字符；代码当前默认已放宽到 6000 字符，同题三档为 2358/2966/3708 字符、三表完整，见 live_samples。两套样本都落盘，便于对照「历史契约预算 vs 当前实际」",
+      "samples": [
+        {
+          "tables": [
+            "04_fact_order"
+          ],
+          "chars": 1999,
+          "estimated": 1111,
+          "render_mode": "compact+truncate",
+          "tables_in_prompt": 1,
+          "tables_dropped": [],
+          "truncated": false
+        },
+        {
+          "tables": [
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "chars": 1999,
+          "estimated": 1111,
+          "render_mode": "compact+truncate",
+          "tables_in_prompt": 1,
+          "tables_dropped": [
+            "05_fact_order_item"
+          ],
+          "truncated": false
+        },
+        {
+          "tables": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "03_dim_product"
+          ],
+          "chars": 1999,
+          "estimated": 1111,
+          "render_mode": "compact+truncate",
+          "tables_in_prompt": 1,
+          "tables_dropped": [
+            "05_fact_order_item",
+            "03_dim_product"
+          ],
+          "truncated": false
+        }
+      ],
+      "live_samples": [
+        {
+          "tables": [
+            "04_fact_order"
+          ],
+          "chars": 2358,
+          "estimated": 1273,
+          "render_mode": "full",
+          "tables_in_prompt": 1,
+          "tables_dropped": [],
+          "truncated": false
+        },
+        {
+          "tables": [
+            "04_fact_order",
+            "05_fact_order_item"
+          ],
+          "chars": 2966,
+          "estimated": 1505,
+          "render_mode": "full",
+          "tables_in_prompt": 2,
+          "tables_dropped": [],
+          "truncated": false
+        },
+        {
+          "tables": [
+            "04_fact_order",
+            "05_fact_order_item",
+            "03_dim_product"
+          ],
+          "chars": 3708,
+          "estimated": 1781,
+          "render_mode": "full",
+          "tables_in_prompt": 3,
+          "tables_dropped": [],
+          "truncated": false
+        }
+      ],
+      "question": "本月联想小新电脑买了多少台",
+      "char_budget": 2000,
+      "char_budget_used": 1999,
+      "live_default_chars": 6000,
+      "saturated_at_contract_budget": true
+    },
+    "c_summary_prompt": {
+      "estimated": 746,
+      "measured": null,
+      "ratio": null,
+      "measure_note": "待跑云端",
+      "note": "hop2 单次请求 = system 规则头 + 用户指令 + 插件结果 JSON（20 行，路由层 _shrink 上限 50 行 / 6000 字符）",
+      "rows": 20,
+      "messages_chars": 1230,
+      "row_limit": 50,
+      "char_limit": 6000
+    },
+    "d_conversation_window": {
+      "estimated": 780,
+      "measured": null,
+      "ratio": null,
+      "measure_note": "待跑云端",
+      "note": "8 轮 × (user + assistant + 数据行) → build_window(is_followup=True)：锚点 + 摘要 + 最近 8 轮，最近 2 轮带数据行（8 行/轮）；字符 1034 / 预算 3200",
+      "turns_in": 8,
+      "history_msgs": 16,
+      "history_chars": 1034,
+      "history_budget": 3200,
+      "deep_turns": 2,
+      "history_rows": 8,
+      "stats": {
+        "turns_in": 8,
+        "history_msgs": 16,
+        "history_chars": 1034,
+        "hint_chars": 0,
+        "has_anchor": true,
+        "mode": "window"
+      },
+      "decision_with_history_estimated": 1746,
+      "decision_with_history_chars": 2395
+    }
+  }
+}

@@ -132,6 +132,16 @@ SUITES = [
     ("plugins.nl2s.tests.test_verify", "结果校验·空结果归因/形状/维度", "offline"),
     # 2026-11-24：反射控制器——六道检查的信号仲裁（实证 > 事实 > 启发式）
     ("plugins.nl2s.tests.test_reflect", "反射控制器·信号仲裁", "offline"),
+    # 2026-11-25：P0 循环写闸门四例（允许/拒绝/缺失/异常）。纯 mock，不连库。
+    ("tests.team.test_loop_gate", "循环写闸门·四例", "offline"),
+    # 2026-11-25：口径 Registry（单一读取入口 + 联合指纹）。只读数据文件。
+    ("tests.unit.test_semantics_registry", "口径Registry·聚合与指纹", "offline"),
+    # 2026-11-25：Golden 台账离线校验（10 道错题立案，不许编 SQL）。
+    ("plugins.nl2s.tests.test_golden_ledger", "Golden台账·离线校验", "offline"),
+    # 2026-11-25：T0/T1 基线 schema（真跑落盘的 JSON）。
+    ("tests.unit.test_t0t1_metrics", "T0/T1基线·schema", "offline"),
+    # 2026-11-25：token 四类估算（决策/生成/总结/窗口）。
+    ("tests.unit.test_token_calibration", "token·四类估算", "offline"),
     ("plugins.nl2s.tests.eval_metrics_200", "200 题评测", "db"),
     ("plugins.nl2s.catalog_fresh", "catalog 与真实库一致性", "db"),
     # 2026-11-24：同一口径在 semantics / FAQ / 词条表里有多份手写副本，
@@ -248,7 +258,7 @@ def _pick_python(requested=""):
 
 _RESIDUE_PREFIX = ("learn_brute_", "kb_test_", "team_kb_", "team_platform_",
                    "team_cache_", "cache_", "cachever_", "stats_",
-                   "gatepersist_", "selftest_")
+                   "gatepersist_", "selftest_", "e2s_fill_", "kc_")
 
 
 def _clean_residue():

@@ -214,6 +214,15 @@ def replan_sql(prompt, bad_sql, verdict, timeout_s=LLM_TIMEOUT_S):
 def _run(params, ctx):
     ctx = ctx or {}
     t0 = time.time()
+    # 2026-11-25 T0/T1 埋点：
+    #   T0 = 提问 → 首个可用结果（指标快路径命中，或 SQL 首次跑出数）
+    #   T1 = 提问 → 可信结果（四道检查 + verify 全过，含 replan）
+    # 失败/不可信轮 t1_ms=None 并带 t1_reason，"没有值"必须显式。
+    tc = {"t0_ms": None, "t1_ms": None, "t1_reason": ""}
+
+    def _mark_t0():
+        if tc["t0_ms"] is None:
+            tc["t0_ms"] = (time.time() - t0) * 1000.0
     db = (params.get("db") or "").strip()
     question = (params.get("question") or "").strip()
     max_rows = params.get("max_rows") or DEFAULT_MAX_ROWS
@@ -253,6 +262,7 @@ def _run(params, ctx):
             if not m_ex:
                 metric_ms = int((time.time() - tm) * 1000)
                 trace["stages"]["metric_ms"] = metric_ms
+                _mark_t0()          # 快路径出数即"首个可用结果"
                 trace["metric"] = mres["metric"]
                 # 两种截断来源合并：探测行本身多取到了一行，或执行层回传了截断。
                 truncated = bool(m_trunc)
@@ -294,6 +304,12 @@ def _run(params, ctx):
                     data["notice"] = ("结果已截断：只返回前 %d 行，实际结果可能更多"
                                       "（调大 max_rows 或缩小问题范围）" % max_rows)
                     _trace(ctx, "指标结果已截断：max_rows=%d" % max_rows)
+                # 快路径口径写死、无 LLM，出数即可信：T0=T1=metric_ms。
+                data["t0_ms"] = round(tc["t0_ms"] or metric_ms, 3)
+                data["t1_ms"] = data["t0_ms"]
+                data["t1_reason"] = ""
+                trace["stages"]["t0_ms"] = data["t0_ms"]
+                trace["stages"]["t1_ms"] = data["t1_ms"]
                 return _ok(data, metric_ms, **trace)
             _trace(ctx, "指标 SQL 执行失败，回退 LLM：%s" % str(m_ex)[:150])
         else:
@@ -558,6 +574,8 @@ def _run(params, ctx):
         rows, cols, exec_error = [], [], reason + col_detail
     else:
         rows, cols, exec_error, rows_truncated = _execute_ex(gsql, db, max_rows)
+        if not exec_error:
+            _mark_t0()      # SQL 跑出数 = 首个可用结果
     repairs = 0
     if exec_error and not dry_run and not _deadline_reached(t0, timeout_s):
         repairs = 1
@@ -742,6 +760,19 @@ def _run(params, ctx):
     if llm_truncated:
         data["notice"] = ("结果已截断：只返回前 %d 行，实际结果可能更多"
                           "（调大 max_rows 或缩小问题范围）" % max_rows)
+    # ---- T1：可信结果（四道检查 + verify 全过，含 replan 重试）
+    _mark_t0()                     # 兜底：万一前面没打上，至少 T0 有值
+    if exec_error or rows is None:
+        tc["t1_reason"] = "exec_error"
+    elif (vres or {}).get("blocked"):
+        tc["t1_reason"] = "verify_blocked"
+    else:
+        tc["t1_ms"] = (time.time() - t0) * 1000.0
+    data["t0_ms"] = round(tc["t0_ms"] or 0.0, 3)
+    data["t1_ms"] = None if tc["t1_ms"] is None else round(tc["t1_ms"], 3)
+    data["t1_reason"] = tc["t1_reason"]
+    trace["stages"]["t0_ms"] = data["t0_ms"]
+    trace["stages"]["t1_ms"] = data["t1_ms"]
     elapsed = int((time.time() - t0) * 1000)
     return _ok(data, elapsed, **trace)
 

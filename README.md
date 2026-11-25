@@ -11,8 +11,13 @@
 
 ```
    用户指令 ---> +-------------------+
-                 |  platform_app     |  网页：对话/看板/导入/审计
-                 |  (server)         |  自学习（纠错→候选→审批）
+                 |  platform_fastapi |  唯一对外 HTTP 入口（uvicorn，
+                 |  (FastAPI)        |  装配 platform_app 的 Store/Gate/Cache）
+                 +---------+---------+
+                           |
+                 +---------v---------+
+                 |  platform_app     |  业务实现：对话/看板/导入/审计
+                 |  (server=内部库)   |  自学习（纠错→候选→审批）；不再直接对外
                  +---------+---------+
                            |
                  +---------v---------+
@@ -42,14 +47,16 @@
 `e2s` 不暴露给主 LLM（`"expose_to_llm": false`）：它的 path 必须是 data/uploads
 下的真实文件，对话里给不出来；导入由网页直连 dispatch。
 
-## ReAct 在哪 + SQL 自检（2026-11-21 新增）
+## 反思在哪（2026-11-25 校准：两层 → 四层）
 
-项目里有**两层**"反思/循环"，刻意分开，避免每问一句都烧一堆 LLM：
+项目里现在的"反思/检查"共**四层**，各管一段，最后由反射控制器仲裁：
 
 | 层 | 形态 | 触发 | 预算 |
 |---|---|---|---|
 | 编排层 `orchestrator/agent_loop.py` | 真 ReAct 工具循环：决策→执行→看结果→再决策 | `ORCH_AGENT_LOOP=1` 且规则路由未命中/多步问题 | 默认 3 步（上限 5），由 `ORCH_LOOP_MAX_STEPS` 控制 |
-| 能力层 `plugins/nl2s/sql_review.py` | **单轮反思**：规则预检 → LLM 审稿 → 向量重取 → 重生成 1 次 | 默认 `auto`：只有规则发现可疑才审 | 最多 1 次重生成 |
+| `sql_review`（`plugins/nl2s/sql_review.py`） | 静态审稿：规则预检（0 成本）→ 可疑才 LLM 审稿 → 向量重取 → 重生成 1 次 | 默认 `auto`：只有规则发现可疑才审 | 最多 1 次重生成 |
+| `verify` + `reflect`（`plugins/nl2s/verify.py` / `reflect.py`） | 结果定性（0 LLM）：0 行三分类/截断/维度/形状；冲突时按"实证 > 事实 > 启发式"仲裁出 accept / regenerate / ask_user / give_up | 每次执行后 | 0 LLM |
+| `replan`（`plugins/nl2s/plugin.py`） | 带仲裁结论重新生成 SQL，再执行、**再 verify 一次** | 仅当 reflect 判 regenerate | 1 次 |
 
 nl2s 的审稿解决的是"SQL 能跑、结果非空，但没回答用户问题"的静默错误：
 
@@ -115,7 +122,12 @@ cd E:\dify实战\agent-plugins
 '{"db":"excel_import","question":"每个城市的订单数"}' | & $PY -m plugins.nl2s.cli run --stdin
 
 # 4. 平台网页（含「导入 Excel」：上传 → 预检 → 确认导入）
-& $PY -m platform_app.server        # 浏览器打开 http://127.0.0.1:8800
+#    对外 HTTP 入口只有 FastAPI 一个（platform_fastapi.app.main:create_app，uvicorn 启动）；
+#    需要装了 fastapi/uvicorn 的解释器（本机为 D:\Anaconda\python.exe，项目 venv 未装）：
+cd platform_fastapi
+& "D:\Anaconda\python.exe" run.py          # http://127.0.0.1:8800（路由文档 /api/docs）
+# 注：python -m platform_app.server 是内部库的 http.server 实现（11600 行，已冻结）：
+#     只提供 Store/Gate/Cache 等组件复用，它的 8800 端口**仅测试用**，不是对外入口
 ```
 
 > **导入 Excel**（boss）：「导入 Excel」页可一次拖多个文件（批次目录 → e2s 原生目录批量，
@@ -162,7 +174,7 @@ cd E:\dify实战\agent-plugins
 | `LLM_DETERMINISTIC` / `LLM_TEMPERATURE` / `LLM_SEED` | 确定性：开启后文本模型一律 `temperature=0`；网关另加 `seed`（官方无 seed 参数） | `1` / `0.7`（确定性时实际发 0）/ `42` |
 | `PLATFORM_DEFAULT_PASSWORD` | 平台账号口令（env/.env；缺省首次随机生成并落盘） | 无公开默认值 |
 | `PLATFORM_DEMO_LOGIN` | 本机演示快捷登录（点角色直接进，仅 loopback） | `1`（对外部署设 `0`） |
-| `PLATFORM_PORT` | 平台端口 | `8800` |
+| `PLATFORM_PORT` | 平台端口（唯一对外 HTTP 入口 = FastAPI；`platform_app/server.py` 仅内部组件复用/测试用） | `8800` |
 | `PLATFORM_ROLE_DBS` | 角色可查库：`boss=*;analyst=excel_import,demo;cs=none` 或 JSON；不配=不限 | 空（不限） |
 | `PLATFORM_MAX_UPLOAD_MB` / `PLATFORM_IMPORT_TIMEOUT` | 导入单文件上限 / e2s 导入超时 | `20` / `600` |
 | `PLATFORM_MAX_BATCH_FILES` / `PLATFORM_MAX_BATCH_MB` | 批量导入一次的文件数 / 总量上限 | `20` / `200` |
@@ -210,6 +222,13 @@ GRANT SELECT ON excel_import.* TO 'bi_ro'@'127.0.0.1';
 | SQL 生成 prompt | 平均 1735 字符 | 2000 |
 | guard 用例 | 29/29 | — |
 | 稳定性（3 题 × 3 次）| **9/9** | — |
+
+> 上表 `tools token = 313` 是 **estimate()（字符分档）的估算**，不是实测：
+> 2026-11-24 云端用「带 tools / 不带 tools 两次请求的 usage.prompt_tokens 相减」实测为
+> **471**，估算低估 34%（数据 `results/runs/20261124-token-measurement.json`）。
+> 预算公式 300+60×(n-2) 是按估算定的，改系数会让 3/4 插件超预算，属契约层决策，尚未拍板。
+> 2026-11-25 按请求类型分了四类重估（决策+tools / 生成 SQL / 总结 / 会话窗口），
+> 见 `orchestrator/tests/measure_tokens.py` 与 `results/runs/token-calibration-20261125.json`。
 
 ### prompt 瘦身效果（相对原始 schema prompt）
 
@@ -498,7 +517,7 @@ Markdown/JSONL 导出；失败轮次保留 SQL/错误码/纠错次数/模型版�
 
 ## 测试
 
-**唯一入口是 `run_all_tests.py`（本文不写死用例数，数字以它输出为准）**：
+**唯一入口是 `run_all_tests.py`（套件数只在本节末尾的基线行给一次，数字以它输出为准）**：
 
 ```powershell
 $PY = "E:\dify实战\excel2mysql\.venv\Scripts\python.exe"
@@ -523,8 +542,11 @@ cd E:\dify实战\agent-plugins
 & $PY -m tests.unit.test_schema_store        # 知识块存储（跳过重算/旧块清理）
 ```
 
-> 2026-11-21 验收：**46 个套件全通过**（offline + db；含导入全链路、
-> 自学习暴力测试、规则双 LLM 闭环、知识块存储与重建）。
+> 2026-11-25 基线：**offline 69 / offline+db 83 个套件**（全量 88；数字以
+> run_all_tests.py 实际输出为准；2026-11-21 的 46 是当时的数字，已过时）。
+> 同一天并行开发又会继续往 `run_all_tests.py` 里加套件（当天下午再跑已是
+> offline 74 / offline+db 88 / 全量 93）——**这里的数字是快照，不是常量**，
+> 别拿它当断言，跑一遍看输出。
 > 历史文档里"7 个套件 / 29 项 / 24 项"等数字已过时，不要再用作文档验收基线。
 
 ## 继续扩充功能
@@ -536,9 +558,12 @@ cd E:\dify实战\agent-plugins
 [docs/高阶Agent框架技术栈与落地路线.md](docs/高阶Agent框架技术栈与落地路线.md)：
 行业三层（Runtime / Framework / Harness）对照、已落地设计的代码位置与实测数字、分阶段落地清单。
 注：R1（e2s 保护表）已修完（见 `plugins/e2s/tests/test_protected_tables.py`）；
-缓存以 `platform_app/qcache.py` 源码为准，`platform_app/KNOWLEDGE_CACHE.md` 的模糊匹配描述已过时。
+缓存以 `platform_app/qcache.py` 源码为准：**两层匹配（SQL 指纹 + 同义归一），零模糊**
+（模糊匹配层已删除——它是唯一误命中来源，实测正确率仅 10%）；`platform_app/KNOWLEDGE_CACHE.md`
+的模糊匹配描述已过时。报告清单见 [docs/INDEX.md](docs/INDEX.md)。
 P1-0 表结构知识 RAG 已落地：六段式红线文档 → 重叠切块入向量库 → 检索注入 SQL prompt，
 详见 `plugins/nl2s/schema_rag.py` 与文档 P1-0 节；依赖 `numpy`（用 Anaconda Python 跑）。
 
 
-全部实测通过（7 个套件，失败 0）。
+> 验收基线只认 `run_all_tests.py` 的当次输出（2026-11-25：offline 69 / offline+db 83 全绿）。
+> 本文任何位置出现的具体套件数若与它冲突，以它为准。

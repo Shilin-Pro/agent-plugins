@@ -136,13 +136,16 @@ def observation(env, max_rows=OBS_MAX_ROWS):
 
 def run(query, manifests, tools=None, history=None, execute=None,
         max_steps=None, timeout_s=120, deadline_s=None, trace=None,
-        context_hint="", available_dbs=None):
+        context_hint="", available_dbs=None, guard=None):
     """跑一次工具循环。返回 dict（字段与 main.handle 的结果对齐）。
 
     execute: 必传，(plugin, params) -> (env, info)。由 main 注入，
              这样本模块不依赖 main，也不会造成循环 import。
     context_hint: 轻量会话背景，注入首步决策 prompt（见 router.decision_messages）。
     available_dbs: 可用库名，摊进决策 prompt（免模型反问"哪个库"）。
+    guard: 可选 (plugin, params) -> bool 执行前拦截回调。返回 False 表示这个调用
+           必须先人工确认，本次不执行。**抛异常按 False 处理（fail-closed）**。
+           平台注入它来复用 GATE.needs_confirm，保证循环与单跳用同一套闸门。
     """
     if execute is None:
         raise ValueError("agent_loop.run 需要 execute 回调")
@@ -162,6 +165,8 @@ def run(query, manifests, tools=None, history=None, execute=None,
     answer = ""
     last_env = None
     last_plugin = ""
+    last_decision = None      # 最后一步实际执行的调用决策（回流给平台闸门/RBAC）
+    confirm_blocked = None    # 被 guard 拦下的写调用（未执行）
 
     def _merge(u):
         if not isinstance(u, dict):
@@ -215,8 +220,35 @@ def run(query, manifests, tools=None, history=None, execute=None,
             continue
 
         t1 = time.time()
+        # 执行前拦截（2026-11-25 P0）：写类调用必须先过平台闸门。
+        # 以前循环内直接 execute，平台的 GATE.needs_confirm 根本看不到 →
+        # ORCH_AGENT_LOOP=1 时 dml/e2s/kb 写操作绕过人工确认直接落库。
+        if guard is not None:
+            try:
+                allowed = guard(d.plugin, d.params)
+            except Exception as ge:  # noqa: BLE001  fail-closed：异常一律当"需确认"
+                allowed = False
+                confirm_blocked = {"plugin": d.plugin, "params": d.params,
+                                   "reason": "guard_error: %s" % ge}
+                steps.append({"step": i + 1, "plugin": d.plugin, "ok": False,
+                              "error": "WRITE_CONFIRM_REQUIRED", "elapsed_ms": 0})
+            else:
+                if not allowed:
+                    confirm_blocked = {"plugin": d.plugin, "params": d.params,
+                                       "reason": "needs_confirm"}
+                    steps.append({"step": i + 1, "plugin": d.plugin, "ok": False,
+                                  "error": "WRITE_CONFIRM_REQUIRED", "elapsed_ms": 0})
+            if confirm_blocked is not None:
+                # 写操作没执行：不当成工具错误喂回让模型换写法（那会绕成第二条路），
+                # 直接收尾，把未执行的决策交回平台建确认卡。
+                stopped_by = "need_confirm"
+                last_decision = {"action": "call", "plugin": d.plugin,
+                                 "params": dict(d.params or {}), "hop": "loop"}
+                break
         env, _info = execute(d.plugin, d.params)
         last_env, last_plugin = env, d.plugin
+        last_decision = {"action": "call", "plugin": d.plugin,
+                         "params": dict(d.params or {}), "hop": "loop"}
         obs = observation(env)
         steps.append({"step": i + 1, "plugin": d.plugin, "ok": bool(env.get("ok")),
                       "error": (env.get("error") or {}).get("code") or "",
@@ -260,7 +292,11 @@ def run(query, manifests, tools=None, history=None, execute=None,
         "query": query,
         "answer": answer,
         "plugin": last_plugin,
-        "decision": None,
+        # 2026-11-25 P0：循环必须把决策交回平台，否则平台的 RBAC/写闸门
+        # 看不到 plugin，写操作就成了"循环内部直接执行"的法外之地。
+        "decision": last_decision,
+        "needs_confirm": confirm_blocked,
+        "guard_blocked": confirm_blocked is not None,
         "envelope": last_env,
         "raw_envelope": last_env,
         "llm_hops": llm_calls,

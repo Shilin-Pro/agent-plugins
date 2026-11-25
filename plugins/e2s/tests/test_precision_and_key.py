@@ -306,7 +306,10 @@ class ReadFillTest(unittest.TestCase):
         cls.core = _load_core()
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="e2s_fill_")
+        # 2026-11-25：改走 tests/tmp_utils（.tmptests 统一落点）。
+        # 之前裸 mkdtemp(prefix="e2s_fill_") 在 tempfile 退化时把 40 个目录撒在仓库根。
+        from tests import tmp_utils
+        self.tmp = tmp_utils.mkdtemp("e2s_fill_")
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
