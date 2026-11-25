@@ -338,7 +338,13 @@ def _run(params, ctx):
             d2, i2 = run_select(question, catalog_dir, db,
                                 primary_override=forced_primary)
         else:
-            arb_info = arbiter.arbitrate(question, db, catalog_dir, index, detail)
+            # cache_dir：评测隔离用（V1.1 切片 B）。评测传独立临时目录后，
+            # 主表仲裁既不读生产缓存（0-LLM 捷径会虚高成绩）、也不把
+            # 评测问题的仲裁结果写进生产缓存（反向污染）。生产路径传 None
+            # 走默认 data/cache/primary_arbiter/，行为不变。
+            arb_info = arbiter.arbitrate(
+                question, db, catalog_dir, index, detail,
+                cache_dir=(ctx or {}).get("arbiter_cache_dir"))
             if arb_info.get("primary"):
                 d2, i2 = run_select(question, catalog_dir, db,
                                     primary_override=arb_info["primary"])

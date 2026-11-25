@@ -359,29 +359,65 @@ def _run_gold(gold_sql):
     return rows, cols, None
 
 
-def _run_free(question):
-    """跑被测链路（LLM 全链路，含可能的指标快路径）。"""
+def make_ctx(cache_bypass="on", arbiter_cache_dir=None):
+    """构造评测 ctx。
+
+    cache_bypass="on"（默认）时传独立的 arbiter_cache_dir：
+      - 主表仲裁不读生产缓存（data/cache/primary_arbiter/ 的 0-LLM 捷径
+        会让评测成绩虚高——那是缓存的成绩不是模型的成绩）；
+      - 也不把评测问题的仲裁结果写进生产缓存（反向污染线上判定）。
+    生产路径不受影响：不传 arbiter_cache_dir 时 arbitrate 走默认位置。
+    """
     ctx = {"data_dir": os.path.join(_AGENT_ROOT, "data"),
            "catalog_dir": CATALOG, "timeout_s": 120, "dry_run": False}
+    if cache_bypass == "on":
+        if not arbiter_cache_dir:
+            import tempfile
+            arbiter_cache_dir = tempfile.mkdtemp(prefix="nl2s_eval_arb_")
+        ctx["arbiter_cache_dir"] = arbiter_cache_dir
+        ctx["cache_bypass"] = True
+    return ctx
+
+
+def sql_source_from(data, ok):
+    """逐题记录 SQL 的真实来源（V1.1 §3.4：LLM/metric/cache/其他）。
+
+    评测直调插件层，平台 qcache 不在链路上（"cache" 取值保留给
+    平台级统计，评测里不应出现）；arbiter 缓存只缓存"谁是主表"，
+    不缓存答案 SQL，所以只有 metric / llm / error 三种真实来源。
+    """
+    if not ok:
+        return "error"
+    if (data or {}).get("path") == "metric":
+        return "metric"
+    return "llm"
+
+
+def _run_free(question, ctx):
+    """跑被测链路（LLM 全链路，含可能的指标快路径）。"""
     t0 = time.time()
     env = plugin.run({"db": DB, "question": question, "max_rows": 100}, ctx)
     elapsed = int((time.time() - t0) * 1000)
     d = env.get("data") or {}
+    meta = env.get("meta") or {}
+    ok = bool(env.get("ok"))
     return {
-        "ok": bool(env.get("ok")),
+        "ok": ok,
         "error_code": (env.get("error") or {}).get("code"),
         "error_msg": (env.get("error") or {}).get("message", "")[:160],
         "sql": d.get("sql") or "",
         "rows": d.get("rows") or [],
         "cols": d.get("columns") or [],
         "path": d.get("path") or (("metric" if d.get("metric") else "llm") if d else ""),
+        "sql_source": sql_source_from(d, ok),
+        "arbiter_cached": bool((meta.get("arbiter") or {}).get("cached")),
         "repairs": d.get("repairs", 0),
         "prompt_chars": d.get("prompt_chars") or 0,
         "elapsed_ms": elapsed,
     }
 
 
-def run_one(question, gold_sql, mode, kind):
+def run_one(question, gold_sql, mode, kind, ctx=None):
     g_rows, g_cols, g_err = _run_gold(gold_sql)
     rec = {"question": question, "kind": kind, "mode": mode,
            "gold_sql": gold_sql, "gold_error": g_err,
@@ -396,13 +432,14 @@ def run_one(question, gold_sql, mode, kind):
         return rec
 
     try:
-        got = _run_free(question)
+        got = _run_free(question, ctx or make_ctx())
     except Exception as e:  # noqa: BLE001  单题异常不该中断整轮
         traceback.print_exc()
         got = {"ok": False, "error_code": "EXCEPTION",
                "error_msg": "%s: %s" % (type(e).__name__, str(e)[:120]),
-               "sql": "", "rows": [], "cols": [], "path": "", "repairs": 0,
-               "prompt_chars": 0, "elapsed_ms": 0}
+               "sql": "", "rows": [], "cols": [], "path": "",
+               "sql_source": "error", "arbiter_cached": False,
+               "repairs": 0, "prompt_chars": 0, "elapsed_ms": 0}
 
     rec.update(got)
     rec["exec_ok"] = bool(got.get("ok"))
@@ -419,6 +456,35 @@ def run_one(question, gold_sql, mode, kind):
     return rec
 
 
+def _run_once(cases, ctx):
+    """跑一轮完整题集，返回逐题记录列表。"""
+    rows = []
+    for q, gold, mode, kind in cases:
+        r = run_one(q, gold, mode, kind, ctx)
+        rows.append(r)
+        flag = "OK " if r.get("value_ok") else ("~~ " if r.get("shape_ok") else "XX ")
+        print("%s %-26s %-14s path=%-6s src=%-6s rows=%-4s %s"
+              % (flag, q[:26], kind[:14], r.get("path") or "-",
+                 r.get("sql_source") or "-",
+                 r.get("gold_rows_n"), (r.get("sql") or "")[:70]))
+        if r.get("note"):
+            print("     %s" % r["note"])
+    return rows
+
+
+def _accuracy(rows):
+    """只把「gold 有效」的题计入分母：数据前置条件不满足不属于模型错误。"""
+    valid = [r for r in rows
+             if not str(r.get("note") or "").startswith(("GOLD_ERROR", "GOLD_EMPTY"))]
+    n = len(valid)
+    exec_ok = sum(1 for r in valid if r.get("exec_ok"))
+    shape_ok = sum(1 for r in valid if r.get("shape_ok"))
+    value_ok = sum(1 for r in valid if r.get("value_ok"))
+    metric_path = sum(1 for r in valid if (r.get("sql_source") or "") == "metric")
+    acc = (value_ok * 100.0 / n) if n else 0.0
+    return valid, n, exec_ok, shape_ok, value_ok, metric_path, acc
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", default="", help="只跑题面包含该子串的题")
@@ -427,6 +493,14 @@ def main():
                     help="结果正确率门槛，默认 0.85。云模型有 ±1 题抖动，"
                          "贴着基线（90.9%%~95.5%%）设门槛会随机失败；"
                          "0.85 等于掉 2 题才判失败。要求全对传 1.0")
+    ap.add_argument("--runs", type=int, default=1,
+                    help="整轮重复次数（V1.1 §3 重复运行）。>1 时每轮各存一份"
+                         " JSON（<stem>.run<i>-<时间戳>.json），汇总写 --json："
+                         "含逐轮正确率/均值/极差，供 T0×N 方差对照")
+    ap.add_argument("--cache-bypass", default="on", choices=("on", "off"),
+                    help="on（默认）：主表仲裁用独立临时缓存目录——不读生产缓存"
+                         "（0-LLM 捷径会虚高成绩）、不写生产缓存（评测问题反污染"
+                         "线上判定）；平台 qcache 本就不在评测链路上。off 仅调试用")
     from .local_llm import add_local_args, patch_local, describe   # noqa: E402
     from .. import db as dbmod                                    # noqa: E402
     add_local_args(ap)
@@ -440,37 +514,70 @@ def main():
         print("没有匹配的题目：%s" % args.only)
         return 2
 
-    rows = []
-    for q, gold, mode, kind in cases:
-        r = run_one(q, gold, mode, kind)
-        rows.append(r)
-        flag = "OK " if r.get("value_ok") else ("~~ " if r.get("shape_ok") else "XX ")
-        print("%s %-26s %-14s path=%-6s rows=%-4s %s"
-              % (flag, q[:26], kind[:14], r.get("path") or "-",
-                 r.get("gold_rows_n"), (r.get("sql") or "")[:70]))
-        if r.get("note"):
-            print("     %s" % r["note"])
+    runs = max(1, int(args.runs))
+    import shutil
+    import tempfile as _tempfile
+    per_run, run_files = [], []
+    out = args.json or os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                    "eval_accuracy_result.json")
+    out_dir = os.path.dirname(os.path.abspath(out))
+    run_id = time.strftime("%Y%m%d-%H%M%S")
 
-    # 只把「gold 有效」的题计入分母：数据前置条件不满足不属于模型错误
-    valid = [r for r in rows if not str(r.get("note") or "").startswith(("GOLD_ERROR", "GOLD_EMPTY"))]
-    n = len(valid)
+    for i in range(1, runs + 1):
+        if runs > 1:
+            print("\n===== 第 %d/%d 轮 =====" % (i, runs))
+        ctx = make_ctx(args.cache_bypass)
+        arb_dir = ctx.get("arbiter_cache_dir") or ""
+        try:
+            rows = _run_once(cases, ctx)
+        finally:
+            if arb_dir:
+                shutil.rmtree(arb_dir, ignore_errors=True)
+        valid, n, exec_ok, shape_ok, value_ok, metric_path, acc = _accuracy(rows)
+        print("第 %d 轮：执行成功 %d/%d，结果正确 %.1f%%（%d/%d）"
+              % (i, exec_ok, n, acc, value_ok, n))
+        per_run.append({"run": i, "n": n, "exec_ok": exec_ok,
+                        "shape_ok": shape_ok, "value_ok": value_ok,
+                        "accuracy_pct": round(acc, 2), "rows": rows})
+        if runs > 1:
+            stem = os.path.splitext(out)[0]
+            rf = "%s.run%d-%s.json" % (stem, i, run_id)
+            with open(rf, "w", encoding="utf-8") as f:
+                json.dump({"db": DB, "run": i, "n": n, "exec_ok": exec_ok,
+                           "shape_ok": shape_ok, "value_ok": value_ok,
+                           "accuracy_pct": round(acc, 2), "llm": describe(args),
+                           "cache_bypass": args.cache_bypass == "on",
+                           "metric_path": metric_path, "rows": rows},
+                          f, ensure_ascii=False, indent=2)
+            run_files.append(rf)
+            per_run[-1]["file"] = rf
+
+    accs = [r["accuracy_pct"] for r in per_run]
+    acc = accs[-1]                      # 门槛判定沿用最后一轮（与旧行为一致）
+    n = per_run[-1]["n"]
     if not n:
         print("没有有效题目（gold 全部失败/为空），检查数据库是否已初始化")
         return 2
-
-    exec_ok = sum(1 for r in valid if r.get("exec_ok"))
-    shape_ok = sum(1 for r in valid if r.get("shape_ok"))
-    value_ok = sum(1 for r in valid if r.get("value_ok"))
-    metric_path = sum(1 for r in valid if (r.get("path") or "") == "metric")
+    exec_ok, shape_ok, value_ok = (per_run[-1]["exec_ok"],
+                                   per_run[-1]["shape_ok"],
+                                   per_run[-1]["value_ok"])
+    metric_path = sum(1 for r in per_run[-1]["rows"]
+                      if (r.get("sql_source") or "") == "metric")
+    valid = [r for r in per_run[-1]["rows"]
+             if not str(r.get("note") or "").startswith(("GOLD_ERROR", "GOLD_EMPTY"))]
 
     print()
     print("=" * 92)
     print("执行成功: %d/%d" % (exec_ok, n))
-    print("形状一致: %d/%d = %.1f%%" % (shape_ok, n, shape_ok * 100.0 / n))
-    acc = value_ok * 100.0 / n
+    print("形状一致: %d/%d = %.1f%%" % (shape_ok, n, shape_ok * 100.0 / max(1, n)))
     # 这一行带"率"和"%"：run_all_tests 的汇总表会把它当成本套件的计数行显示出来，
     # 否则汇总里只剩一个 rc=0，看不出准确率是多少。
     print("结果正确率: %.1f%%（%d/%d）   <- execution accuracy" % (acc, value_ok, n))
+    if runs > 1:
+        mean = sum(accs) / len(accs)
+        spread = max(accs) - min(accs)
+        print("重复运行: %d 轮 均值 %.2f%% 极差 %.2f%%（每轮文件见 summary.runs）"
+              % (runs, mean, spread))
     if metric_path:
         # 本题集是用来测「自由 LLM 路径」的；命中指标快路径说明题目被语义层覆盖了，
         # 这样的题对本评测没有区分度，应该换掉。
@@ -490,15 +597,23 @@ def main():
         print("单题耗时: P50 %dms  P95 %dms"
               % (latency[len(latency) // 2], latency[min(len(latency) - 1, int(len(latency) * 0.95))]))
 
-    out = args.json or os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                    "eval_accuracy_result.json")
     if out:
+        summary = {"db": DB, "n": n, "exec_ok": exec_ok, "shape_ok": shape_ok,
+                   "value_ok": value_ok, "accuracy_pct": round(acc, 2),
+                   "llm": describe(args),
+                   "cache_bypass": args.cache_bypass == "on",
+                   "sql_source_counts": {
+                       s: sum(1 for r in per_run[-1]["rows"]
+                              if (r.get("sql_source") or "") == s)
+                       for s in ("metric", "llm", "error")},
+                   "metric_path": metric_path, "rows": per_run[-1]["rows"]}
+        if runs > 1:
+            summary["runs"] = per_run
+            summary["runs_mean_accuracy_pct"] = round(
+                sum(accs) / len(accs), 2)
+            summary["runs_spread_pct"] = round(max(accs) - min(accs), 2)
         with open(out, "w", encoding="utf-8") as f:
-            json.dump({"db": DB, "n": n, "exec_ok": exec_ok, "shape_ok": shape_ok,
-                       "value_ok": value_ok, "accuracy_pct": round(acc, 2),
-                       "llm": describe(args),
-                       "metric_path": metric_path, "rows": rows},
-                      f, ensure_ascii=False, indent=2)
+            json.dump(summary, f, ensure_ascii=False, indent=2)
         print("结果已写入 %s" % out)
 
     if acc < args.min_acc * 100.0:

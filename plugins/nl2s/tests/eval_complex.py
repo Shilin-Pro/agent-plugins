@@ -499,7 +499,24 @@ def compare(expect, got, mode):
     return same, "期望 %d 行 实际 %d 行（差异 %d）" % (len(ea), len(ga), diff)
 
 
-def run_case(case, k):
+def attempt_sql_source(env):
+    """逐次记录 SQL 的真实来源（V1.1 §3.4：LLM/metric/cache/其他）。
+
+    评测直调插件层，平台 qcache 不在链路上；arbiter 缓存只缓存"谁是主表"
+    不缓存答案 SQL，所以来源只有 metric / llm / error 三种。
+    arbiter_cached 单独记：它影响的是耗时与 LLM 调用次数，不影响来源。
+    """
+    ok = bool(env.get("ok"))
+    if not ok:
+        return "error", False
+    d = env.get("data") or {}
+    if d.get("path") == "metric":
+        return "metric", False
+    arb = (env.get("meta") or {}).get("arbiter") or {}
+    return "llm", bool(arb.get("cached"))
+
+
+def run_case(case, k, ctx=None):
     cid, q, gold_sql, mode, tag, note = case
     from plugins.nl2s import db as dbmod
     from plugins.nl2s import plugin as nl2s
@@ -519,17 +536,22 @@ def run_case(case, k):
         for _ in range(max(1, k)):
             t0 = time.time()
             try:
-                env = nl2s.run({"db": DB, "question": variant}, {"timeout_s": 180})
+                env = nl2s.run({"db": DB, "question": variant},
+                               ctx or {"timeout_s": 180})
             except Exception as e:  # noqa: BLE001
                 rec["attempts"].append({"q": variant, "ok": False,
+                                        "sql_source": "error",
                                         "ms": int((time.time() - t0) * 1000),
                                         "error": "%s: %s" % (type(e).__name__, e)})
                 continue
             ms = int((time.time() - t0) * 1000)
             d = env.get("data") or {}
             meta = env.get("meta") or {}
+            src, arb_cached = attempt_sql_source(env)
             a = {"q": variant, "ms": ms,
                  "sql": (d.get("sql") or "")[:300],
+                 "sql_source": src,
+                 "arbiter_cached": arb_cached,
                  "schema_rag": (meta.get("schema_rag") or {}).get("hits", 0)}
             if not env.get("ok"):
                 a.update(ok=False,
@@ -556,6 +578,10 @@ def main(argv=None):
     ap.add_argument("--json", default="", help="报告文件")
     ap.add_argument("--strict", action="store_true", help="低于阈值 exit 1")
     ap.add_argument("--min-rate", type=float, default=0.9)
+    ap.add_argument("--cache-bypass", default="on", choices=("on", "off"),
+                    help="on（默认）：主表仲裁用独立临时缓存目录——不读生产缓存"
+                         "（0-LLM 捷径会虚高成绩）、不写生产缓存（评测问题反污染"
+                         "线上判定）；平台 qcache 本就不在评测链路上")
     args = ap.parse_args(argv)
 
     batches = []
@@ -576,11 +602,20 @@ def main(argv=None):
     t0 = time.time()
     recs, ok_all, tot_all = [], 0, 0
     by_batch = {}
+    # 仲裁缓存隔离（V1.1 切片 B）：整个评测轮共用一个临时目录，
+    # 轮内同题重跑可命中（模拟同进程热缓存），但绝不触生产缓存目录。
+    eval_ctx = {"timeout_s": 180}
+    _arb_dir = ""
+    if args.cache_bypass == "on":
+        import tempfile as _tf
+        _arb_dir = _tf.mkdtemp(prefix="nl2s_evalc_arb_")
+        eval_ctx["arbiter_cache_dir"] = _arb_dir
+        eval_ctx["cache_bypass"] = True
     for bname, cases in batches:
         bstats = by_batch.setdefault(bname, {"cases": len(cases), "attempts": 0,
                                              "passed": 0})
         for case in cases:
-            rec, ok, tot = run_case(case, args.k)
+            rec, ok, tot = run_case(case, args.k, eval_ctx)
             rec["batch"] = bname
             recs.append(rec)
             ok_all += ok
@@ -599,6 +634,9 @@ def main(argv=None):
                                  (a.get("detail") or a.get("error") or "")[:90],
                                  (a.get("sql") or "")[:90]))
                         break
+    if _arb_dir:
+        import shutil as _sh
+        _sh.rmtree(_arb_dir, ignore_errors=True)
 
     elapsed = round(time.time() - t0, 1)
     rate = ok_all / max(1, tot_all)
@@ -617,6 +655,7 @@ def main(argv=None):
         print("  %-12s %d/%d = %.0f%%" % (tag, o, t, 100.0 * o / max(1, t)))
 
     rep = {"db": DB, "k": args.k, "elapsed_s": elapsed,
+           "cache_bypass": args.cache_bypass == "on",
            "cases": len(recs), "attempts": tot_all,
            "passed": ok_all, "rate": round(100 * rate, 2),
            "batches": [b for b, _c in batches],

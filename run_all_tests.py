@@ -148,6 +148,8 @@ SUITES = [
     ("tests.unit.test_caliber_fixes", "错题口径修复·落库校验", "offline"),
     # 2026-11-25：e2s 数据水位线 _batch_id/_synced_at + 批次一致性对账。
     ("plugins.e2s.tests.test_watermark", "e2s 水位线·批次对账", "offline"),
+    # 2026-11-25：评测隔离——仲裁缓存 bypass/逐题 sql_source/重复运行落盘。
+    ("tests.unit.test_eval_isolation", "评测隔离·缓存旁路", "offline"),
     ("plugins.nl2s.tests.eval_metrics_200", "200 题评测", "db"),
     ("plugins.nl2s.catalog_fresh", "catalog 与真实库一致性", "db"),
     # 2026-11-24：同一口径在 semantics / FAQ / 词条表里有多份手写副本，
