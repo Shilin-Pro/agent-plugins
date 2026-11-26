@@ -88,5 +88,141 @@ class RegistryTest(unittest.TestCase):
         self.assertIsInstance(reg.fingerprint("db_that_does_not_exist"), str)
 
 
+class CompileTest(unittest.TestCase):
+    """P0-3a：approved 指标的版本化编译产物。"""
+
+    def test_only_approved_and_versioned(self):
+        art = reg.compile(DB, write=False)
+        self.assertEqual(art["db"], DB)
+        self.assertEqual(art["registry_version"], reg.fingerprint(DB),
+                         "产物版本必须等于当前内容指纹")
+        keys = sorted(m["key"] for m in art["metrics"])
+        self.assertEqual(keys, sorted(m["key"] for m in reg.get_approved_metrics(DB)))
+        self.assertEqual(keys, ["paid_sales", "refund_amount"])
+        for m in art["metrics"]:
+            self.assertEqual(m["status"], "approved")
+            self.assertGreaterEqual(m["version"], 1)
+            self.assertTrue(m["owner"], "%s 缺 owner" % m["key"])
+            self.assertTrue(m["golden_sql"], "%s 缺 golden_sql" % m["key"])
+            for g in m["golden_sql"]:
+                for f in ("id", "sql", "source"):
+                    self.assertTrue(g.get(f), "%s golden 缺 %s" % (m["key"], f))
+        for f in ("semantics", "glossary", "rules", "faq"):
+            self.assertIn(f, art["source_fingerprints"])
+            self.assertEqual(len(art["source_fingerprints"][f]), 16)
+
+    def test_write_and_load_compiled(self):
+        with tempfile.TemporaryDirectory(prefix="regcompile_") as td:
+            art = reg.compile(DB, out_dir=td)
+            p = os.path.join(td, DB + ".json")
+            self.assertTrue(os.path.exists(p), "compile(write=True) 没落盘")
+            old = reg.COMPILED_DIR
+            try:
+                reg.COMPILED_DIR = td
+                loaded = reg.load_compiled(DB)
+            finally:
+                reg.COMPILED_DIR = old
+            self.assertIsNotNone(loaded)
+            self.assertEqual(loaded["registry_version"], art["registry_version"])
+            self.assertEqual(len(loaded["metrics"]), len(art["metrics"]))
+
+    def test_committed_artifact_not_stale(self):
+        """仓库里的编译产物必须与当前内容一致（防改口径后忘重新编译）。"""
+        p = os.path.join(reg.COMPILED_DIR, DB + ".json")
+        if not os.path.exists(p):
+            self.skipTest("未提交编译产物")
+        art = reg.load_compiled(DB)
+        self.assertEqual(art["registry_version"], reg.fingerprint(DB),
+                         "编译产物已过期：python -m plugins.nl2s.semantics_registry "
+                         "--compile %s" % DB)
+
+    def test_missing_compiled_returns_none(self):
+        old = reg.COMPILED_DIR
+        try:
+            reg.COMPILED_DIR = os.path.join(tempfile.gettempdir(), "_no_such_dir_x")
+            self.assertIsNone(reg.load_compiled(DB))
+        finally:
+            reg.COMPILED_DIR = old
+
+
+class LintGovernanceTest(unittest.TestCase):
+    """P0-3a：lint 治理红线（approved 无 golden 即阻断）。"""
+
+    def _tmp_sem(self, mutate):
+        src = os.path.join(_ROOT, "data", "semantics", DB + ".json")
+        with open(src, encoding="utf-8") as f:
+            sem = json.load(f)
+        mutate(sem)
+        fd, p = tempfile.mkstemp(suffix=".json", prefix="semlint_")
+        os.close(fd)
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(sem, f, ensure_ascii=False)
+        self.addCleanup(lambda: os.remove(p) if os.path.exists(p) else None)
+        return p
+
+    def _lint(self, p):
+        from plugins.nl2s import semantics_lint as sl
+        return sl.lint(p)
+
+    def test_current_config_clean(self):
+        p = os.path.join(_ROOT, "data", "semantics", DB + ".json")
+        errs, _warns = self._lint(p)
+        self.assertEqual(errs, [], "当前语义配置必须 lint 零错误")
+
+    def test_approved_without_golden_blocks(self):
+        def mut(sem):
+            for m in sem["metrics"]:
+                if m["key"] == "paid_sales":
+                    m["golden_sql"] = []
+        errs, _ = self._lint(self._tmp_sem(mut))
+        self.assertTrue(any("approved" in e and "golden_sql" in e for e in errs), errs)
+
+    def test_approved_without_owner_blocks(self):
+        def mut(sem):
+            for m in sem["metrics"]:
+                if m["key"] == "paid_sales":
+                    m["owner"] = ""
+        errs, _ = self._lint(self._tmp_sem(mut))
+        self.assertTrue(any("owner" in e for e in errs), errs)
+
+    def test_draft_without_golden_is_ok(self):
+        def mut(sem):
+            for m in sem["metrics"]:
+                if m["key"] == "gmv":
+                    m["golden_sql"] = []
+        errs, _ = self._lint(self._tmp_sem(mut))
+        self.assertEqual([e for e in errs if "golden_sql" in e], [])
+
+    def test_bad_status_blocks(self):
+        def mut(sem):
+            sem["metrics"][0]["status"] = "approved-ish"
+        errs, _ = self._lint(self._tmp_sem(mut))
+        self.assertTrue(any("status" in e for e in errs), errs)
+
+    def test_bad_version_blocks(self):
+        def mut(sem):
+            sem["metrics"][0]["version"] = 0
+        errs, _ = self._lint(self._tmp_sem(mut))
+        self.assertTrue(any("version" in e for e in errs), errs)
+
+    def test_golden_with_write_sql_blocks(self):
+        def mut(sem):
+            for m in sem["metrics"]:
+                if m["key"] == "paid_sales":
+                    m["golden_sql"] = [{"id": "g-bad", "source": "test",
+                                        "sql": "UPDATE 04_fact_order SET x=1"}]
+        errs, _ = self._lint(self._tmp_sem(mut))
+        self.assertTrue(any("写/危险关键字" in e for e in errs), errs)
+
+    def test_golden_with_multi_statement_blocks(self):
+        def mut(sem):
+            for m in sem["metrics"]:
+                if m["key"] == "paid_sales":
+                    m["golden_sql"] = [{"id": "g-multi", "source": "test",
+                                        "sql": "SELECT 1; SELECT 2"}]
+        errs, _ = self._lint(self._tmp_sem(mut))
+        self.assertTrue(any("多条语句" in e for e in errs), errs)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

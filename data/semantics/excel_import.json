@@ -285,7 +285,20 @@
           "q": "含退款冲减吗",
           "a": "不含。退款单独看退款金额；要净值请用销售额减退款金额"
         }
-      ]
+      ],
+      "status": "approved",
+      "version": 1,
+      "owner": "repo-maintainer",
+      "golden_sql": [
+        {
+          "id": "golden-paid_sales-total",
+          "sql": "SELECT ROUND(SUM(paid_amount),2) v FROM 04_fact_order o WHERE o.is_deleted=0 AND o.order_status IN ('completed','paid','shipped','refunded')",
+          "source": "eval_metrics_200#SCENARIOS[0]@b575417",
+          "reviewed_by": "repo-maintainer",
+          "expected_result_ref": "runtime:execute(golden_sql),compare-2dp"
+        }
+      ],
+      "approval_basis": "approved-for-gray：确定性 golden GT 已备 + lint 通过；T27 零差异比对随 P0-3b 执行；业务签核待办"
     },
     {
       "key": "gmv",
@@ -321,7 +334,20 @@
           "q": "GMV 和销售额一样吗",
           "a": "不一样。GMV 按商品行原价合计，销售额按订单实付金额"
         }
-      ]
+      ],
+      "status": "draft",
+      "version": 1,
+      "owner": "repo-maintainer",
+      "golden_sql": [
+        {
+          "id": "golden-gmv-total",
+          "sql": "SELECT ROUND(SUM(oi.line_amount),2) v FROM 04_fact_order o JOIN 05_fact_order_item oi ON o.order_id=oi.order_id WHERE o.is_deleted=0 AND o.order_status IN ('completed','paid','shipped','refunded')",
+          "source": "eval_metrics_200#SCENARIOS[1]@b575417",
+          "reviewed_by": "repo-maintainer",
+          "expected_result_ref": "runtime:execute(golden_sql),compare-2dp"
+        }
+      ],
+      "approval_basis": "golden GT 已备；待业务签核后置 approved"
     },
     {
       "key": "order_count",
@@ -350,7 +376,20 @@
         "month",
         "status",
         "member_level"
-      ]
+      ],
+      "status": "draft",
+      "version": 1,
+      "owner": "repo-maintainer",
+      "golden_sql": [
+        {
+          "id": "golden-order_count-total",
+          "sql": "SELECT COUNT(DISTINCT o.order_id) v FROM 04_fact_order o WHERE o.is_deleted=0 AND o.order_status IN ('completed','paid','shipped','refunded')",
+          "source": "eval_metrics_200#SCENARIOS[2]@b575417",
+          "reviewed_by": "repo-maintainer",
+          "expected_result_ref": "runtime:execute(golden_sql),compare-2dp"
+        }
+      ],
+      "approval_basis": "golden GT 已备；待业务签核后置 approved"
     },
     {
       "key": "customer_count",
@@ -378,7 +417,20 @@
         "channel",
         "month",
         "member_level"
-      ]
+      ],
+      "status": "draft",
+      "version": 1,
+      "owner": "repo-maintainer",
+      "golden_sql": [
+        {
+          "id": "golden-customer_count-total",
+          "sql": "SELECT COUNT(DISTINCT o.customer_id) v FROM 04_fact_order o WHERE o.is_deleted=0 AND o.order_status IN ('completed','paid','shipped','refunded')",
+          "source": "eval_metrics_200#SCENARIOS[3]@b575417",
+          "reviewed_by": "repo-maintainer",
+          "expected_result_ref": "runtime:execute(golden_sql),compare-2dp"
+        }
+      ],
+      "approval_basis": "golden GT 已备；待业务签核后置 approved"
     },
     {
       "key": "aov",
@@ -408,7 +460,20 @@
           "q": "客单价和人均消费一样吗",
           "a": "不一样。客单价除以订单数，人均消费除以客户数"
         }
-      ]
+      ],
+      "status": "draft",
+      "version": 1,
+      "owner": "repo-maintainer",
+      "golden_sql": [
+        {
+          "id": "golden-aov-total",
+          "sql": "SELECT ROUND(SUM(o.paid_amount)/COUNT(DISTINCT o.order_id),2) v FROM 04_fact_order o WHERE o.is_deleted=0 AND o.order_status IN ('completed','paid','shipped','refunded')",
+          "source": "eval_metrics_200#SCENARIOS[4]@b575417",
+          "reviewed_by": "repo-maintainer",
+          "expected_result_ref": "runtime:execute(golden_sql),compare-2dp"
+        }
+      ],
+      "approval_basis": "golden GT 已备；待业务签核后置 approved"
     },
     {
       "key": "arpu",
@@ -433,7 +498,20 @@
         "channel",
         "month",
         "member_level"
-      ]
+      ],
+      "status": "draft",
+      "version": 1,
+      "owner": "repo-maintainer",
+      "golden_sql": [
+        {
+          "id": "golden-arpu-total",
+          "sql": "SELECT ROUND(SUM(o.paid_amount)/COUNT(DISTINCT o.customer_id),2) v FROM 04_fact_order o WHERE o.is_deleted=0 AND o.order_status IN ('completed','paid','shipped','refunded')",
+          "source": "eval_metrics_200#SCENARIOS[5]@b575417",
+          "reviewed_by": "repo-maintainer",
+          "expected_result_ref": "runtime:execute(golden_sql),compare-2dp"
+        }
+      ],
+      "approval_basis": "golden GT 已备；待业务签核后置 approved"
     },
     {
       "key": "item_qty",
@@ -462,7 +540,20 @@
         "month",
         "brand",
         "category"
-      ]
+      ],
+      "status": "draft",
+      "version": 1,
+      "owner": "repo-maintainer",
+      "golden_sql": [
+        {
+          "id": "golden-item_qty-total",
+          "sql": "SELECT SUM(oi.quantity) v FROM 04_fact_order o JOIN 05_fact_order_item oi ON o.order_id=oi.order_id WHERE o.is_deleted=0 AND o.order_status IN ('completed','paid','shipped','refunded')",
+          "source": "eval_metrics_200#SCENARIOS[7]@b575417",
+          "reviewed_by": "repo-maintainer",
+          "expected_result_ref": "runtime:execute(golden_sql),compare-2dp"
+        }
+      ],
+      "approval_basis": "golden GT 已备；待业务签核后置 approved"
     },
     {
       "key": "refund_amount",
@@ -486,7 +577,20 @@
           "q": "被驳回的退款算吗",
           "a": "不算。只统计 refund_status=completed 的退款"
         }
-      ]
+      ],
+      "status": "approved",
+      "version": 1,
+      "owner": "repo-maintainer",
+      "golden_sql": [
+        {
+          "id": "golden-refund_amount-total",
+          "sql": "SELECT ROUND(SUM(refund_amount),2) v FROM 08_fact_refund WHERE refund_status='completed'",
+          "source": "eval_metrics_200#SCENARIOS[6]@b575417",
+          "reviewed_by": "repo-maintainer",
+          "expected_result_ref": "runtime:execute(golden_sql),compare-2dp"
+        }
+      ],
+      "approval_basis": "approved-for-gray：确定性 golden GT 已备 + lint 通过；T27 零差异比对随 P0-3b 执行；业务签核待办"
     }
   ]
 }

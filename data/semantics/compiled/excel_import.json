@@ -1,0 +1,324 @@
+{
+  "schema_version": 1,
+  "db": "excel_import",
+  "generated_at": "2026-11-26T13:29:17+0800",
+  "registry_version": "ac72b46c88f21613",
+  "source_fingerprints": {
+    "semantics": "0790cc4101dc53f5",
+    "glossary": "dd8fbaf96e1f63b9",
+    "rules": "87bf4f0eb3120164",
+    "faq": "8754c45d6d379781"
+  },
+  "status_groups": {
+    "paid": [
+      "completed",
+      "paid",
+      "refunded",
+      "shipped"
+    ],
+    "completed": [
+      "completed"
+    ],
+    "refund_done": [
+      "completed"
+    ],
+    "cancelled": [
+      "cancelled",
+      "closed"
+    ],
+    "pending": [
+      "pending_payment"
+    ]
+  },
+  "joins": {
+    "c": "JOIN 02_dim_customer c ON o.customer_id = c.customer_id",
+    "oi": "JOIN 05_fact_order_item oi ON o.order_id = oi.order_id",
+    "p": "JOIN 03_dim_product p ON oi.product_id = p.product_id",
+    "cat": "JOIN 01_dim_category cat ON p.category_id = cat.category_id"
+  },
+  "join_order": [
+    "c",
+    "oi",
+    "p",
+    "cat"
+  ],
+  "dimensions": [
+    {
+      "key": "city",
+      "label": "城市",
+      "synonyms": [
+        "城市",
+        "地区",
+        "地市"
+      ],
+      "expr": "o.receiver_city",
+      "use": [],
+      "values": [
+        "深圳",
+        "广州",
+        "北京",
+        "上海",
+        "杭州",
+        "南京",
+        "成都",
+        "武汉",
+        "西安",
+        "厦门",
+        "青岛",
+        "沈阳",
+        "郑州",
+        "长沙",
+        "重庆",
+        "天津",
+        "东莞",
+        "南昌",
+        "合肥",
+        "南宁"
+      ]
+    },
+    {
+      "key": "province",
+      "label": "省份",
+      "synonyms": [
+        "省份",
+        "省"
+      ],
+      "expr": "o.receiver_province",
+      "use": [],
+      "values": [
+        "上海",
+        "北京",
+        "四川",
+        "天津",
+        "安徽",
+        "山东",
+        "广东",
+        "广西",
+        "江苏",
+        "江西",
+        "河南",
+        "浙江",
+        "湖北",
+        "湖南",
+        "福建",
+        "辽宁",
+        "重庆",
+        "陕西"
+      ]
+    },
+    {
+      "key": "channel",
+      "label": "渠道",
+      "synonyms": [
+        "渠道",
+        "来源"
+      ],
+      "expr": "o.channel",
+      "use": [],
+      "values": [
+        "app",
+        "h5",
+        "jd",
+        "miniprogram",
+        "pc",
+        "tmall"
+      ]
+    },
+    {
+      "key": "month",
+      "label": "月份",
+      "synonyms": [
+        "月份",
+        "月"
+      ],
+      "expr": "DATE_FORMAT(o.order_time, '%Y-%m')",
+      "use": [],
+      "values": []
+    },
+    {
+      "key": "status",
+      "label": "订单状态",
+      "synonyms": [
+        "状态"
+      ],
+      "expr": "o.order_status",
+      "use": [],
+      "values": [
+        "completed",
+        "shipped",
+        "refunded",
+        "cancelled",
+        "closed",
+        "pending_payment"
+      ]
+    },
+    {
+      "key": "member_level",
+      "label": "会员等级",
+      "synonyms": [
+        "会员等级",
+        "等级"
+      ],
+      "expr": "c.member_level",
+      "use": [
+        "c"
+      ],
+      "values": [
+        "普通",
+        "金卡",
+        "钻石",
+        "银卡"
+      ]
+    },
+    {
+      "key": "brand",
+      "label": "品牌",
+      "synonyms": [
+        "品牌"
+      ],
+      "expr": "p.brand",
+      "use": [
+        "oi",
+        "p"
+      ],
+      "values": [
+        "Apple",
+        "三只松鼠",
+        "优衣库",
+        "兰蔻",
+        "华为",
+        "安踏",
+        "小米",
+        "海信",
+        "海尔",
+        "海澜之家",
+        "珀莱雅",
+        "绿联",
+        "美的",
+        "联想",
+        "苏泊尔",
+        "薇诺娜",
+        "金龙鱼",
+        "飞鹤"
+      ]
+    },
+    {
+      "key": "category",
+      "label": "分类",
+      "synonyms": [
+        "分类",
+        "品类",
+        "类目"
+      ],
+      "expr": "cat.category_name",
+      "use": [
+        "oi",
+        "p",
+        "cat"
+      ],
+      "values": [
+        "休闲零食",
+        "厨房小电",
+        "大家电",
+        "女装",
+        "奶粉辅食",
+        "家用电器",
+        "影音娱乐",
+        "手机数码",
+        "手机通讯",
+        "手机配件",
+        "智能手机",
+        "服饰鞋包",
+        "母婴玩具",
+        "电脑办公",
+        "男装",
+        "粮油调味",
+        "美妆个护",
+        "运动鞋靴",
+        "面部护肤",
+        "食品生鲜"
+      ]
+    }
+  ],
+  "metrics": [
+    {
+      "key": "paid_sales",
+      "name": "销售额（实付）",
+      "status": "approved",
+      "version": 1,
+      "owner": "repo-maintainer",
+      "expr": "ROUND(COALESCE(SUM(o.paid_amount), 0), 2)",
+      "unit": "元",
+      "base": "04_fact_order o",
+      "use": [],
+      "split_metric": "gmv",
+      "split_note": "订单实付金额是订单粒度，无法归属到具体商品；按品牌/分类拆分时自动改用 gmv（商品行金额），并在回答里注明口径",
+      "filters": [
+        "o.is_deleted = 0",
+        "o.order_status IN {status:paid}"
+      ],
+      "dims": [
+        "city",
+        "province",
+        "channel",
+        "month",
+        "status",
+        "member_level",
+        "brand",
+        "category"
+      ],
+      "synonyms": [
+        "销售额",
+        "成交额",
+        "营业额",
+        "销售金额",
+        "卖了多少钱",
+        "营收",
+        "卖了多少"
+      ],
+      "golden_sql": [
+        {
+          "id": "golden-paid_sales-total",
+          "sql": "SELECT ROUND(SUM(paid_amount),2) v FROM 04_fact_order o WHERE o.is_deleted=0 AND o.order_status IN ('completed','paid','shipped','refunded')",
+          "source": "eval_metrics_200#SCENARIOS[0]@b575417",
+          "reviewed_by": "repo-maintainer",
+          "expected_result_ref": "runtime:execute(golden_sql),compare-2dp"
+        }
+      ],
+      "approval_basis": "approved-for-gray：确定性 golden GT 已备 + lint 通过；T27 零差异比对随 P0-3b 执行；业务签核待办"
+    },
+    {
+      "key": "refund_amount",
+      "name": "退款金额",
+      "status": "approved",
+      "version": 1,
+      "owner": "repo-maintainer",
+      "expr": "ROUND(COALESCE(SUM(r.refund_amount), 0), 2)",
+      "unit": "元",
+      "base": "08_fact_refund r",
+      "use": [],
+      "split_metric": null,
+      "split_note": null,
+      "filters": [
+        "r.refund_status IN {status:refund_done}"
+      ],
+      "dims": [],
+      "synonyms": [
+        "退款金额",
+        "退款额",
+        "退款总额",
+        "退了多少钱"
+      ],
+      "golden_sql": [
+        {
+          "id": "golden-refund_amount-total",
+          "sql": "SELECT ROUND(SUM(refund_amount),2) v FROM 08_fact_refund WHERE refund_status='completed'",
+          "source": "eval_metrics_200#SCENARIOS[6]@b575417",
+          "reviewed_by": "repo-maintainer",
+          "expected_result_ref": "runtime:execute(golden_sql),compare-2dp"
+        }
+      ],
+      "approval_basis": "approved-for-gray：确定性 golden GT 已备 + lint 通过；T27 零差异比对随 P0-3b 执行；业务签核待办"
+    }
+  ]
+}

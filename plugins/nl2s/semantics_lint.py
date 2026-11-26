@@ -10,6 +10,11 @@
   2. 别名一致性：expr 里的 `x.col`，x 必须是声明过的别名；
   3. **与 catalog 对账**：引用的表、列必须真实存在（读 data/catalog/<db>/*.md）。
 
+2026-11-26（P0-3a）增治理红线（V1.1 §4.3）：
+  4. status 取值域 draft/approved/deprecated；缺 status 记提醒（按 draft 处理）；
+  5. **approved 无 golden_sql / 无 owner 即硬阻断**（不得靠人记得补材料）；
+  6. golden_sql 每条必须是单条 SELECT（禁写/危险关键字），字段 id/sql/source 齐全。
+
 跑法：
     python -m plugins.nl2s.semantics_lint
     python -m plugins.nl2s.semantics_lint --db excel_import
@@ -35,6 +40,11 @@ _REF_RE = re.compile(r"\b([A-Za-z][A-Za-z0-9_]*)\.([A-Za-z][A-Za-z0-9_]*)\b")
 _PH_RE = re.compile(r"\{status:([a-z][a-z0-9_]*)\}")
 _PH_ANY_RE = re.compile(r"\{[^{}]*\}")
 _STR_LIT_RE = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
+# P0-3a：指标治理字段（V1.1 §4.3/§4.4）
+_STATUSES = ("draft", "approved", "deprecated")
+_WRITE_WORDS = {"INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "CREATE",
+                "TRUNCATE", "REPLACE", "GRANT", "MERGE", "CALL",
+                "OUTFILE", "LOAD_FILE"}
 
 
 def catalog_tables(catalog_dir, db):
@@ -214,6 +224,52 @@ def lint(path, catalog_dir=None):
             check_refs(flt, "指标 %s 的过滤" % m["key"])
     for jk, jsql in joins.items():
         check_refs(jsql, "joins.%s" % jk)
+
+    # ---- 治理字段（P0-3a）：status/version/owner/golden_sql（V1.1 §4.3 硬门槛）
+    golden_ids = set()
+    for m in metrics.values():
+        key = m["key"]
+        status = m.get("status")
+        if status is None:
+            warns.append("指标 %s 未标注 status（按 draft 处理）" % key)
+        elif status not in _STATUSES:
+            errs.append("指标 %s 的 status=%r 非法（允许：%s）"
+                        % (key, status, "/".join(_STATUSES)))
+        ver = m.get("version")
+        if ver is not None and (not isinstance(ver, int) or ver < 1):
+            errs.append("指标 %s 的 version 必须是 >=1 的整数，实得 %r" % (key, ver))
+        goldens = m.get("golden_sql") or []
+        if status == "approved":
+            if not goldens:
+                errs.append("指标 %s 标为 approved 但没有 golden_sql"
+                            "（硬门槛：无 golden 不得 approved，V1.1 §4.3）" % key)
+            if not (m.get("owner") or "").strip():
+                errs.append("指标 %s 标为 approved 但缺 owner" % key)
+        for g in goldens:
+            gid = g.get("id") if isinstance(g, dict) else None
+            where = "指标 %s 的 golden %s" % (key, gid or "?")
+            if not isinstance(g, dict):
+                errs.append("%s 必须是 {id,sql,source} 对象" % where)
+                continue
+            for gk in ("id", "sql", "source"):
+                if not str(g.get(gk) or "").strip():
+                    errs.append("%s 缺字段 %s" % (where, gk))
+            if gid:
+                if gid in golden_ids:
+                    errs.append("golden id 重复：%s" % gid)
+                golden_ids.add(gid)
+            sql = str(g.get("sql") or "").strip()
+            if not sql:
+                continue
+            up = sql.upper()
+            if not (up.startswith("SELECT") or up.startswith("WITH")):
+                errs.append("%s 不是 SELECT 开头的单条查询" % where)
+            if ";" in sql.rstrip(";").strip():
+                errs.append("%s 含多条语句（golden 只允许单条 SELECT）" % where)
+            toks = set(re.findall(r"[A-Za-z_]+", up))
+            bad = toks & _WRITE_WORDS
+            if bad:
+                errs.append("%s 含写/危险关键字 %s" % (where, "/".join(sorted(bad))))
 
     # ---- 同义词冲突：两个指标共用一个最长同义词会导致永远歧义
     seen = {}

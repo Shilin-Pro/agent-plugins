@@ -25,9 +25,19 @@
     reg.get_rules("excel_import")   # {kept, dropped}
     reg.fingerprint("excel_import") # 16 位十六进制，四份内容任一变化即变
 
+    # 2026-11-26（P0-3a）：治理层——approved 指标的版本化编译产物
+    reg.get_approved_metrics("excel_import")   # 只含 status=approved 的指标
+    reg.compile("excel_import")                # 返回产物 dict 并写 data/semantics/compiled/
+    reg.load_compiled("excel_import")          # 读回落盘产物（不存在返回 None）
+
+CLI：
+    python -m plugins.nl2s.semantics_registry excel_import           # 摘要+指纹
+    python -m plugins.nl2s.semantics_registry --compile excel_import # 生成编译产物
+
 设计约束
 --------
-- 只读：不写任何文件；不改口径内容。
+- 只读：load/fingerprint/get_* 不写任何文件、不改口径内容；唯一显式写路径是
+  compile()/--compile 生成衍生编译产物（不动四份口径源文件）。
 - 容错：任一文件缺失/损坏都不抛异常，返回空结构并记进 sources，
   避免少一个 FAQ 文件整个平台起不来。
 - 稳定：fingerprint 用规范化 JSON（排序键、紧凑分隔符）哈希，同内容必同值。
@@ -156,6 +166,19 @@ def get_metric(db, key_or_name):
     return None
 
 
+def get_approved_metrics(db):
+    """只返回 status=approved 的指标（未标注 status 按 draft 处理）。
+
+    快路径编译产物与灰度切换必须以此为准——"approved 无 golden 不得上线"
+    由 semantics_lint 硬阻断，本函数只做过滤，不重复判定。
+    """
+    out = []
+    for m in get_metrics(db):
+        if (m.get("status") or "draft") == "approved":
+            out.append(m)
+    return out
+
+
 def get_dimensions(db):
     return (get_semantics(db).get("dimensions") or {})
 
@@ -202,6 +225,85 @@ def fingerprint(db):
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
 
+COMPILED_DIR = os.path.join(SEM_DIR, "compiled")
+
+# 指标状态机（V1.1 §4.4）：draft 仅供验证；approved 可进快路径；deprecated 禁新任务。
+STATUSES = ("draft", "approved", "deprecated")
+
+
+def _hash_obj(obj):
+    """单个来源内容的短哈希（与 fingerprint 同算法，便于定位是哪一份变了）。"""
+    blob = json.dumps(obj, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
+def compile(db, out_dir=None, write=True):
+    """生成 approved 指标的版本化编译产物（V1.1 §4.4 / P0-3a）。
+
+    产物带 registry_version（=fingerprint(db)）与四份来源的独立指纹，
+    只收 approved 指标；未批准指标不进入产物（灰度期由调用方回退 raw）。
+    产物写 data/semantics/compiled/<db>.json（write=False 时只返回不落盘，
+    供单测用 tmp 目录）。
+    """
+    d = load(db)
+    sem = d["semantics"]
+    approved = []
+    for m in get_metrics(db):
+        if (m.get("status") or "draft") != "approved":
+            continue
+        approved.append({
+            "key": m["key"], "name": m.get("name"),
+            "status": "approved", "version": int(m.get("version") or 1),
+            "owner": m.get("owner") or "",
+            "expr": m.get("expr"), "unit": m.get("unit"),
+            "base": m.get("base"), "use": m.get("use") or [],
+            "split_metric": m.get("split_metric"),
+            "split_note": m.get("split_note"),
+            "filters": m.get("filters") or [],
+            "dims": m.get("dims") or [],
+            "synonyms": m.get("synonyms") or [],
+            "golden_sql": m.get("golden_sql") or [],
+            "approval_basis": m.get("approval_basis") or "",
+        })
+    artifact = {
+        "schema_version": 1,
+        "db": db,
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "registry_version": fingerprint(db),
+        "source_fingerprints": {
+            "semantics": _hash_obj(sem),
+            "glossary": _hash_obj(d["glossary"]),
+            "rules": _hash_obj(d["rules"]),
+            "faq": _hash_obj([{"file": f["file"], "text": f["text"]}
+                              for f in d["faq"]]),
+        },
+        "status_groups": sem.get("status_groups") or {},
+        "joins": sem.get("joins") or {},
+        "join_order": sem.get("join_order") or [],
+        "dimensions": sem.get("dimensions") or [],
+        "metrics": approved,
+    }
+    if write:
+        out_dir = out_dir or COMPILED_DIR
+        os.makedirs(out_dir, exist_ok=True)
+        p = os.path.join(out_dir, db + ".json")
+        with open(p, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(artifact, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+    return artifact
+
+
+def load_compiled(db):
+    """读回落盘编译产物；不存在/损坏返回 None（调用方回退 raw）。"""
+    p = os.path.join(COMPILED_DIR, db + ".json")
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
 def list_dbs():
     """有语义层配置的库名（排序）。"""
     try:
@@ -213,20 +315,31 @@ def list_dbs():
 
 
 def main(argv=None):
-    """CLI：打印某库的口径摘要与指纹（排错用）。
+    """CLI：打印口径摘要与指纹；--compile 生成 approved 指标的编译产物。
 
         python -m plugins.nl2s.semantics_registry excel_import
+        python -m plugins.nl2s.semantics_registry --compile excel_import
     """
     import sys
     argv = list(sys.argv[1:] if argv is None else argv)
-    db = argv[0] if argv else "excel_import"
+    do_compile = "--compile" in argv
+    rest = [a for a in argv if a != "--compile"]
+    db = rest[0] if rest else "excel_import"
     d = load(db)
     print("db=%s fingerprint=%s" % (db, fingerprint(db)))
     print("sources=%s" % json.dumps(d["sources"], ensure_ascii=False))
-    print("metrics=%d dims=%d glossary=%d rules_kept=%d faq_files=%d"
-          % (len(get_metrics(db)), len(get_dimensions(db)),
-             len(get_terms(db)),
+    print("metrics=%d approved=%d dims=%d glossary=%d rules_kept=%d faq_files=%d"
+          % (len(get_metrics(db)), len(get_approved_metrics(db)),
+             len(get_dimensions(db)), len(get_terms(db)),
              len((get_rules(db).get("kept") or [])), len(get_faq(db))))
+    if do_compile:
+        art = compile(db)
+        p = os.path.join(COMPILED_DIR, db + ".json")
+        print("compiled=%s registry_version=%s metrics=%d"
+              % (p, art["registry_version"], len(art["metrics"])))
+        for m in art["metrics"]:
+            print("  - %s v%s owner=%s golden=%d"
+                  % (m["key"], m["version"], m["owner"], len(m["golden_sql"])))
     return 0
 
 
