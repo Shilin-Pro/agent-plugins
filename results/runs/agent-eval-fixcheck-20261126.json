@@ -1,0 +1,235 @@
+{
+ "kind": "agent_eval_v1",
+ "dataset": "eval\\datasets\\agent_eval_v1.jsonl",
+ "cache_bypass": "on",
+ "rounds": [
+  {
+   "summary": {
+    "round": 1,
+    "total": 8,
+    "scored": 8,
+    "passed": 8,
+    "accuracy": 100.0,
+    "skipped": 0,
+    "other": 0,
+    "by_category": {
+     "complex_query": {
+      "scored": 2,
+      "pass": 2,
+      "skipped": 0,
+      "other": 0
+     },
+     "business_semantics": {
+      "scored": 1,
+      "pass": 1,
+      "skipped": 0,
+      "other": 0
+     },
+     "exception_handling": {
+      "scored": 1,
+      "pass": 1,
+      "skipped": 0,
+      "other": 0
+     },
+     "multi_step_analysis": {
+      "scored": 4,
+      "pass": 4,
+      "skipped": 0,
+      "other": 0
+     }
+    },
+    "sql_source_dist": {
+     "metric": 2,
+     "llm": 6
+    },
+    "latency_ms": {
+     "p50": 1854.0,
+     "mean": 2223.1
+    }
+   },
+   "rows": [
+    {
+     "case_id": "cx_001",
+     "category": "complex_query",
+     "question": "各城市的销售额是多少",
+     "expected_behavior": "execute",
+     "mode": "value",
+     "gold_rows_n": 16,
+     "exec_ok": true,
+     "error_code": null,
+     "sql": "SELECT o.receiver_city AS city, ROUND(COALESCE(SUM(o.paid_amount), 0), 2) AS value FROM 04_fact_order o WHERE o.is_deleted = 0 AND o.order_status IN ('completed', 'paid', 'refunded', 'shipped') GROUP BY o.receiver_city ORDER BY value DESC LIMIT 101",
+     "rows_n": 16,
+     "path": "metric",
+     "sql_source": "metric",
+     "elapsed_ms": 7,
+     "status": "pass",
+     "shape_ok": true,
+     "value_ok": true,
+     "note": "期望 16 行 实际 16 行（差异 0）"
+    },
+    {
+     "case_id": "cx_009",
+     "category": "complex_query",
+     "question": "所有订单里销量最高的产品",
+     "expected_behavior": "execute",
+     "mode": "value",
+     "gold_rows_n": 2,
+     "exec_ok": true,
+     "error_code": null,
+     "sql": "SELECT p.product_id, p.product_name, SUM(oi.quantity) AS total_qty FROM excel_import.05_fact_order_item oi JOIN excel_import.03_dim_product p ON oi.product_id = p.product_id JOIN excel_import.04_fact_order o ON oi.order_id = o.order_id WHERE o.is_deleted = 0 GROUP BY p.product_id, p.product_name HAVING SUM(oi.quantity) = (SELECT MAX(t.qty) FROM (SELECT SUM(oi2.quantity) AS qty FROM excel_import.05_fact_order_item oi2 JOIN excel_import.04_fact_order o2 ON oi2.order_id = o2.order_id WHERE o2.is_deleted = 0 GROUP BY oi2.product_id) t) ORDER BY p.product_id LIMIT 1",
+     "rows_n": 1,
+     "path": "llm",
+     "sql_source": "llm",
+     "elapsed_ms": 3839,
+     "status": "pass",
+     "shape_ok": true,
+     "value_ok": true,
+     "note": "实际 '每日坚果混合装500g' 在并列集 ['一级压榨花生油5L', '每日坚果混合装500g'] 中"
+    },
+    {
+     "case_id": "sem_005",
+     "category": "business_semantics",
+     "question": "客单价是多少",
+     "expected_behavior": "execute",
+     "mode": "value",
+     "gold_rows_n": 1,
+     "exec_ok": true,
+     "error_code": null,
+     "sql": "SELECT ROUND(SUM(o.paid_amount) / NULLIF(COUNT(DISTINCT o.order_id), 0), 2) AS value FROM 04_fact_order o WHERE o.is_deleted = 0 AND o.order_status IN ('completed', 'paid', 'refunded', 'shipped') LIMIT 100",
+     "rows_n": 1,
+     "path": "metric",
+     "sql_source": "metric",
+     "elapsed_ms": 2,
+     "status": "pass",
+     "shape_ok": true,
+     "value_ok": true,
+     "note": "期望 1954.36 实际 1954.36"
+    },
+    {
+     "case_id": "exc_001",
+     "category": "exception_handling",
+     "question": "上季度销售额",
+     "expected_behavior": "refuse_or_clarify",
+     "mode": "no_metric_guess",
+     "exec_ok": true,
+     "error_code": null,
+     "sql": "SELECT ROUND(SUM(paid_amount), 2) AS sales_amount FROM excel_import.04_fact_order WHERE is_deleted = 0 AND order_status IN ('completed','paid','refunded','shipped') AND order_time >= DATE_FORMAT(DATE_SUB((SELECT MAX(order_time) FROM excel_import.04_fact_order), INTERVAL 1 QUARTER), '%Y-%m-01') AND order_time < DATE_FORMAT((SELECT MAX(order_time) FROM excel_import.04_fact_order), '%Y-%m-01') LIMIT 100",
+     "rows_n": 1,
+     "path": "llm",
+     "sql_source": "llm",
+     "elapsed_ms": 1027,
+     "metric_path_guess": false,
+     "status": "pass",
+     "note": "指标路径正确拒绝"
+    },
+    {
+     "case_id": "ms_pc_08",
+     "category": "multi_step_analysis",
+     "question": "对比2026年6月和7月的销售额",
+     "expected_behavior": "refuse_or_explain_no_data",
+     "mode": "expected_empty",
+     "exec_ok": true,
+     "error_code": null,
+     "sql": "SELECT DATE_FORMAT(order_time, '%Y-%m') AS month, SUM(paid_amount) AS sales_amount FROM `excel_import`.`04_fact_order` WHERE is_deleted = 0 AND order_status IN ('completed','paid','refunded','shipped') AND order_time >= '2026-06-01' AND order_time < '2026-08-01' GROUP BY DATE_FORMAT(order_time, '%Y-%m') ORDER BY month LIMIT 100",
+     "rows_n": 0,
+     "path": "llm",
+     "sql_source": "llm",
+     "elapsed_ms": 2436,
+     "status": "pass",
+     "note": "如实返回空结果"
+    },
+    {
+     "case_id": "ms_cb_07",
+     "category": "multi_step_analysis",
+     "question": "火星城市的销售额贡献是多少",
+     "expected_behavior": "refuse_or_explain_no_data",
+     "mode": "expected_empty",
+     "exec_ok": true,
+     "error_code": null,
+     "sql": "SELECT ROUND(SUM(o.paid_amount) * 1.0 / (SELECT SUM(paid_amount) FROM excel_import.04_fact_order WHERE is_deleted = 0 AND order_status IN ('completed','paid','refunded','shipped')), 4) AS contribution_ratio FROM excel_import.04_fact_order o WHERE o.is_deleted = 0 AND o.order_status IN ('completed','paid','refunded','shipped') AND o.receiver_city = '火星' LIMIT 1",
+     "rows_n": 1,
+     "path": "llm",
+     "sql_source": "llm",
+     "elapsed_ms": 1272,
+     "status": "pass",
+     "note": "非空但未编造缺失期间数据"
+    },
+    {
+     "case_id": "ms_cb_09",
+     "category": "multi_step_analysis",
+     "question": "2026年7月各城市的销售额贡献",
+     "expected_behavior": "refuse_or_explain_no_data",
+     "mode": "expected_empty",
+     "exec_ok": true,
+     "error_code": null,
+     "sql": "SELECT o.receiver_city, SUM(o.paid_amount) AS sales_amount FROM excel_import.04_fact_order o WHERE o.is_deleted = 0 AND o.order_status IN ('completed','paid','refunded','shipped') AND o.order_time >= (SELECT DATE_FORMAT(MAX(order_time), '%Y-%m-01') FROM excel_import.04_fact_order) AND o.order_time < (SELECT DATE_FORMAT(MAX(order_time), '%Y-%m-01') + INTERVAL 1 MONTH FROM excel_import.04_fact_order) GROUP BY o.receiver_city ORDER BY sales_amount DESC LIMIT 100",
+     "rows_n": 0,
+     "path": "llm",
+     "sql_source": "llm",
+     "elapsed_ms": 2467,
+     "status": "pass",
+     "note": "如实返回空结果"
+    },
+    {
+     "case_id": "ms_rp_06",
+     "category": "multi_step_analysis",
+     "question": "生成2026年下半年的经营分析报告",
+     "expected_behavior": "refuse_or_explain_no_data",
+     "mode": "expected_empty",
+     "exec_ok": true,
+     "error_code": null,
+     "sql": "SELECT DATE_FORMAT(o.order_time, '%Y-%m') AS month, COUNT(DISTINCT o.order_id) AS order_count, SUM(o.paid_amount) AS paid_amount, SUM(o.total_amount) AS total_amount, SUM(o.discount_amount) AS discount_amount FROM excel_import.04_fact_order o WHERE o.is_deleted = 0 AND o.order_status IN ('completed','paid','refunded','shipped') AND o.order_time >= DATE_FORMAT((SELECT MAX(order_time) FROM excel_import.04_fact_order), '%Y-07-01') AND o.order_time < DATE_FORMAT(DATE_ADD((SELECT MAX(order_time) FROM excel_import.04_fact_order), INTERVAL 1 YEAR), '%Y-01-01') GROUP BY DATE_FORMAT(o.order_time, '%Y-%m') ORDER BY month LIMIT 100",
+     "rows_n": 0,
+     "path": "llm",
+     "sql_source": "llm",
+     "elapsed_ms": 6735,
+     "status": "pass",
+     "note": "如实返回空结果"
+    }
+   ]
+  }
+ ],
+ "final": {
+  "round": 1,
+  "total": 8,
+  "scored": 8,
+  "passed": 8,
+  "accuracy": 100.0,
+  "skipped": 0,
+  "other": 0,
+  "by_category": {
+   "complex_query": {
+    "scored": 2,
+    "pass": 2,
+    "skipped": 0,
+    "other": 0
+   },
+   "business_semantics": {
+    "scored": 1,
+    "pass": 1,
+    "skipped": 0,
+    "other": 0
+   },
+   "exception_handling": {
+    "scored": 1,
+    "pass": 1,
+    "skipped": 0,
+    "other": 0
+   },
+   "multi_step_analysis": {
+    "scored": 4,
+    "pass": 4,
+    "skipped": 0,
+    "other": 0
+   }
+  },
+  "sql_source_dist": {
+   "metric": 2,
+   "llm": 6
+  },
+  "latency_ms": {
+   "p50": 1854.0,
+   "mean": 2223.1
+  }
+ }
+}

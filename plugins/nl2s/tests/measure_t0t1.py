@@ -95,7 +95,12 @@ def historical(db_path):
 def measured(db, questions, timeout_s=90):
     """B. 真实实测：连库跑指标快路径，取插件自报 t0_ms/t1_ms。"""
     from plugins.nl2s import plugin as p
-    ctx = {"catalog_dir": os.path.join(_ROOT, "data", "catalog", db),
+    # 2026-11-26 修复：catalog_dir 必须是 catalog 根目录（data/catalog），
+    # 不能拼上 <db> 子目录——selector 读的是 <root>/<db>/_index.json，
+    # 拼错会导致 LLM 路径全部 NO_SCHEMA_FOUND（指标快路径不读 catalog，
+    # 所以早前快路径 T0×3 未暴露此问题）。与 eval_nl2s_accuracy.make_ctx 同口径。
+    ctx = {"catalog_dir": os.path.join(_ROOT, "data", "catalog"),
+           "data_dir": os.path.join(_ROOT, "data"),
            "timeout_s": timeout_s, "dry_run": False}
     t0s, t1s, rows_out = [], [], []
     for q in questions:

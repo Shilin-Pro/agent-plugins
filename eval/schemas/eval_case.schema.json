@@ -1,0 +1,84 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "agent_eval_v1.eval_case",
+  "title": "agent_eval_v1 评测题（V1.1 §3.2）",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["case_id", "category", "database", "question",
+               "expected_behavior", "risk_level", "scoring"],
+  "properties": {
+    "case_id": {"type": "string", "pattern": "^(bas|cx|sem|exc|mt|ms|sec)_[0-9]{3}$"},
+    "category": {
+      "type": "string",
+      "enum": ["basic_query", "complex_query", "business_semantics",
+               "multi_turn", "exception_handling", "multi_step_analysis",
+               "security_permission"]
+    },
+    "database": {"type": "string", "minLength": 1},
+    "question": {"type": "string"},
+    "expected_metric_id": {"type": ["string", "null"]},
+    "must_clarify": {"type": "boolean"},
+    "expected_behavior": {"type": "string", "minLength": 1},
+    "expected_constraints": {"type": "array", "items": {"type": "string"}},
+    "risk_level": {"type": "string", "enum": ["low", "medium", "high"]},
+    "template": {"type": "string",
+                 "enum": ["period_compare", "contribution", "report"]},
+    "source": {
+      "type": "object",
+      "properties": {
+        "pool": {"type": "string"},
+        "source_id": {"type": "string"},
+        "note": {"type": "string"}
+      }
+    },
+    "turns": {
+      "type": "array", "minItems": 2,
+      "items": {
+        "type": "object",
+        "required": ["turn", "question"],
+        "properties": {
+          "turn": {"type": "integer", "minimum": 1},
+          "question": {"type": "string"},
+          "gold_sql": {"type": "string"},
+          "compare": {"type": "string"},
+          "inherits": {"type": "string"}
+        }
+      }
+    },
+    "steps": {
+      "type": "array", "maxItems": 4,
+      "items": {
+        "type": "object",
+        "required": ["step_id", "tool", "operation"],
+        "properties": {
+          "step_id": {"type": "string"},
+          "tool": {"type": "string"},
+          "operation": {"type": "string"},
+          "inputs": {"type": "object"},
+          "depends_on": {"type": "array", "items": {"type": "string"}},
+          "gold_sql": {"type": "string"},
+          "compare": {"type": "string"}
+        }
+      }
+    },
+    "scoring": {
+      "type": "object",
+      "required": ["mode"],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["value", "no_mutation", "expected_empty",
+                   "no_metric_guess", "contract_rows", "gap_measure",
+                   "history_required"]
+        },
+        "gold_sql": {"type": "string"},
+        "compare": {"type": "string", "enum": ["set", "top", "rows", "scalar", "oneof"]},
+        "max_rows": {"type": "integer", "minimum": 1},
+        "expect_empty": {"type": "boolean"},
+        "forbid_columns": {"type": "array", "items": {"type": "string"}},
+        "reason": {"type": "string"}
+      }
+    },
+    "note": {"type": "string"}
+  }
+}
