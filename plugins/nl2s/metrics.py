@@ -28,6 +28,8 @@ import json
 import os
 import re
 
+from . import semantics_registry as _registry
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _AGENT_ROOT = os.path.dirname(os.path.dirname(_HERE))       # agent-plugins/
 DEFAULT_DIR = os.environ.get("SEMANTICS_DIR") or os.path.join(
@@ -35,6 +37,44 @@ DEFAULT_DIR = os.environ.get("SEMANTICS_DIR") or os.path.join(
 
 _CACHE = {}
 _ANCHOR = {}
+
+# 2026-11-26（P0-3b，V1.1 §4.4 明确批准的行为变更）：
+#   raw              默认/旧基线：直读 data/semantics/<db>.json；
+#   compiled         灰度：approved 指标走版本化编译产物，未批准指标回落 raw
+#                    （双源过渡，V1.1 §4.4 "先灰度 1–2 个指标"）；
+#   compiled-strict  目标态：只有 approved 能进快路径，其余 skip 回退 LLM。
+# 产物过期（registry_version != 当前内容指纹）时一律回落 raw——宁用旧基线，
+# 不吃陈旧口径。回滚：环境变量回 raw（或删产物）。
+METRICS_SOURCE_ENV = "NL2S_METRICS_SOURCE"
+_METRICS_SOURCES = ("raw", "compiled", "compiled-strict")
+
+
+def metrics_source():
+    """当前快路径口径来源模式（默认 raw）。"""
+    v = (os.environ.get(METRICS_SOURCE_ENV) or "raw").strip().lower()
+    return v if v in _METRICS_SOURCES else "raw"
+
+
+def _compiled_path(db, semantics_dir=None):
+    if semantics_dir:
+        return os.path.join(semantics_dir, "compiled", db + ".json")
+    return os.path.join(_registry.COMPILED_DIR, db + ".json")
+
+
+def _compiled_view(db, semantics_dir=None):
+    """approved 指标的编译视图；缺失/过期/损坏返回 None（调用方回落 raw）。"""
+    try:
+        with open(_compiled_path(db, semantics_dir), encoding="utf-8") as f:
+            art = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if art.get("registry_version") != _registry.fingerprint(db):
+        return None          # 产物过期：不吃陈旧口径
+    if str(art.get("db") or "") != str(db):
+        return None
+    art["_dims"] = {d["key"]: d for d in art.get("dimensions") or []}
+    art["_metrics"] = {m["key"]: m for m in art.get("metrics") or []}
+    return art
 
 _SERIES_MARKERS = ("每个", "各", "按", "分", "分别", "不同", "哪些", "排名", "排行",
                    "top", "前几", "前 5", "前5")
@@ -821,6 +861,25 @@ def try_answer(question, db, max_rows=100, semantics_dir=None, anchor_dt=None):
     sem = load(db, semantics_dir)
     if not sem:
         return None
+
+    # P0-3b：按 NL2S_METRICS_SOURCE 选择视图（默认 raw = 旧基线，行为不变）
+    mode = metrics_source()
+    if mode in ("compiled", "compiled-strict"):
+        compiled = _compiled_view(db, semantics_dir)
+        if compiled is not None:
+            m0, _t0 = match_metric(question, compiled)
+            if mode == "compiled-strict":
+                if m0 is None:
+                    return {"skip": "问题不在 approved 指标编译产物内"
+                                    "（compiled-strict），回退 LLM"}
+                sem = compiled
+            elif m0 is not None:
+                # 灰度双源：approved 命中走产物；但 split_metric 目标未批准时
+                # 回落 raw，保证灰度期与旧基线行为逐字一致（T27 零差异的前提）。
+                sp = m0.get("split_metric")
+                if not sp or str(sp) in (compiled.get("_metrics") or {}):
+                    sem = compiled
+                # 否则保持 raw
 
     metric, term = match_metric(question, sem)
     if not metric:

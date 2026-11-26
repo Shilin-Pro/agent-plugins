@@ -306,8 +306,10 @@ def main(argv=None):
     out = None
     if args.json:
         out = {"kind": "agent_eval_v1", "dataset": os.path.relpath(DATASET, _ROOT),
-               "cache_bypass": args.cache_bypass, "rounds": rounds,
-               "final": rounds[-1]["summary"]}
+               "cache_bypass": args.cache_bypass,
+               # P0-3b：T0=raw / T1=compiled，落盘可区分（灰度证据的一部分）
+               "metrics_source": (os.environ.get("NL2S_METRICS_SOURCE") or "raw"),
+               "rounds": rounds, "final": rounds[-1]["summary"]}
         os.makedirs(os.path.dirname(args.json), exist_ok=True)
         with io.open(args.json, "w", encoding="utf-8") as f:
             json.dump(out, f, ensure_ascii=False, indent=1)

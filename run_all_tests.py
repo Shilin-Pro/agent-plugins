@@ -96,6 +96,7 @@ SUITES = [
     # 钉的是"补表不得把与主表不连通的表塞进候选"——噪声/断链指标会打印出来。
     ("plugins.nl2s.tests.eval_supplement_ab", "选表·RAG补表开/关对照", "offline"),
     ("tests.unit.test_metric_fanout", "指标·粒度 fanout 守卫", "offline"),
+    ("tests.unit.test_metrics_source", "快路径·双源灰度", "offline"),
     ("tests.unit.test_rbac_role_dbs", "RBAC·库级权限配置", "offline"),
     ("tests.unit.test_sql_review", "问题↔SQL 对齐审查", "offline"),
     ("tests.unit.test_llm_payload_core", "LLM 稳定性·思考/温度/seed", "offline"),
@@ -152,6 +153,7 @@ SUITES = [
     ("tests.unit.test_eval_isolation", "评测隔离·缓存旁路", "offline"),
     ("tests.unit.test_agent_eval", "agent评测集·120题完整性", "offline"),
     ("plugins.nl2s.tests.eval_metrics_200", "200 题评测", "db"),
+    ("plugins.nl2s.tests.t27_fastpath_compare", "T27·快路径registry对照", "db"),
     ("plugins.nl2s.catalog_fresh", "catalog 与真实库一致性", "db"),
     # 2026-11-24：同一口径在 semantics / FAQ / 词条表里有多份手写副本，
     # 这个用例把"值集合不一致"摆出来（只报不修）。
