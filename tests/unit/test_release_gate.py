@@ -9,8 +9,9 @@
   3. 行级过滤：语义层的行过滤条件（is_deleted/状态组）必须进 SQL；
      PII 必须在喂给云端前脱敏（行级数据的最后一道闸）。
   4. 数据水位：导入会重写 _index.json ⇒ 缓存的"数据水位"版本必须跟着变；
-     增量 upsert 目前**没有** _batch_id 水位线（已知缺口），这里用一条断言
-     把现状钉住——缺口被补上时这条会红，提醒同步更新文档与本文。
+     增量 upsert 的 _batch_id/_synced_at 水位线已于 2026-11-25 切片 A 补齐，
+     这里用 test_upsert_has_batch_watermark 钉住"缺口已补"的现状——
+     若被回滚该断言会红，提醒同步更新文档与本文及 e2s 写入链。
 """
 import json
 import os
