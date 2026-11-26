@@ -78,3 +78,8 @@ results/_rules_probe.json
 frontend-redesign/index-v1-backup-*.html
 e2s_fill_*/
 kc_*/
+
+# 开源前补充：评测与实验产物可重建，不进版本库
+results/
+data/_drill/
+_backup_*/

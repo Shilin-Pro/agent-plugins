@@ -23,7 +23,7 @@ import uuid
 
 from tests.team.helpers import env, http, serve
 
-TEST_PWD = "TeamAcceptance!2026"
+TEST_PWD = "TestPass!2026"
 
 
 class PlatformP0FixTest(unittest.TestCase):

@@ -416,7 +416,9 @@ def _try_cache(sid, text, db_hint, user, t0):
     if not text:
         return None
     try:
-        pat, how = CACHE.lookup(text, db_hint, scope=(user or {}).get("role"),
+        # 2026-11-26（P0-3c）：缓存 scope=权限范围摘要（T25）
+        pat, how = CACHE.lookup(text, db_hint,
+                                scope=qcache.authz_scope_hash((user or {}).get("role")),
                                 catalog_dir=opaths.CATALOG_DIR)
     except Exception:  # noqa: BLE001  缓存不能影响主流程
         return None
@@ -1471,7 +1473,7 @@ def _harvest_if_good(plugin, params, question, env, user, sid=None):
         pid = CACHE.harvest(question, db, checked, plugin="nl2s", verified=False,
                             creator=(user or {}).get("id") or "",
                             data_version=qcache.data_version(opaths.CATALOG_DIR, db),
-                            scope=(user or {}).get("role") or "")
+                            scope=qcache.authz_scope_hash((user or {}).get("role")) or "")
     except Exception as e:  # noqa: BLE001
         return done("fail", "exception", "%s: %s" % (type(e).__name__, e))
 
@@ -1529,7 +1531,8 @@ def _kb_candidates(days=30, scope=None):
             # 组键就是 syn 归一问句，lookup 的 syn 层会命中整组——
             # 组里任何一种问法已有缓存，整组都不再算候选。
             # scope 要带：否则会把别的角色已沉淀的问题也当"未沉淀"
-            pat, _how = CACHE.lookup(question, None, scope=scope)
+            pat, _how = CACHE.lookup(question, None,
+                                     scope=qcache.authz_scope_hash(scope))
             if pat:
                 continue
             if (q.get("n") or 0) < 2:
@@ -3296,7 +3299,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/kb/patterns":
                 db = (qs.get("db") or [None])[0]
                 # 非 boss 只看本角色沉淀（2026-11-21 平台审查 S-06）
-                scope = None if user.get("role") == "boss" else user.get("role")
+                # 2026-11-26（P0-3c）：缓存行 scope 存权限摘要，过滤也要用摘要
+                scope = (None if user.get("role") == "boss"
+                         else qcache.authz_scope_hash(user.get("role")))
                 items = STORE.top_patterns(30, scope=scope)
                 if db:
                     items = [x for x in items if (x.get("db") or "") == db]
@@ -3573,7 +3578,7 @@ class Handler(BaseHTTPRequestHandler):
                 pid = CACHE.harvest(q, db, sql_text, verified=True,
                                     creator=user.get("id") or "",
                                     data_version=qcache.data_version(opaths.CATALOG_DIR, db),
-                                    scope=user.get("role") or "")
+                                    scope=qcache.authz_scope_hash(user.get("role")) or "")
                 return self._send_json({"ok": True, "pattern_id": pid,
                                         "sql": sql_text})
             if path == "/api/saved":

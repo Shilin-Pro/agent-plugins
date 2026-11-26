@@ -31,7 +31,7 @@ class LearningTurnTest(unittest.TestCase):
 
         cls.server = server
         cls.tmp = tempfile.mkdtemp(prefix="learning_turn_")
-        cls._env = env(PLATFORM_DEFAULT_PASSWORD="LearnTurn!2026")
+        cls._env = env(PLATFORM_DEFAULT_PASSWORD="TestPass!2026")
         cls._env.__enter__()
         cls.store = storemod.Store(os.path.join(cls.tmp, "platform.db"))
         cls._orig = {"STORE": server.STORE, "CACHE": server.CACHE,

@@ -32,7 +32,7 @@ class ConfirmTerminalStateTest(unittest.TestCase):
         cls.server = server
         cls.tmp = tempfile.mkdtemp(prefix="team_confirm_terminal_")
         cls._env = env(KB_DB_PATH=os.path.join(cls.tmp, "kb.sqlite"),
-                       PLATFORM_DEFAULT_PASSWORD="TeamAcceptance!2026")
+                       PLATFORM_DEFAULT_PASSWORD="TestPass!2026")
         cls._env.__enter__()
         cls.store = storemod.Store(os.path.join(cls.tmp, "platform.db"))
         cls._orig = {"STORE": server.STORE, "GATE": server.GATE}

@@ -4,6 +4,13 @@
 解决的问题：同一句问题每次都要走完整链路（决策→选表→生成SQL→执行，约 7 秒）。
 沉淀过的查询应直接命中，跳过 LLM。
 
+## scope（权限范围）语义（2026-11-26 P0-3c / T25）
+
+缓存行的 `scope` 列存**权限范围摘要**，由调用方用
+`qcache.authz_scope_hash(role)` 生成（role + 可查库 + 行级过滤"-" + 租户"-"）。
+qcache 本身把 scope 当不透明键：同一摘要才命中；权限配置变化 ⇒ 摘要变 ⇒
+旧缓存自然失效。行级过滤/租户在本平台无实体，摘要里显式 `-`，缺口登记在文档。
+
 ## 三层匹配（按可靠度排序，全部零误判）
 
   第1层  SQL 指纹精确匹配
@@ -316,10 +323,16 @@ def _tables_of(sql):
 
 # ---------------------------------------------------------------- 缓存
 
-def _stat_fp(path):
+def _content_fp(path):
+    """内容指纹（可验证的数据水位，T26）。
+
+    2026-11-26（P0-3c）从 (mtime,size) 升级为文件字节内容哈希：
+    - `touch` 不改内容不再让缓存全废（旧口径的已知漏洞）；
+    - 复制/回滚后内容相同即同版本，内容不同必不同版本（可验证）。
+    """
     try:
-        st = os.stat(path)
-        return "%d-%d" % (int(st.st_mtime), st.st_size)
+        with open(path, "rb") as f:
+            return hashlib.sha1(f.read()).hexdigest()[:16]
     except OSError:
         return "-"
 
@@ -337,8 +350,8 @@ def data_version(catalog_dir, db):
     """
     if not catalog_dir or not db:
         return ""
-    idx = _stat_fp(os.path.join(catalog_dir, db, "_index.json"))
-    sem = _stat_fp(os.path.join(os.path.dirname(catalog_dir), "semantics", db + ".json"))
+    idx = _content_fp(os.path.join(catalog_dir, db, "_index.json"))
+    sem = _content_fp(os.path.join(os.path.dirname(catalog_dir), "semantics", db + ".json"))
     # 2026-11-25：语义版本第三段接口径 Registry 的**内容指纹**。
     # 只靠 mtime/size 有漏洞：`touch` 不改内容也会让缓存全废；反过来
     # 复制/回滚之后 mtime 可能相同而内容已经不同。Registry 指纹按内容算，
@@ -353,6 +366,26 @@ def data_version(catalog_dir, db):
     return "%s|%s|%s" % (idx, sem, reg_fp)
 
 
+
+
+def authz_scope_hash(role):
+    """有效权限范围摘要（V1.1 §4.5 / T25）。
+
+    组成：role + 该角色可查库集合（rbac.allowed_dbs）+ 行级过滤摘要 + 租户。
+    本平台现状：RBAC 是"角色→可查库"配置；**行级过滤无实体**（仅 store.py 字面提及），
+    租户无实体——这两项显式写 `-` 而不是留空冒充"已覆盖"，并在契约缺口登记。
+    权限配置（ROLE_DBS）变化会让摘要变、旧缓存自然失效（缓存自己重建，安全优先）。
+    """
+    if not role:
+        return ""
+    try:
+        from . import rbac
+        dbs = rbac.allowed_dbs(role)
+    except Exception:  # noqa: BLE001
+        dbs = None
+    dbs_key = "*" if dbs is None else "|".join(sorted(dbs))
+    blob = "role=%s;dbs=%s;rf=-;tenant=-" % (role, dbs_key)
+    return "h" + hashlib.sha1(blob.encode("utf-8")).hexdigest()[:15]
 
 
 def _default_catalog_dir():
@@ -375,7 +408,7 @@ def tables_fp(catalog_dir, db, tables):
         return ""
     h = hashlib.sha1()
     for t in names:
-        fp = _stat_fp(os.path.join(catalog_dir, db, t + ".md"))
+        fp = _content_fp(os.path.join(catalog_dir, db, t + ".md"))
         h.update(("%s=%s;" % (t, fp)).encode("utf-8"))
     return h.hexdigest()
 

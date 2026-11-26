@@ -54,10 +54,16 @@ def main():
                             scope="analyst", catalog_dir=os.path.join(tmp, "catalog"))
         check("同版本不同角色不命中", pat2 is None, "误命中=%s" % (pat2 or {}).get("question"))
 
-        # 数据重导：改 mtime
-        os.utime(idx, (v1 and 2000000000, 2000000000))
+        # 只 touch 不改内容：版本不应变化（2026-11-26 P0-3c 内容水位）
+        _st = os.stat(idx)
+        os.utime(idx, (_st.st_atime, _st.st_mtime + 10))
+        check("只 touch 不改内容版本不变",
+              data_version(os.path.join(tmp, "catalog"), "excel_import") == v1)
+
+        # 数据重导：改 _index.json 内容
+        open(idx, "w", encoding="utf-8").write('{"tables":[{"name":"a","rows":999}]}')
         v2 = data_version(os.path.join(tmp, "catalog"), "excel_import")
-        check("版本已变化", v1 != v2, "%s -> %s" % (v1, v2))
+        check("内容变化后版本已变化", v1 != v2, "%s -> %s" % (v1, v2))
 
         pat3, _ = qc.lookup("深圳有多少订单", "excel_import",
                             scope="cs", catalog_dir=os.path.join(tmp, "catalog"))

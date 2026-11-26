@@ -15,7 +15,7 @@ import unittest
 
 from tests.team.helpers import env, http, read_audit, read_usage, seed_kb, serve
 
-TEST_PWD = "TeamAcceptance!2026"
+TEST_PWD = "TestPass!2026"
 
 
 class PlatformSmokeTest(unittest.TestCase):
@@ -220,7 +220,7 @@ class PlatformSmokeTest(unittest.TestCase):
 
     def test_configured_password_drift_is_detectable(self):
         self.assertTrue(self.store.configured_password_matches("u_boss"))
-        with env(PLATFORM_DEFAULT_PASSWORD="Drifted!Passw0rd"):
+        with env(PLATFORM_DEFAULT_PASSWORD="TestPass!2026"):
             self.assertFalse(self.store.configured_password_matches("u_boss"))
 
 

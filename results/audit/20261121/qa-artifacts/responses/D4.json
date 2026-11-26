@@ -1,6 +1,0 @@
-{
- "status": 413,
- "ms": 0,
- "headers": {},
- "body": "{\"ok\": false, \"error\": \"请求体过大（上限 2 MB）\"}"
-}

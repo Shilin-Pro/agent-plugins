@@ -9,6 +9,8 @@
   3. 行级过滤：语义层的行过滤条件（is_deleted/状态组）必须进 SQL；
      PII 必须在喂给云端前脱敏（行级数据的最后一道闸）。
   4. 数据水位：导入会重写 _index.json ⇒ 缓存的"数据水位"版本必须跟着变；
+     2026-11-26（P0-3c）升级为**内容水位**：改内容必变、只 touch 不变；
+     权限范围摘要 authz_scope_hash（role+可查库+行级过滤"-"+租户"-"）入缓存键；
      增量 upsert 的 _batch_id/_synced_at 水位线已于 2026-11-25 切片 A 补齐，
      这里用 test_upsert_has_batch_watermark 钉住"缺口已补"的现状——
      若被回滚该断言会红，提醒同步更新文档与本文及 e2s 写入链。
@@ -26,6 +28,7 @@ if _ROOT not in sys.path:
 
 from platform_app import qcache  # noqa: E402
 from platform_app import rbac  # noqa: E402
+from platform_app.store import Store  # noqa: E402
 from plugins.nl2s import semantics_registry as reg  # noqa: E402
 from plugins.nl2s import redlines, metrics  # noqa: E402
 from orchestrator import pii  # noqa: E402
@@ -121,6 +124,54 @@ class PermissionScopeTest(unittest.TestCase):
         self.assertFalse(rbac.can_run_task("analyst", "order_ship"))
 
 
+class AuthzScopeTest(unittest.TestCase):
+    """2b. 缓存权限范围摘要（T25，2026-11-26 P0-3c）。"""
+
+    def test_hash_differs_by_role(self):
+        self.assertNotEqual(qcache.authz_scope_hash("cs"),
+                            qcache.authz_scope_hash("analyst"))
+        self.assertEqual(qcache.authz_scope_hash("cs"),
+                         qcache.authz_scope_hash("cs"), "同角色同摘要")
+        self.assertEqual(qcache.authz_scope_hash(""), "")
+
+    def test_hash_tracks_permission_config(self):
+        orig = dict(rbac.ROLE_DBS)
+        try:
+            rbac.ROLE_DBS["cs"] = ["excel_import"]
+            h1 = qcache.authz_scope_hash("cs")
+            rbac.ROLE_DBS["cs"] = ["excel_import", "demo_aftersale"]
+            h2 = qcache.authz_scope_hash("cs")
+        finally:
+            rbac.ROLE_DBS.clear()
+            rbac.ROLE_DBS.update(orig)
+        self.assertNotEqual(h1, h2,
+                            "可查库配置变了权限摘要没变——旧缓存会跨权限命中")
+
+    def test_cache_isolated_by_scope(self):
+        import shutil
+        root = tempfile.mkdtemp(prefix="authz_")
+        try:
+            st = Store(os.path.join(root, "p.db"))
+            qc = qcache.QueryCache(st)
+            cat = os.path.join(root, "catalog")
+            os.makedirs(os.path.join(cat, DB))
+            with open(os.path.join(cat, DB, "_index.json"), "w",
+                      encoding="utf-8") as f:
+                f.write('{"tables":[]}')
+            v = qcache.data_version(cat, DB)
+            pid = qc.harvest("深圳有多少订单", DB,
+                             "SELECT COUNT(*) AS n FROM 04_fact_order",
+                             verified=True, data_version=v, scope="cs")
+            self.assertIsNotNone(pid)
+            pat, _ = qc.lookup("深圳有多少订单", DB, scope="cs", catalog_dir=cat)
+            self.assertIsNotNone(pat, "同角色应命中")
+            pat2, _ = qc.lookup("深圳有多少订单", DB, scope="analyst",
+                                catalog_dir=cat)
+            self.assertIsNone(pat2, "不同角色不得跨权限命中")
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
 class RowFilterTest(unittest.TestCase):
     """3. 行级过滤：语义层 filters 进 SQL；PII 出网前脱敏。"""
 
@@ -176,6 +227,25 @@ class DataWatermarkTest(unittest.TestCase):
         parts1, parts2 = v1.split("|"), v2.split("|")
         self.assertNotEqual(parts1[0], parts2[0],
                             "导入后 _index.json 变了，数据水位没变——缓存会拿旧行数回答")
+
+    def test_touch_without_content_keeps_version(self):
+        """只 touch 不改内容：内容水位不应变化（T26，2026-11-26 P0-3c）。"""
+        import shutil
+        root = tempfile.mkdtemp(prefix="wm2_")
+        try:
+            cat = os.path.join(root, "catalog")
+            os.makedirs(os.path.join(cat, DB))
+            p = os.path.join(cat, DB, "_index.json")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write('{"tables":[{"name":"a","rows":1}]}')
+            v1 = qcache.data_version(cat, DB)
+            st = os.stat(p)
+            os.utime(p, (st.st_atime, st.st_mtime + 10))
+            v2 = qcache.data_version(cat, DB)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+        self.assertEqual(v1, v2,
+                         "只 touch 不改内容就把缓存全废——这不是内容水位")
 
     def test_upsert_has_batch_watermark(self):
         """水位线缺口已补（2026-11-25 切片 A）：_batch_id/_synced_at 已落地。

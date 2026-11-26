@@ -19,6 +19,7 @@ from app.schemas.knowledge import (KnowledgeRebuildIn, LearningApproveIn,
                                    LearningRollbackIn, LearningWithdrawIn,
                                    PatternListOut, PromoteIn)
 from app.services import legacy_bridge
+from platform_app import qcache as qcachemod
 from platform_app import rbac as rbacmod
 
 # 注意：`require_page("kb")` 不能挂在 router 级。
@@ -29,8 +30,14 @@ router = APIRouter(prefix="/api", tags=["知识面"])
 
 
 def _scope(user: dict) -> str | None:
-    """非 boss 只看/只改本角色沉淀（跨角色可见曾是审计项）。"""
-    return None if user.get("role") == "boss" else user.get("role")
+    """非 boss 只看/只改本角色沉淀（跨角色可见曾是审计项）。
+
+    2026-11-26（P0-3c）：缓存行 scope 存的是权限范围摘要（role+可查库），
+    这里必须同口径转换，否则 admin 列表查不到任何沉淀。
+    """
+    if user.get("role") == "boss":
+        return None
+    return qcachemod.authz_scope_hash(user.get("role"))
 
 
 @router.get("/kb/patterns", response_model=PatternListOut,

@@ -26,7 +26,7 @@ class KbPermissionTest(unittest.TestCase):
         cls.tmp = tempfile.mkdtemp(prefix="team_kb_")
         cls.kb_path = os.path.join(cls.tmp, "kb.sqlite")
         cls._env = env(KB_DB_PATH=cls.kb_path,
-                       PLATFORM_DEFAULT_PASSWORD="TeamAcceptance!2026")
+                       PLATFORM_DEFAULT_PASSWORD="TestPass!2026")
         cls._env.__enter__()
         seed_kb(cls.kb_path)
 

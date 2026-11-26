@@ -35,7 +35,7 @@ class CacheAdmissionTest(unittest.TestCase):
         cls.server = server
         cls.qcache = qcache
         cls.tmp = tempfile.mkdtemp(prefix="cache_admission_")
-        cls._env = env(PLATFORM_DEFAULT_PASSWORD="LearnTurn!2026",
+        cls._env = env(PLATFORM_DEFAULT_PASSWORD="TestPass!2026",
                        PLATFORM_CACHE_ASK_THRESHOLD="3")
         cls._env.__enter__()
         cls.store = storemod.Store(os.path.join(cls.tmp, "platform.db"))
